@@ -28,6 +28,15 @@ func (c *Client) QueueRequest(ctx context.Context, method, path string, body, ou
 	return c.request(ctx, method, path, token, body, out)
 }
 func (c *Client) queueToken(ctx context.Context) (string, error) {
+	if c.config.AccountType != "" {
+		if _, err := c.Account(ctx); err != nil {
+			return "", err
+		}
+	}
+	organization, err := c.organizationAccess(ctx)
+	if err != nil {
+		return "", err
+	}
 	c.managementMu.Lock()
 	defer c.managementMu.Unlock()
 	if cached := c.managementTokens["priority-queue"]; time.Until(cached.Expires) > time.Minute {
@@ -38,7 +47,7 @@ func (c *Client) queueToken(ctx context.Context) (string, error) {
 		return "", err
 	}
 	permissions := map[string]string{"actions": "write", "checks": "write", "pull_requests": "read", "contents": "read", "administration": "read", "metadata": "read", "actions_variables": "read"}
-	if c.config.OrganizationRunners {
+	if organization {
 		permissions["organization_self_hosted_runners"] = "read"
 	}
 	var result RegistrationToken
@@ -56,6 +65,14 @@ func (c *Client) queueToken(ctx context.Context) (string, error) {
 	return result.Token, nil
 }
 func (c *Client) QueueRunners(ctx context.Context) ([]Runner, error) {
+	personal := c.config.AccountType == "personal"
+	if c.config.AccountType != "" {
+		account, err := c.Account(ctx)
+		if err != nil {
+			return nil, err
+		}
+		personal = account.Type == "personal"
+	}
 	byID := map[int64]Runner{}
 	base := "/repos/" + c.config.Repository + "/actions/runners"
 	for page := 1; page <= 20; page++ {
@@ -70,13 +87,20 @@ func (c *Client) QueueRunners(ctx context.Context) ([]Runner, error) {
 			return nil, errors.New("too many runners")
 		}
 		for _, r := range result.Runners {
+			if personal {
+				r.GroupName = "Default"
+			}
 			byID[r.ID] = r
 		}
 		if len(result.Runners) < 100 || page*100 >= result.Total {
 			break
 		}
 	}
-	if c.config.OrganizationRunners {
+	organization, err := c.organizationAccess(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if organization {
 		owner, repo, _ := strings.Cut(c.config.Repository, "/")
 		// Only unrestricted groups visible to this repository can supply a target.
 		var groups struct {

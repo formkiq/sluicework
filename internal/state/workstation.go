@@ -19,12 +19,13 @@ type WorkstationSettings struct {
 }
 
 type WorkstationStatus struct {
-	ControlVersion  int                 `json:"controlVersion,omitempty"`
-	AppliedControl  string              `json:"appliedControl,omitempty"`
-	SettingsVersion int                 `json:"settingsVersion"`
-	Local           WorkstationSettings `json:"local"`
-	Effective       WorkstationSettings `json:"effective"`
-	EnabledUntil    string              `json:"enabledUntil,omitempty"`
+	RepositorySharingVersion int                 `json:"repositorySharingVersion,omitempty"`
+	ControlVersion           int                 `json:"controlVersion,omitempty"`
+	AppliedControl           string              `json:"appliedControl,omitempty"`
+	SettingsVersion          int                 `json:"settingsVersion"`
+	Local                    WorkstationSettings `json:"local"`
+	Effective                WorkstationSettings `json:"effective"`
+	EnabledUntil             string              `json:"enabledUntil,omitempty"`
 }
 
 type WorkstationControlRequest struct {

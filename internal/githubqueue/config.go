@@ -3,6 +3,7 @@ package githubqueue
 import (
 	"errors"
 	"regexp"
+	"sluicework/internal/githubapp"
 	"sluicework/internal/spot"
 	"strings"
 	"time"
@@ -24,6 +25,7 @@ type Repository struct {
 	CloudPlatform string        `json:"cloudPlatform"`
 }
 type Config struct {
+	AccountType     string               `json:"accountType,omitempty"`
 	Spot            *spot.Infrastructure `json:"spot,omitempty"`
 	BackendID       string               `json:"backendId"`
 	AppID           int64                `json:"appId"`
@@ -43,14 +45,24 @@ var branchPattern = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 var uuidPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`)
 
 func (c Config) Validate() error {
+	if !githubapp.ValidAccountType(c.AccountType) {
+		return errors.New("invalid dispatcher account type")
+	}
+	if c.AccountType == "personal" && c.Spot != nil && c.Spot.RegistrationScope != "repository" {
+		return errors.New("personal accounts require repository-scoped Spot registration")
+	}
 	if !namePattern.MatchString(c.BackendID) || c.AppID <= 0 || c.InstallationID <= 0 || len(c.Repositories) < 1 || len(c.Repositories) > 10 || c.Since.IsZero() {
 		return errors.New("configure a backend ID, GitHub App, start time and 1–10 repositories")
 	}
 	seen := map[string]bool{}
+	owner := strings.Split(c.Repositories[0].Name, "/")[0]
 	for _, r := range c.Repositories {
 		parts := strings.Split(r.Name, "/")
 		if len(parts) != 2 || !namePattern.MatchString(parts[0]) || !namePattern.MatchString(parts[1]) || r.ID <= 0 || !branchPattern.MatchString(r.Branch) || strings.Contains(r.Branch, "..") || !shaPattern.MatchString(r.HeartbeatSHA) || seen[strings.ToLower(r.Name)] || len(r.Coordinators) == 0 {
 			return errors.New("invalid queue repository allowlist")
+		}
+		if !strings.EqualFold(parts[0], owner) {
+			return errors.New("dispatcher repositories must belong to the same installation owner")
 		}
 		seen[strings.ToLower(r.Name)] = true
 		for _, coordinator := range r.Coordinators {

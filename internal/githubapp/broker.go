@@ -20,6 +20,11 @@ type runners interface {
 }
 
 type Broker struct {
+	personalSharing   bool
+	selection         map[string]string
+	selectionNext     map[string]time.Time
+	selectionRetryAt  time.Time
+	selectionError    error
 	primaryRepository string
 	children          map[string]*Broker
 	adminMu           sync.Mutex
@@ -46,6 +51,7 @@ func Open(db *sql.DB, cfg Config) (*Broker, error) {
 		return nil, err
 	}
 	b.primaryRepository = cfg.Repository
+	b.personalSharing = cfg.WorkstationGroupID == 0 && len(cfg.WorkstationRepositories) > 0
 	b.children = map[string]*Broker{}
 	for _, repository := range cfg.WorkstationRepositories {
 		if strings.EqualFold(repository, cfg.Repository) {
@@ -72,18 +78,19 @@ func (b *Broker) Reconcile(ctx context.Context, store *state.Store) error {
 	if b.retired {
 		return nil
 	}
-	rows, err := b.db.Query("SELECT machine,runner,withdrawn FROM github_runner_leases WHERE repository=?", b.repository)
+	rows, err := b.db.Query("SELECT machine,runner,withdrawn,repository FROM github_runner_leases")
 	if err != nil {
 		return err
 	}
 	type lease struct {
 		machine       string
 		id, withdrawn int64
+		repository    string
 	}
 	var leases []lease
 	for rows.Next() {
 		var l lease
-		if err = rows.Scan(&l.machine, &l.id, &l.withdrawn); err != nil {
+		if err = rows.Scan(&l.machine, &l.id, &l.withdrawn, &l.repository); err != nil {
 			rows.Close()
 			return err
 		}
@@ -95,12 +102,16 @@ func (b *Broker) Reconcile(ctx context.Context, store *state.Store) error {
 		return err
 	}
 	for _, l := range leases {
+		client, err := b.leaseClient(l.repository)
+		if err != nil {
+			continue
+		} // Other connections never become ours to remove.
 		m, e := store.Machine(l.machine)
-		if e == nil && m.Online && !m.Draining && !m.Revoked && m.Runner != nil && m.Runner.Workstation && strings.EqualFold(m.Runner.Scope, b.repository) && len(m.Roles) == 1 && m.Roles[0] == "ci" {
+		if e == nil && m.Online && !m.Draining && !m.Revoked && m.Runner != nil && m.Runner.Workstation && strings.EqualFold(m.Runner.Scope, b.machineScope()) && len(m.Roles) == 1 && m.Roles[0] == "ci" {
 			continue
 		}
 		if l.withdrawn == 0 {
-			err = b.client.Labels(ctx, l.id, nil)
+			err = client.Labels(ctx, l.id, nil)
 		} else {
 			err = nil
 		}
@@ -124,7 +135,7 @@ func (b *Broker) Reconcile(ctx context.Context, store *state.Store) error {
 		if time.Now().Unix()-l.withdrawn < 75 {
 			continue
 		}
-		r, e := b.client.Get(ctx, l.id)
+		r, e := client.Get(ctx, l.id)
 		if e != nil && !errors.Is(e, HTTPError(404)) {
 			return e
 		}
@@ -132,7 +143,7 @@ func (b *Broker) Reconcile(ctx context.Context, store *state.Store) error {
 			continue
 		}
 		if e == nil {
-			if e = b.client.Delete(ctx, l.id); e != nil && !errors.Is(e, HTTPError(404)) {
+			if e = client.Delete(ctx, l.id); e != nil && !errors.Is(e, HTTPError(404)) {
 				return e
 			}
 		}
@@ -163,12 +174,16 @@ func (b *Broker) Act(ctx context.Context, m state.Machine, operation string) (Gr
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	}
-	if repo != "" && !strings.EqualFold(repo, b.repository) {
-		return Grant{}, state.ErrConflict
+	client := b.client
+	if repo != "" {
+		client, err = b.leaseClient(repo)
+		if err != nil {
+			return Grant{}, err
+		}
 	}
 	var current Runner
 	if id > 0 && operation != "enable" && operation != "pause" {
-		current, err = b.client.Get(ctx, id)
+		current, err = client.Get(ctx, id)
 		if errors.Is(err, HTTPError(404)) {
 			_, err = b.db.Exec("DELETE FROM github_runner_leases WHERE machine=?", m.ID)
 			id = 0
@@ -185,6 +200,11 @@ func (b *Broker) Act(ctx context.Context, m state.Machine, operation string) (Gr
 			seen[strings.ToLower(label)] = true
 		}
 	}
+	if b.personalSharing {
+		for _, repository := range b.Repositories() {
+			labels = append(labels, RepositoryCapabilityLabel(repository))
+		}
+	}
 	grant := Grant{Runner: current}
 	switch operation {
 	case "acquire":
@@ -194,17 +214,44 @@ func (b *Broker) Act(ctx context.Context, m state.Machine, operation string) (Gr
 		if id > 0 {
 			return grant, nil
 		}
-		grant, err = b.client.Create(ctx, "sluicework-"+m.ID, labels)
+		if b.personalSharing && time.Now().Before(b.selectionRetryAt) {
+			return Grant{}, b.selectionError
+		}
+		if b.personalSharing && (m.Workstation == nil || m.Workstation.RepositorySharingVersion != 1) {
+			return Grant{}, fmt.Errorf("%w: update this workstation controller before enabling personal repository sharing", state.ErrInvalid)
+		}
+		repo = b.repository
+		if b.personalSharing {
+			for _, repository := range b.Repositories() {
+				r, _ := b.leaseClient(repository)
+				check, ok := r.(interface{ CheckPersonalRepository(context.Context) error })
+				if !ok {
+					return Grant{}, errors.New("personal repository verification unavailable")
+				}
+				if err = check.CheckPersonalRepository(ctx); err != nil {
+					return Grant{}, err
+				}
+			}
+			repo, err = b.selectWorkstationRepository(ctx, m.ID, labels, b.repository)
+			if err != nil {
+				return Grant{}, err
+			}
+			client, err = b.leaseClient(repo)
+			if err != nil {
+				return Grant{}, err
+			}
+		}
+		grant, err = client.Create(ctx, "sluicework-"+m.ID, labels)
 		if err != nil {
 			return Grant{}, err
 		}
-		_, err = b.db.Exec("INSERT INTO github_runner_leases(machine,runner,repository,issued) VALUES(?,?,?,?)", m.ID, grant.Runner.ID, b.repository, time.Now().Unix())
+		_, err = b.db.Exec("INSERT INTO github_runner_leases(machine,runner,repository,issued) VALUES(?,?,?,?)", m.ID, grant.Runner.ID, repo, time.Now().Unix())
 		if err == nil {
 			store := state.Store{DB: b.db}
-			err = store.Audit("machine:"+m.ID, "register GitHub workstation runner", b.repository)
+			err = store.Audit("machine:"+m.ID, "register GitHub workstation runner", repo)
 		}
 		if err != nil {
-			_ = b.client.Delete(ctx, grant.Runner.ID)
+			_ = client.Delete(ctx, grant.Runner.ID)
 			return Grant{}, err
 		}
 		return grant, nil
@@ -213,7 +260,7 @@ func (b *Broker) Act(ctx context.Context, m state.Machine, operation string) (Gr
 			return Grant{}, state.ErrConflict
 		}
 		if id > 0 {
-			err = b.client.Labels(ctx, id, labels)
+			err = client.Labels(ctx, id, labels)
 			if err == nil {
 				_, err = b.db.Exec("UPDATE github_runner_leases SET withdrawn=0 WHERE machine=?", m.ID)
 			}
@@ -222,15 +269,22 @@ func (b *Broker) Act(ctx context.Context, m state.Machine, operation string) (Gr
 		// Withdraw matching custom labels before inspecting busy state. Do not
 		// interrupt the listener: an already assigned build must finish.
 		if id > 0 {
-			err = b.client.Labels(ctx, id, nil)
+			err = client.Labels(ctx, id, nil)
 		}
 	case "status":
+		if b.personalSharing && id > 0 && !current.Busy {
+			selected, e := b.selectWorkstationRepository(ctx, m.ID, labels, repo)
+			if e != nil {
+				return Grant{}, e
+			}
+			grant.Rotate = !strings.EqualFold(selected, repo)
+		}
 	case "release":
 		if id > 0 {
 			if current.Busy {
 				return Grant{}, state.ErrConflict
 			}
-			err = b.client.Delete(ctx, id)
+			err = client.Delete(ctx, id)
 			if err == nil {
 				_, err = b.db.Exec("DELETE FROM github_runner_leases WHERE machine=?", m.ID)
 			}
@@ -250,7 +304,7 @@ func (b *Broker) Replace(requireIdle bool, change func() error) error {
 	defer b.mu.Unlock()
 	if requireIdle {
 		var count int
-		if err := b.db.QueryRow("SELECT count(*) FROM github_runner_leases WHERE repository=?", b.repository).Scan(&count); err != nil {
+		if err := b.db.QueryRow("SELECT count(*) FROM github_runner_leases").Scan(&count); err != nil {
 			return err
 		}
 		if count != 0 {

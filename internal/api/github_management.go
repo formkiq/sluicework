@@ -26,6 +26,14 @@ func (s *Server) githubManagementRoutes(route func(string, access, endpoint)) {
 		}
 		return b.ForRepository(r.URL.Query().Get("repository"))
 	}
+	route("GET /github/account", admin, func(r *request) (any, error) {
+		b, err := ready(r)
+		if err != nil {
+			return nil, err
+		}
+		account, err := b.Account(r.Context())
+		return account, githubManagementError(err)
+	})
 	route("GET /github/spot", admin, func(r *request) (any, error) {
 		b := s.Broker()
 		if b == nil {

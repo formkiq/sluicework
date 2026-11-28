@@ -119,6 +119,23 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/ServerError'
+  /github/account:
+    get:
+      operationId: githubInstallationAccount
+      summary: Verify the configured GitHub App installation owner and account type
+      responses:
+        '200':
+          description: Verified installation identity; requires a central administrator
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [login, type]
+                properties:
+                  login: {type: string}
+                  type: {type: string, enum: [personal, organization]}
+        '409':
+          description: GitHub App connection unavailable
   /github/repositories:
     get:
       operationId: listGitHubRepositories
@@ -1704,7 +1721,8 @@ paths:
                   minimum: 1
                 repository:
                   type: string
-                workstationGroupId: {type: integer, minimum: 0, description: Dedicated selected-repository organization runner group; zero disables sharing}
+                accountType: {type: string, enum: [auto, personal, organization], description: Verify the installation owner type; omission preserves the existing choice}
+                workstationGroupId: {type: integer, minimum: 0, description: Dedicated organization runner group; personal sharing uses zero and an explicit private repository list}
                 workstationRepositories: {type: array, maxItems: 10, items: {type: string}, description: Exact private repository allowlist including the primary repository}
                 organizationRunners:
                   type: boolean
@@ -1730,6 +1748,19 @@ paths:
       responses:
         '200':
           description: Repository access verified without registering or deleting a runner
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, account]
+                properties:
+                  ok: {type: boolean}
+                  account:
+                    type: object
+                    required: [login, type]
+                    properties:
+                      login: {type: string}
+                      type: {type: string, enum: [personal, organization]}
         '400':
           description: Connection unavailable or required access missing
   /open-webui:
@@ -1924,6 +1955,9 @@ paths:
                   encoded_jit_config:
                     type: string
                     description: Secret one-run credentials; never log or expose in the console.
+                  rotate:
+                    type: boolean
+                    description: Drain an idle listener before registering in another approved personal repository. Assigned builds finish normally.
         '401':
           description: Invalid or revoked worker credential
         '400':
@@ -2571,6 +2605,7 @@ components:
             repository:
               type: string
             workstationGroupId: {type: integer}
+            accountType: {type: string, enum: [auto, personal, organization]}
             workstationRepositories: {type: array, items: {type: string}}
             organizationRunners:
               type: boolean
@@ -2635,6 +2670,10 @@ components:
       additionalProperties: false
       required: [settingsVersion, local, effective]
       properties:
+        repositorySharingVersion:
+          type: integer
+          enum: [0, 1]
+          description: Version 1 supports draining and switching personal repository registrations; older controllers report zero.
         controlVersion:
           type: integer
           enum: [0, 1]

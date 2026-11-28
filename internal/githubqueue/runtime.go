@@ -17,7 +17,7 @@ func NewEngine(cfg Config, key []byte, store interface {
 	}
 	peer := &Peer{Config: cfg, Clients: map[string]RepositoryAPI{}, Store: store}
 	for _, repo := range cfg.Repositories {
-		client, err := githubapp.NewWithPEM(githubapp.Config{AppID: cfg.AppID, InstallationID: cfg.InstallationID, Repository: repo.Name, OrganizationRunners: true}, key)
+		client, err := githubapp.NewWithPEM(queueAppConfig(cfg, repo.Name), key)
 		if err != nil {
 			return nil, err
 		}
@@ -36,13 +36,21 @@ func NewLocalEngine(cfg Config, store interface {
 	}
 	peer := &Peer{Config: cfg, Clients: map[string]RepositoryAPI{}, Store: store}
 	for _, repo := range cfg.Repositories {
-		client, err := githubapp.New(githubapp.Config{AppID: cfg.AppID, InstallationID: cfg.InstallationID, Repository: repo.Name, OrganizationRunners: true, PrivateKeyFile: cfg.PrivateKeyFile})
+		client, err := githubapp.New(queueAppConfig(cfg, repo.Name))
 		if err != nil {
 			return nil, err
 		}
 		peer.Clients[repo.Name] = client
 	}
 	return &Engine{Store: store, GitHub: peer, ID: cfg.BackendID}, nil
+}
+
+func queueAppConfig(cfg Config, repository string) githubapp.Config {
+	kind := cfg.AccountType
+	if kind == "" {
+		kind = "auto"
+	}
+	return githubapp.Config{AccountType: kind, AppID: cfg.AppID, InstallationID: cfg.InstallationID, Repository: repository, OrganizationRunners: kind != "personal", PrivateKeyFile: cfg.PrivateKeyFile}
 }
 
 // Run hosts the identical dispatcher in an always-on Sluicework process.

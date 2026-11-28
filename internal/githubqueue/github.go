@@ -406,6 +406,9 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 	return Observation{Found: true, ID: run.ID, Status: run.Status, Conclusion: run.Conclusion, Assigned: assigned, JobCount: len(list.Jobs)}, nil
 }
 func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, error) {
+	if p.inventory == nil {
+		p.inventory = map[string][]githubapp.Runner{}
+	}
 	client := p.Clients[r.Repository]
 	if client == nil {
 		return 0, errors.New("unknown queue repository")
@@ -419,7 +422,47 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 		}
 		p.inventory[r.Repository] = runners
 	}
+	personal := p.Config.AccountType == "personal"
+	if p.Config.AccountType == "" || p.Config.AccountType == "auto" {
+		if source, ok := client.(interface {
+			Account(context.Context) (githubapp.Account, error)
+		}); ok {
+			account, err := source.Account(ctx)
+			if err != nil {
+				return 0, err
+			}
+			personal = account.Type == "personal"
+		}
+	}
+	// A personal workstation has one physical listener, registered with one
+	// repository at a time. Its broker advertises the exact approved destinations
+	// so a job can queue there while the idle listener drains and switches.
+	if personal && strings.HasPrefix(target.Label, "sluicework-") && !strings.HasPrefix(target.Label, "sluicework-spot-") {
+		for repository, other := range p.Clients {
+			if repository == r.Repository || !strings.EqualFold(strings.Split(repository, "/")[0], strings.Split(r.Repository, "/")[0]) {
+				continue
+			}
+			candidates, exists := p.inventory[repository]
+			if !exists {
+				var err error
+				candidates, err = other.QueueRunners(ctx)
+				if err != nil {
+					return 0, err
+				}
+				p.inventory[repository] = candidates
+			}
+			for _, candidate := range candidates {
+				for _, label := range candidate.Labels {
+					if label.Name == githubapp.RepositoryCapabilityLabel(r.Repository) {
+						runners = append(runners, candidate)
+						break
+					}
+				}
+			}
+		}
+	}
 	count := 0
+	seen := map[string]bool{}
 	for _, runner := range runners {
 		if runner.Status != "online" || runner.Busy {
 			continue
@@ -432,7 +475,12 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 		if target.Platform == "linux" && target.Label == "self-hosted" && strings.EqualFold(runner.GroupName, "Default") && labels["self-hosted"] && labels["linux"] {
 			count++
 		} else if arch != "" && labels[strings.ToLower(target.Label)] && labels[os] && labels[arch] {
-			count++
+			// Shared organization inventory can repeat the same registration.
+			key := fmt.Sprintf("%d:%s", runner.ID, runner.Name)
+			if !seen[key] {
+				seen[key] = true
+				count++
+			}
 		}
 	}
 	return count, nil

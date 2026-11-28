@@ -37,6 +37,7 @@ type Settings struct {
 	LogLimit  int               `json:"logLimit"`
 }
 type GitHubView struct {
+	AccountType             string   `json:"accountType,omitempty"`
 	WorkstationGroupID      int64    `json:"workstationGroupId"`
 	WorkstationRepositories []string `json:"workstationRepositories"`
 	OrganizationRunners     bool     `json:"organizationRunners"`
@@ -68,6 +69,7 @@ type View struct {
 	GitHubIssue   string         `json:"githubIssue,omitempty"`
 }
 type GitHubInput struct {
+	AccountType             *string   `json:"accountType,omitempty"`
 	WorkstationGroupID      *int64    `json:"workstationGroupId,omitempty"`
 	WorkstationRepositories *[]string `json:"workstationRepositories,omitempty"`
 	OrganizationRunners     *bool     `json:"organizationRunners,omitempty"`
@@ -140,7 +142,7 @@ func (m *Manager) Snapshot() View {
 	v.GitHubIssue = m.githubIssue
 	m.mu.RUnlock()
 	if cfg.GitHub != nil {
-		v.GitHub = &GitHubView{WorkstationGroupID: cfg.GitHub.WorkstationGroupID, WorkstationRepositories: append([]string{}, cfg.GitHub.WorkstationRepositories...), OrganizationRunners: cfg.GitHub.OrganizationRunners, AppID: cfg.GitHub.AppID, InstallationID: cfg.GitHub.InstallationID, Repository: cfg.GitHub.Repository, KeyConfigured: cfg.GitHub.PrivateKeyFile != ""}
+		v.GitHub = &GitHubView{AccountType: cfg.GitHub.AccountType, WorkstationGroupID: cfg.GitHub.WorkstationGroupID, WorkstationRepositories: append([]string{}, cfg.GitHub.WorkstationRepositories...), OrganizationRunners: cfg.GitHub.OrganizationRunners, AppID: cfg.GitHub.AppID, InstallationID: cfg.GitHub.InstallationID, Repository: cfg.GitHub.Repository, KeyConfigured: cfg.GitHub.PrivateKeyFile != ""}
 	}
 	if cfg.OpenWebUI != nil {
 		v.OpenWebUI = &OpenWebUIView{Enabled: cfg.OpenWebUI.Enabled, URL: cfg.OpenWebUI.URL, OllamaBaseURL: cfg.OpenWebUI.OllamaBaseURL}
@@ -237,9 +239,13 @@ func (m *Manager) SetGitHub(actor string, in GitHubInput, transition func(bool, 
 		}
 		cfg.GitHub = &githubapp.Config{AppID: in.AppID, InstallationID: in.InstallationID, Repository: in.Repository, PrivateKeyFile: key}
 		if old != nil {
+			cfg.GitHub.AccountType = old.AccountType
 			cfg.GitHub.OrganizationRunners = old.OrganizationRunners
 			cfg.GitHub.WorkstationGroupID = old.WorkstationGroupID
 			cfg.GitHub.WorkstationRepositories = append([]string{}, old.WorkstationRepositories...)
+		}
+		if in.AccountType != nil {
+			cfg.GitHub.AccountType = *in.AccountType
 		}
 		if in.OrganizationRunners != nil {
 			cfg.GitHub.OrganizationRunners = *in.OrganizationRunners
@@ -270,7 +276,7 @@ func (m *Manager) SetGitHub(actor string, in GitHubInput, transition func(bool, 
 			return err
 		}
 	}
-	requireIdle := old != nil && (cfg.GitHub == nil || old.Repository != cfg.GitHub.Repository || old.AppID != cfg.GitHub.AppID || old.InstallationID != cfg.GitHub.InstallationID || old.WorkstationGroupID != cfg.GitHub.WorkstationGroupID || !slices.Equal(old.WorkstationRepositories, cfg.GitHub.WorkstationRepositories))
+	requireIdle := old != nil && (cfg.GitHub == nil || old.AccountType != cfg.GitHub.AccountType || old.Repository != cfg.GitHub.Repository || old.AppID != cfg.GitHub.AppID || old.InstallationID != cfg.GitHub.InstallationID || old.WorkstationGroupID != cfg.GitHub.WorkstationGroupID || !slices.Equal(old.WorkstationRepositories, cfg.GitHub.WorkstationRepositories))
 	err = transition(requireIdle, broker, func() error { return m.store(actor, cfg) })
 	if err != nil && fresh != "" {
 		os.Remove(fresh)
@@ -292,6 +298,18 @@ func (m *Manager) CheckGitHub(ctx context.Context) error {
 		return errors.New("GitHub App private key is unavailable")
 	}
 	return client.Check(ctx)
+}
+
+func (m *Manager) GitHubAccount(ctx context.Context) (githubapp.Account, error) {
+	cfg := m.current()
+	if cfg.GitHub == nil {
+		return githubapp.Account{}, state.ErrInvalid
+	}
+	client, err := githubapp.New(*cfg.GitHub)
+	if err != nil {
+		return githubapp.Account{}, errors.New("GitHub App private key is unavailable")
+	}
+	return client.Account(ctx)
 }
 func (m *Manager) privateFile(prefix string, b []byte) (string, error) {
 	dir := filepath.Join(m.dir, "configuration-secrets")

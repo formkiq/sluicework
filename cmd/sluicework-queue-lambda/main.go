@@ -59,7 +59,7 @@ func initialize(ctx context.Context) (*githubqueue.Engine, error) {
 		// EC2 may run in a different region; keep queue state and secrets local.
 		runnerAWS := aws.Copy()
 		runnerAWS.Region = cfg.Spot.Region
-		fleet, e := awsspot.NewFleet(ctx, *cfg.Spot, cfg.BackendID, repos, githubapp.Config{AppID: cfg.AppID, InstallationID: cfg.InstallationID}, key, runnerAWS, &awsspot.DynamoStore{Client: store.Client, Table: store.Table, BackendID: cfg.BackendID})
+		fleet, e := awsspot.NewFleet(ctx, *cfg.Spot, cfg.BackendID, repos, githubapp.Config{AccountType: cfg.AccountType, AppID: cfg.AppID, InstallationID: cfg.InstallationID}, key, runnerAWS, &awsspot.DynamoStore{Client: store.Client, Table: store.Table, BackendID: cfg.BackendID})
 		if e != nil {
 			return nil, e
 		}

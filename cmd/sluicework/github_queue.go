@@ -81,7 +81,7 @@ func runGitHubQueue(ctx context.Context, path string, out io.Writer) error {
 				sha = r.HeartbeatSHA
 			}
 		}
-		fleet, e := awsspot.NewFleet(ctx, *cfg.Spot, cfg.BackendID, repos, githubapp.Config{AppID: cfg.AppID, InstallationID: cfg.InstallationID}, key, cloud, fleetStore)
+		fleet, e := awsspot.NewFleet(ctx, *cfg.Spot, cfg.BackendID, repos, githubapp.Config{AccountType: cfg.AccountType, AppID: cfg.AppID, InstallationID: cfg.InstallationID}, key, cloud, fleetStore)
 		if e != nil {
 			return e
 		}

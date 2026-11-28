@@ -68,11 +68,12 @@ type RoutingState struct {
 }
 type RunnerView struct {
 	Runner
-	Scope     string       `json:"scope"`
-	Managed   bool         `json:"managed"`
-	MachineID string       `json:"machineId,omitempty"`
-	Available bool         `json:"available"`
-	Group     *RunnerGroup `json:"group,omitempty"`
+	Scope        string       `json:"scope"`
+	Managed      bool         `json:"managed"`
+	MachineID    string       `json:"machineId,omitempty"`
+	Available    bool         `json:"available"`
+	PoolEligible bool         `json:"poolEligible,omitempty"`
+	Group        *RunnerGroup `json:"group,omitempty"`
 }
 type RoutingTarget struct {
 	Name         string `json:"name"`
@@ -266,10 +267,12 @@ func (b *Broker) Inventory(ctx context.Context) (RunnerInventory, error) {
 	}
 	// The explicit Linux pool has no custom-label or architecture constraint.
 	// Keep repository/group permissions authoritative, including restricted groups.
-	pool := RoutingTarget{Name: "Any self-hosted Linux runner (Default group)", Platform: "linux", MachineLabel: "self-hosted"}
+	pool := RoutingTarget{Name: "Any eligible self-hosted Linux runner", Platform: "linux", MachineLabel: "self-hosted"}
 	hasPool, idlePool := false, false
-	for _, v := range out.Runners {
-		if v.Managed || !v.Available || v.Group == nil || !strings.EqualFold(v.Group.Name, "Default") || v.Group.Restricted {
+	for i := range out.Runners {
+		v := &out.Runners[i]
+		defaultPool := (v.Group != nil && strings.EqualFold(v.Group.Name, "Default") && !v.Group.Restricted) || (v.Group == nil && v.GroupName == "Default")
+		if v.Managed || !v.Available || !defaultPool {
 			continue
 		}
 		labels := map[string]bool{}
@@ -279,6 +282,7 @@ func (b *Broker) Inventory(ctx context.Context) (RunnerInventory, error) {
 		if !labels["self-hosted"] || !labels["linux"] {
 			continue
 		}
+		v.PoolEligible = true
 		hasPool = true
 		if v.Status == "online" {
 			pool.Online = true

@@ -78,22 +78,22 @@ type fakeRunners struct {
 	created int
 }
 
-func (f *fakeRunners) Create(_ context.Context, name, label string) (Registration, error) {
+func (f *fakeRunners) Create(_ context.Context, repository, name, label string) (Registration, error) {
 	f.created++
 	id := int64(f.created)
 	f.r[id] = Runner{ID: id, Online: true, Labels: []string{"self-hosted", "Linux", "ARM64", label}}
 	f.names[name] = id
 	return Registration{ID: id, JIT: "T05FX0pPQl9TRUNSRVQ=", Package: Package{"https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz", strings.Repeat("a", 64)}}, nil
 }
-func (f *fakeRunners) Find(_ context.Context, name string) (Runner, bool, error) {
+func (f *fakeRunners) Find(_ context.Context, repository, name string) (Runner, bool, error) {
 	r, ok := f.r[f.names[name]]
 	return r, ok, nil
 }
-func (f *fakeRunners) Get(_ context.Context, id int64) (Runner, bool, error) {
+func (f *fakeRunners) Get(_ context.Context, repository string, id int64) (Runner, bool, error) {
 	r, ok := f.r[id]
 	return r, ok, nil
 }
-func (f *fakeRunners) Remove(_ context.Context, id int64) error {
+func (f *fakeRunners) Remove(_ context.Context, repository string, id int64) error {
 	if f.r[id].Busy {
 		return errors.New("runner is busy")
 	}
@@ -300,7 +300,7 @@ func TestOrphanBlocksPreviouslyReservedMachineFromIncreasingPhysicalFleet(t *tes
 	if e != nil {
 		t.Fatal(e)
 	}
-	grant, e := runners.Create(ctx, a.Spec.Name, a.Spec.Label)
+	grant, e := runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -408,5 +408,28 @@ func TestMissingInstanceWithoutConfirmedTerminationKeepsReservation(t *testing.T
 	state, _ = s.Load(ctx)
 	if len(state.Allocations) != 1 || len(runners.r) != 1 {
 		t.Fatal("unknown reservation or registration was removed")
+	}
+}
+
+func TestRepositoryScopedSpotFleetStillSharesTheThreeInstanceLimit(t *testing.T) {
+	c, s, _, _, _ := fixture(t)
+	c.Infrastructure.RegistrationScope = "repository"
+	c.Infrastructure.RunnerGroupID = 0
+	for i, repo := range []string{"org/one", "org/two", "org/one"} {
+		if _, _, err := c.Ensure(context.Background(), job(fmt.Sprintf("personal-%d", i), repo)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := c.Ensure(context.Background(), job("personal-fourth", "org/two")); !errors.Is(err, ErrCapacity) {
+		t.Fatal("global pool limit bypassed", err)
+	}
+	state, err := s.Load(context.Background())
+	if err != nil || len(state.Allocations) != 3 {
+		t.Fatal(state, err)
+	}
+	for _, allocation := range state.Allocations {
+		if allocation.Spec.RegistrationScope != "repository" {
+			t.Fatal("registration scope not persisted")
+		}
 	}
 }

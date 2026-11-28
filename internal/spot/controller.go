@@ -37,10 +37,10 @@ type Cloud interface {
 	Inventory(context.Context) ([]ManagedInstance, error)
 }
 type Registrations interface {
-	Create(context.Context, string, string) (Registration, error)
-	Find(context.Context, string) (Runner, bool, error)
-	Get(context.Context, int64) (Runner, bool, error)
-	Remove(context.Context, int64) error
+	Create(context.Context, string, string, string) (Registration, error)
+	Find(context.Context, string, string) (Runner, bool, error)
+	Get(context.Context, string, int64) (Runner, bool, error)
+	Remove(context.Context, string, int64) error
 }
 
 // A rejected launch is a definitive response proving no instance was created.
@@ -136,6 +136,7 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		now := c.now()
 		spec := LaunchSpec{ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: c.Infrastructure.ImageID, RootDeviceName: c.Infrastructure.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
+		a.Spec.RegistrationScope = c.Infrastructure.RegistrationScope
 		if state.Allocations == nil {
 			state.Allocations = map[string]Allocation{}
 		}
@@ -219,7 +220,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		return a.Public(), false, ErrUncertain
 	}
 	if a.State == "registration-unknown" || a.State == "registering" {
-		runner, found, e := c.Runners.Find(ctx, a.Spec.Name)
+		runner, found, e := c.Runners.Find(ctx, a.Spec.Job.Repository, a.Spec.Name)
 		if e != nil {
 			return a.Public(), false, e
 		}
@@ -230,7 +231,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			return a.Public(), false, ErrUncertain
 		}
 		// No launch is possible before JIT has been durably saved.
-		if e = c.Runners.Remove(ctx, runner.ID); e != nil {
+		if e = c.Runners.Remove(ctx, a.Spec.Job.Repository, runner.ID); e != nil {
 			return a.Public(), false, e
 		}
 		a.State = "reserved"
@@ -244,7 +245,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		if e = c.update(ctx, a); e != nil {
 			return a.Public(), false, e
 		}
-		grant, err := c.Runners.Create(ctx, a.Spec.Name, a.Spec.Label)
+		grant, err := c.Runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label)
 		if err != nil {
 			a.State = "registration-unknown"
 			if errors.Is(err, ErrRegistrationRejected) {
@@ -262,7 +263,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		a.RunnerID = grant.ID
 		if grant.ID <= 0 || len(grant.JIT) == 0 || len(grant.JIT) > 8192 || !approvedPackage(grant.Package) {
 			if grant.ID > 0 {
-				_ = c.Runners.Remove(ctx, grant.ID)
+				_ = c.Runners.Remove(ctx, a.Spec.Job.Repository, grant.ID)
 			}
 			a.State = "rejected"
 			a.EndReason = "invalid-runner-package"
@@ -333,7 +334,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 	if instance.State != "running" {
 		return a.Public(), false, nil
 	}
-	runner, found, e := c.Runners.Get(ctx, a.RunnerID)
+	runner, found, e := c.Runners.Get(ctx, a.Spec.Job.Repository, a.RunnerID)
 	if e != nil {
 		return a.Public(), false, e
 	}
@@ -397,7 +398,7 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 		}
 	}
 	if a.State == "registering" || a.State == "registration-unknown" {
-		runner, found, e := c.Runners.Find(ctx, a.Spec.Name)
+		runner, found, e := c.Runners.Find(ctx, a.Spec.Job.Repository, a.Spec.Name)
 		if e != nil {
 			return false, e
 		}
@@ -406,7 +407,7 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 		}
 	}
 	if a.RunnerID > 0 {
-		runner, found, e := c.Runners.Get(ctx, a.RunnerID)
+		runner, found, e := c.Runners.Get(ctx, a.Spec.Job.Repository, a.RunnerID)
 		if e != nil {
 			return false, e
 		}
@@ -414,7 +415,7 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 			if runner.Busy {
 				return false, nil
 			}
-			if e = c.Runners.Remove(ctx, a.RunnerID); e != nil {
+			if e = c.Runners.Remove(ctx, a.Spec.Job.Repository, a.RunnerID); e != nil {
 				return false, e
 			}
 		}
@@ -537,7 +538,7 @@ func (c *Controller) Observe(ctx context.Context, id string) (PublicAllocation, 
 		}
 	}
 	if a.InstanceID != "" && a.State != "terminated" && a.State != "terminating" && a.RunnerID > 0 {
-		runner, found, e := c.Runners.Get(ctx, a.RunnerID)
+		runner, found, e := c.Runners.Get(ctx, a.Spec.Job.Repository, a.RunnerID)
 		if e != nil {
 			return a.Public(), true, e
 		}

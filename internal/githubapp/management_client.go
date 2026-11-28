@@ -29,6 +29,14 @@ type RegistrationToken struct {
 }
 
 func (c *Client) ListRunners(ctx context.Context) ([]Runner, error) {
+	personal := false
+	if c.config.AccountType != "" {
+		account, err := c.Account(ctx)
+		if err != nil {
+			return nil, err
+		}
+		personal = account.Type == "personal"
+	}
 	result := []Runner{}
 	for page := 1; page <= 20; page++ {
 		var out struct {
@@ -41,7 +49,12 @@ func (c *Client) ListRunners(ctx context.Context) ([]Runner, error) {
 		if out.Total > 2000 {
 			return nil, errors.New("too many repository runners")
 		}
-		result = append(result, out.Runners...)
+		for _, runner := range out.Runners {
+			if personal {
+				runner.GroupName = "Default"
+			}
+			result = append(result, runner)
+		}
 		if len(out.Runners) < 100 || len(result) >= out.Total {
 			return result, nil
 		}
@@ -88,8 +101,14 @@ func (c *Client) managementToken(ctx context.Context, permission string) (string
 	if permission != "variables" && permission != "contents" && permission != "organization_self_hosted_runners" {
 		return "", errors.New("unsupported management permission")
 	}
-	if permission == "organization_self_hosted_runners" && !c.config.OrganizationRunners {
-		return "", errors.New("enable organization runner management in GitHub connection settings")
+	if permission == "organization_self_hosted_runners" {
+		allowed, err := c.organizationAccess(ctx)
+		if err != nil {
+			return "", err
+		}
+		if !allowed {
+			return "", errors.New("organization runner management requires an organization installation and explicit opt-in")
+		}
 	}
 	c.managementMu.Lock()
 	defer c.managementMu.Unlock()

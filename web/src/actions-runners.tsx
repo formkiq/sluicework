@@ -21,6 +21,7 @@ type Runner = {
   scope: string
   managed: boolean
   available: boolean
+  poolEligible?: boolean
   machineId?: string
   labels: { name: string; type: string }[]
   group?: {
@@ -89,8 +90,8 @@ function WorkflowExample({
       <summary>Workflow example</summary>
       {target ? (
         <pre className="runner-example">{`runs-on: ${JSON.stringify([...runner.labels.filter((l) => l.type === 'read-only').map((l) => l.name), target.machineLabel])}`}</pre>
-      ) : runner.available && runner.group?.name === 'Default' && runner.labels.some((l) => l.name.toLowerCase() === 'linux') && runner.labels.some((l) => l.name.toLowerCase() === 'self-hosted') && !runner.group?.restricted_to_workflows ? (
-        <pre className="runner-example">{'runs-on:\n  group: Default\n  labels: [self-hosted, Linux]'}</pre>
+      ) : runner.poolEligible ? (
+        <pre className="runner-example">{runner.group ? 'runs-on:\n  group: Default\n  labels: [self-hosted, Linux]' : 'runs-on: [self-hosted, Linux]'}</pre>
       ) : runner.group?.restricted_to_workflows ? (
         <p>
           Review this group's workflow restrictions in GitHub. Restricted groups
@@ -206,7 +207,7 @@ function Placement({
               </select>
             </Field>
             <p>
-              {policy.platform === 'linux' ? <>Required labels: <code>self-hosted, Linux</code>. Any available architecture in the Default group can run this build.</> : <>Required label: <code>{policy.machineLabel}</code>.</>} External hosts keep their own resource and service
+              {policy.platform === 'linux' ? <>Required labels: <code>self-hosted, Linux</code>. Eligible personal repository runners or organization runners in the Default group can run this build on either architecture.</> : <>Required label: <code>{policy.machineLabel}</code>.</>} External hosts keep their own resource and service
               controls.
             </p>
             {initial.integration.version >= 2 && (

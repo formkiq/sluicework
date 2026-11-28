@@ -101,7 +101,11 @@ func (s *Server) configurationRoutes(route func(string, access, endpoint)) {
 		if err := s.Configuration.CheckGitHub(r.Context()); err != nil {
 			return nil, clientError{http.StatusBadRequest, fmt.Sprintf("GitHub check failed: %s", err)}
 		}
-		return map[string]bool{"ok": true}, nil
+		account, err := s.Configuration.GitHubAccount(r.Context())
+		if err != nil {
+			return nil, clientError{http.StatusBadRequest, fmt.Sprintf("GitHub account check failed: %s", err)}
+		}
+		return map[string]any{"ok": true, "account": account}, nil
 	})
 	route("GET /open-webui", member, func(r *request) (any, error) {
 		if s.Configuration == nil {

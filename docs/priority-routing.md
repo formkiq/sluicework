@@ -67,9 +67,44 @@ The included `infrastructure/priority-queue/example.json` is a synthetic two-rep
 allowlist. Replace every App/installation/repository ID, repository name, heartbeat
 commit, backend ID, start time and machine label before deploying. Use real IDs
 from the GitHub API and a fixed, reviewed commit for each heartbeat workflow.
-The App installation and restricted Mac runner group must include exactly the
-repositories in your configuration. The service accepts requests only when their
+The App installation must cover the repositories in your configuration. In
+organization sharing mode, the restricted Mac group must match that exact list. The service accepts requests only when their
 reviewed integration selects the configured App/backend.
+
+## Personal accounts and registration scope
+
+The dispatcher defaults to `"accountType": "auto"`, using the GitHub App
+installation identity to distinguish personal accounts from organizations.
+You may pin `"personal"` or `"organization"`; a mismatched installation is rejected.
+One dispatcher serves repositories belonging to one installation owner. Personal
+accounts use repository runners and never request organization runner permissions.
+Repository-scoped external Linux runners also participate in the generic Linux
+primary pool. Personal workflows use `runs-on: [self-hosted, Linux]`, without an
+organization `group: Default` selector. Queue priorities, fallback deadlines, source verification and the
+shared physical-machine reservation remain in effect.
+
+For personal shared workstations, configure the same exact private repository
+list in the main admin and install the App on each. The broker advertises approved
+capacity using generated repository capability labels, which disappear on pause
+or withdrawal. The dispatcher uses these labels to queue a job for another approved
+repository while the single idle listener drains and changes registration. It
+does not use this mechanism for external or Spot runners. See
+[personal account setup](github-actions-admin.md#personal-github-accounts).
+
+For Spot, set `spot.registrationScope` to `"repository"` and omit
+`spot.runnerGroupId` (or set it to zero). Each one-job VM registers only with its
+job's approved repository. Registration, uncertainty reconciliation and deletion
+use that same repository, even when runner IDs overlap. The maximum of three
+Spot instances is shared across all repositories. Omitting `registrationScope`
+preserves the existing restricted organization-group mode. Drain all existing
+Spot allocations before changing this scope; a scope change with outstanding
+allocations fails closed. Keep AWS/network settings in private deployment storage.
+
+The synthetic `infrastructure/priority-queue/personal.example.json` demonstrates
+account selection without live deployment values. Add reviewed private Spot
+infrastructure values only when enabling the optional fleet. Personal mode still
+requires private repositories; it does not enable public-PR execution on private
+workstations.
 
 ## Workstation deployment
 

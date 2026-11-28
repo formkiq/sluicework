@@ -148,7 +148,7 @@ func WorkstationCommand(ctx context.Context, cfg Config, command string, out io.
 		var machine state.Machine
 		info := client.info()
 		local := cachedSettings(filepath.Join(dir, "local-settings.json"), w)
-		info.Workstation = &state.WorkstationStatus{SettingsVersion: 1, ControlVersion: 1, AppliedControl: c.AppliedControl, Local: local.settings(), Effective: w.settings(), EnabledUntil: c.EnabledUntil.Format(time.RFC3339)}
+		info.Workstation = &state.WorkstationStatus{RepositorySharingVersion: 1, SettingsVersion: 1, ControlVersion: 1, AppliedControl: c.AppliedControl, Local: local.settings(), Effective: w.settings(), EnabledUntil: c.EnabledUntil.Format(time.RFC3339)}
 		if _, err = client.short(ctx, "heartbeat", info, &machine); err != nil {
 			return errors.New("workstation server unavailable")
 		}
@@ -245,6 +245,7 @@ func runWorkstationRuntime(ctx context.Context, cfg Config, w WorkstationConfig,
 	var withdrawnAt time.Time
 	var nextEnable time.Time
 	var shutdown bool
+	var switching bool
 	local := w
 	desired := w.settings()
 	if err := atomicJSON(filepath.Join(dir, "local-settings.json"), local.settings()); err != nil {
@@ -276,6 +277,7 @@ func runWorkstationRuntime(ctx context.Context, cfg Config, w WorkstationConfig,
 			select {
 			case runErr := <-done:
 				process = nil
+				switching = false
 				done = nil
 				if runErr != nil {
 					log.Print("workstation runner exited; eligibility will be checked before retry")
@@ -296,7 +298,7 @@ func runWorkstationRuntime(ctx context.Context, cfg Config, w WorkstationConfig,
 		status.Reason = ""
 		info := c.info()
 		info.RunnerStatus = status.State
-		info.Workstation = &state.WorkstationStatus{SettingsVersion: 1, ControlVersion: 1, AppliedControl: ctrl.AppliedControl, Local: local.settings(), Effective: w.settings(), EnabledUntil: ctrl.EnabledUntil.Format(time.RFC3339)}
+		info.Workstation = &state.WorkstationStatus{RepositorySharingVersion: 1, SettingsVersion: 1, ControlVersion: 1, AppliedControl: ctrl.AppliedControl, Local: local.settings(), Effective: w.settings(), EnabledUntil: ctrl.EnabledUntil.Format(time.RFC3339)}
 		var m state.Machine
 		_, heartErr := c.short(background, "heartbeat", info, &m)
 		if !shutdown && heartErr == nil && m.Runner != nil && m.Runner.Control != nil {
@@ -327,6 +329,10 @@ func runWorkstationRuntime(ctx context.Context, cfg Config, w WorkstationConfig,
 			}
 		}
 		settingsPending := settingsValid && w.settings() != desired
+		if switching {
+			enabled = false
+			status.Reason = "switching to another approved repository after draining the idle runner"
+		}
 		if settingsPending {
 			enabled = false
 			status.Reason = "workstation settings will apply after the current runner finishes"
@@ -403,6 +409,9 @@ func runWorkstationRuntime(ctx context.Context, cfg Config, w WorkstationConfig,
 		var busy bool
 		if runnerID > 0 {
 			grant, e := c.runner(background, "status")
+			if e == nil && grant.Rotate {
+				switching = true
+			}
 			busy = e != nil || grant.Runner.Busy // Unknown is treated as busy.
 			if busy {
 				status.State = "building"
@@ -414,6 +423,7 @@ func runWorkstationRuntime(ctx context.Context, cfg Config, w WorkstationConfig,
 		if process == nil && runnerID > 0 && !busy && !withdrawnAt.IsZero() && time.Since(withdrawnAt) > rt.drain {
 			if _, e := c.runner(background, "release"); e == nil {
 				runnerID = 0
+				switching = false
 				withdrawnAt = time.Time{}
 			}
 		}
@@ -429,7 +439,7 @@ func runWorkstationRuntime(ctx context.Context, cfg Config, w WorkstationConfig,
 				_ = process.Process.Signal(syscall.SIGTERM)
 			}
 		}
-		if settingsPending && process != nil && !busy && !withdrawnAt.IsZero() && time.Since(withdrawnAt) > rt.drain {
+		if (settingsPending || switching) && process != nil && !busy && !withdrawnAt.IsZero() && time.Since(withdrawnAt) > rt.drain {
 			// Honor the same assignment-settling window as shutdown. An assigned
 			// build keeps its original profile and is never killed for an edit.
 			if _, e := os.Stat(filepath.Join(dir, "job-started")); os.IsNotExist(e) {

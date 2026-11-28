@@ -34,20 +34,21 @@ type Package struct {
 // especially ClientToken and SubnetID: EC2 idempotency is scoped to its AZ.
 // JIT is a one-job secret and must never be included in receipts or admin output.
 type LaunchSpec struct {
-	RootDeviceName  string    `json:"rootDeviceName"`
-	ClientToken     string    `json:"clientToken"`
-	Name            string    `json:"name"`
-	Label           string    `json:"label"`
-	BackendID       string    `json:"backendId"`
-	Job             Job       `json:"job"`
-	Profile         Profile   `json:"profile"`
-	ImageID         string    `json:"imageId"`
-	SubnetID        string    `json:"subnetId"`
-	SecurityGroupID string    `json:"securityGroupId"`
-	VolumeGiB       int       `json:"volumeGiB"`
-	Expires         time.Time `json:"expires"`
-	Package         Package   `json:"package"`
-	JIT             string    `json:"jit"`
+	RegistrationScope string    `json:"registrationScope,omitempty"`
+	RootDeviceName    string    `json:"rootDeviceName"`
+	ClientToken       string    `json:"clientToken"`
+	Name              string    `json:"name"`
+	Label             string    `json:"label"`
+	BackendID         string    `json:"backendId"`
+	Job               Job       `json:"job"`
+	Profile           Profile   `json:"profile"`
+	ImageID           string    `json:"imageId"`
+	SubnetID          string    `json:"subnetId"`
+	SecurityGroupID   string    `json:"securityGroupId"`
+	VolumeGiB         int       `json:"volumeGiB"`
+	Expires           time.Time `json:"expires"`
+	Package           Package   `json:"package"`
+	JIT               string    `json:"jit"`
 }
 type Allocation struct {
 	Spec            LaunchSpec `json:"spec"`
@@ -97,6 +98,9 @@ func cloneState(s State) State {
 
 // Validate rejects mutated persisted bootstrap inputs before an EC2 call.
 func (s LaunchSpec) Validate() error {
+	if s.RegistrationScope != "" && s.RegistrationScope != "organization" && s.RegistrationScope != "repository" {
+		return errors.New("invalid persisted Spot registration scope")
+	}
 	p, e := LookupProfile(s.Profile.ID)
 	if e != nil || p != s.Profile || !validJob(s.Job) || !approvedPackage(s.Package) || !namePattern.MatchString(s.BackendID) || !namePattern.MatchString(s.Name) || s.Name != s.Label || !strings.HasPrefix(s.Name, "sluicework-spot-") || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(s.ClientToken) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(s.ImageID) || !regexp.MustCompile(`^subnet-[a-f0-9]{8,17}$`).MatchString(s.SubnetID) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(s.SecurityGroupID) || s.RootDeviceName != "/dev/sda1" || s.VolumeGiB < 16 || s.VolumeGiB > 128 || s.Expires.IsZero() || len(s.JIT) == 0 || len(s.JIT) > 8192 {
 		return errors.New("invalid persisted Spot launch specification")

@@ -10,10 +10,14 @@ import (
 )
 
 func (c Config) validateSharing() error {
+	if !ValidAccountType(c.AccountType) || (c.AccountType == "personal" && (c.OrganizationRunners || c.WorkstationGroupID != 0)) {
+		return errors.New("select a valid account type; personal accounts use repository runners without organization groups")
+	}
 	if c.WorkstationGroupID == 0 && len(c.WorkstationRepositories) == 0 {
 		return nil
 	}
-	if c.WorkstationGroupID <= 0 || !c.OrganizationRunners || len(c.WorkstationRepositories) == 0 || len(c.WorkstationRepositories) > 10 {
+	personal := c.WorkstationGroupID == 0 && (c.AccountType == "personal" || c.AccountType == "auto") && !c.OrganizationRunners
+	if (!personal && (c.WorkstationGroupID <= 0 || !c.OrganizationRunners)) || len(c.WorkstationRepositories) == 0 || len(c.WorkstationRepositories) > 10 {
 		return errors.New("shared workstations require organization runner management, a restricted group and 1–10 repositories")
 	}
 	owner := strings.Split(c.Repository, "/")[0]
@@ -21,7 +25,7 @@ func (c Config) validateSharing() error {
 	for _, repo := range c.WorkstationRepositories {
 		key := strings.ToLower(repo)
 		if !repositoryPattern.MatchString(repo) || strings.Contains(repo, "..") || !strings.EqualFold(strings.Split(repo, "/")[0], owner) || seen[key] {
-			return errors.New("shared workstation repositories must be distinct repositories in the configured organization")
+			return errors.New("shared workstation repositories must be distinct repositories owned by the configured account")
 		}
 		seen[key] = true
 	}

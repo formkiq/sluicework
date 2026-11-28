@@ -29,6 +29,9 @@ func (s *Store) EnrollToken(actor string) (string, error) {
 
 func validateInfo(i WorkerInfo) error {
 	if i.Workstation != nil {
+		if i.Workstation.RepositorySharingVersion < 0 || i.Workstation.RepositorySharingVersion > 1 {
+			return invalid("unsupported repository sharing version")
+		}
 		if i.Workstation.ControlVersion < 0 || i.Workstation.ControlVersion > 1 || len(i.Workstation.AppliedControl) > 128 {
 			return invalid("invalid workstation control report")
 		}

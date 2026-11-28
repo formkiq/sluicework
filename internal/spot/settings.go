@@ -38,6 +38,7 @@ func LookupProfile(id string) (Profile, error) {
 }
 
 type Infrastructure struct {
+	RegistrationScope string   `json:"registrationScope,omitempty"`
 	AccountID         string   `json:"accountId"`
 	RootDeviceName    string   `json:"rootDeviceName"`
 	Region            string   `json:"region"`
@@ -50,8 +51,11 @@ type Infrastructure struct {
 }
 
 func (c Infrastructure) Validate(approved []string) error {
-	if !regexp.MustCompile(`^[0-9]{12}$`).MatchString(c.AccountID) || c.RootDeviceName != "/dev/sda1" || !regexp.MustCompile(`^[a-z]{2}(?:-[a-z]+)+-[0-9]+$`).MatchString(c.Region) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(c.ImageID) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(c.SecurityGroupID) || c.RunnerGroupID <= 0 || c.VolumeGiB < 16 || c.VolumeGiB > 128 || len(c.SubnetIDs) < 1 || len(c.SubnetIDs) > 6 {
-		return errors.New("configure the Spot region, ARM image, private runner group, public subnets and encrypted root volume")
+	if (c.RegistrationScope != "" && c.RegistrationScope != "organization" && c.RegistrationScope != "repository") || (c.RegistrationScope == "repository" && c.RunnerGroupID != 0) {
+		return errors.New("select organization groups or repository-scoped Spot registration")
+	}
+	if !regexp.MustCompile(`^[0-9]{12}$`).MatchString(c.AccountID) || c.RootDeviceName != "/dev/sda1" || !regexp.MustCompile(`^[a-z]{2}(?:-[a-z]+)+-[0-9]+$`).MatchString(c.Region) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(c.ImageID) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(c.SecurityGroupID) || (c.RegistrationScope != "repository" && c.RunnerGroupID <= 0) || c.VolumeGiB < 16 || c.VolumeGiB > 128 || len(c.SubnetIDs) < 1 || len(c.SubnetIDs) > 6 {
+		return errors.New("configure the Spot region, ARM image, registration scope/group, public subnets and encrypted root volume")
 	}
 	allowed := false
 	for _, r := range approved {

@@ -18,6 +18,41 @@ save. This is an explicit opt-in: organization label changes and removals can
 affect other repositories. Missing optional permissions are reported separately
 and do not disable the existing workstation broker.
 
+## Personal GitHub accounts
+
+Personal accounts use repository-scoped registrations; an organization is not
+required. Install the App on the selected repositories, then choose **Personal
+account** (or **Detect from GitHub**) in **Settings → GitHub App connection**.
+Save and **Test saved connection** to verify the installation owner and type.
+The server checks the actual installation identity; API errors never cause it to
+assume a personal account. Personal installations do not request organization
+runner permissions. Existing organization connections retain their group policy.
+
+For one repository, leave organization management off, group unset and the
+shared repository list empty. To share a Mac or Linux workstation, choose
+**Personal account**, leave organization management off, and enter the exact
+private repositories under **Share workstation runners across repositories**,
+including the primary repository. All must have the same personal owner and be
+accessible to the App. No organization runner group is needed.
+Update the server and participating workstation controllers before enabling
+personal sharing; older controllers cannot switch repository registrations and
+are refused new shared grants.
+
+The server selects the oldest matching queued job across these repositories;
+only jobs explicitly targeting the machine's labels can trigger a switch. One
+physical listener runs at a time. Before switching an idle listener, Sluicework
+withdraws its labels and allows the existing 75-second assignment-settling
+window. Assigned builds finish before the next registration. Pause, schedules,
+expiry, resource admission and thread settings still apply to the whole machine,
+including networked workers. The worker cannot select another repository itself.
+
+The priority dispatcher recognizes the listener's approved repository capability
+labels and reserves the physical machine across repositories before dispatch.
+Keep a fallback assignment window of at least two minutes to allow a handoff.
+A switch may miss a shorter window; normal confirmed cancellation rules apply.
+Private repository and trusted-workflow checks remain enforced. Direct workflows
+outside the priority dispatcher do not receive its queue-order guarantees.
+
 ## Discover and select an existing external runner
 
 Open **Actions runners** and refresh. Repository and organization runners display

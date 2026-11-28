@@ -46,7 +46,11 @@ func (c *Client) SharedGroupRunners(ctx context.Context) ([]Runner, error) {
 // asset metadata when the organization download API omits sha256_checksum.
 // The public request never carries an installation token.
 func (c *Client) ChecksummedARMRunner(ctx context.Context) (RunnerApplication, error) {
-	apps, e := c.Applications(ctx, "organization")
+	scope := "repository"
+	if c.config.WorkstationGroupID > 0 || c.config.OrganizationRunners {
+		scope = "organization"
+	}
+	apps, e := c.Applications(ctx, scope)
 	if e != nil {
 		return RunnerApplication{}, e
 	}

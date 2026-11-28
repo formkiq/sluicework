@@ -335,3 +335,42 @@ func TestCertificateRenewalPreservesTrustAndNeverEnablesDisabledNetwork(t *testi
 		t.Fatal("renewal re-enabled disabled capacity")
 	}
 }
+
+func TestPersonalGitHubSettingsPersistAndScopeChangesRequireIdleRunners(t *testing.T) {
+	m, _ := fixture(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	kind := "personal"
+	org := false
+	group := int64(0)
+	repos := []string{"example/application", "example/docs"}
+	in := GitHubInput{Enabled: true, AppID: 123, InstallationID: 456, Repository: "example/application", PrivateKeyPEM: private, AccountType: &kind, OrganizationRunners: &org, WorkstationGroupID: &group, WorkstationRepositories: &repos}
+	idleRequired := false
+	transition := func(idle bool, _ *githubapp.Broker, commit func() error) error { idleRequired = idle; return commit() }
+	if err = m.SetGitHub("admin", in, transition); err != nil {
+		t.Fatal(err)
+	}
+	view := m.Snapshot().GitHub
+	if view == nil || view.AccountType != "personal" || view.OrganizationRunners || view.WorkstationGroupID != 0 || len(view.WorkstationRepositories) != 2 {
+		t.Fatal("personal settings not preserved", view)
+	}
+	in.PrivateKeyPEM = ""
+	in.AccountType = nil
+	in.WorkstationRepositories = nil
+	if err = m.SetGitHub("admin", in, transition); err != nil || idleRequired || m.Snapshot().GitHub.AccountType != "personal" {
+		t.Fatal("older client erased the account type", err)
+	}
+	kind = "auto"
+	in.AccountType = &kind
+	if err = m.SetGitHub("admin", in, transition); err != nil || !idleRequired {
+		t.Fatal("account scope changed without drain", err)
+	}
+	// A rejected update cannot mutate the previous in-memory configuration.
+	kind = "invalid"
+	if err = m.SetGitHub("admin", in, transition); err == nil || m.Snapshot().GitHub.AccountType != "auto" {
+		t.Fatal("failed save mutated the active connection", err)
+	}
+}

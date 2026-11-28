@@ -416,3 +416,31 @@ func TestVersionThreeLinuxPoolPublicationRespectsRepositoryAccess(t *testing.T) 
 		t.Fatal("pool without repository access published")
 	}
 }
+
+func TestPersonalRepositoryLinuxRunnersAreOfferedWithoutOrganizationGroups(t *testing.T) {
+	b, f, _ := managementFixture(t)
+	b.organization = false
+	f.repo = []Runner{{ID: 123, Name: "personal-linux", OS: "linux", Status: "online", GroupName: "Default", Labels: []RunnerLabel{{Name: "self-hosted"}, {Name: "Linux"}, {Name: "X64"}}}}
+	inventory, err := b.Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, target := range inventory.Targets {
+		found = found || (target.Platform == "linux" && target.MachineLabel == "self-hosted")
+	}
+	if !found {
+		t.Fatal("personal Linux pool unavailable")
+	}
+	// An unclassified organization/repository listing must not bypass group checks.
+	f.repo[0].GroupName = ""
+	inventory, err = b.Inventory(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range inventory.Targets {
+		if target.Platform == "linux" {
+			t.Fatal("unverified group access accepted")
+		}
+	}
+}

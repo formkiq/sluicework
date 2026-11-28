@@ -305,3 +305,99 @@ func TestWorkstationStartHookRequiresLiveGitHubApproval(t *testing.T) {
 		t.Fatal("admitted build without App connection", err)
 	}
 }
+
+func TestPersonalRepositorySwitchDrainsIdleListenerAndPreservesCapacity(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("unprivileged controller")
+	}
+	root := t.TempDir()
+	runner := filepath.Join(root, "runner")
+	dir := filepath.Join(root, "work", "workstation")
+	for _, path := range []string{filepath.Join(runner, "bin"), dir} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.WriteFile(filepath.Join(runner, ".sluicework-runner"), []byte("fixture"), 0600)
+	os.WriteFile(filepath.Join(runner, "bin", "Runner.Listener"), []byte("#!/bin/sh\ntrap 'exit 0' TERM\nwhile :; do sleep 0.01; done\n"), 0700)
+	var exists, busy atomic.Bool
+	busy.Store(true)
+	var grants, withdrawals, releases atomic.Int32
+	m := state.Machine{WorkerInfo: state.WorkerInfo{Name: "example", OS: "darwin", Arch: "arm64", Roles: []string{"ci"}}, Runner: &state.Runner{Workstation: true}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "heartbeat") {
+			json.NewEncoder(w).Encode(m)
+			return
+		}
+		var body struct{ Operation string }
+		json.NewDecoder(r.Body).Decode(&body)
+		g := githubapp.Grant{}
+		if exists.Load() {
+			g.Runner = githubapp.Runner{ID: int64(grants.Load() + 40), Status: "online", Busy: busy.Load()}
+		}
+		switch body.Operation {
+		case "acquire":
+			n := grants.Add(1)
+			exists.Store(true)
+			g = githubapp.Grant{Runner: githubapp.Runner{ID: int64(n + 40)}, JIT: "synthetic-jit"}
+		case "status":
+			g.Rotate = exists.Load() && grants.Load() == 1
+		case "pause":
+			withdrawals.Add(1)
+		case "release":
+			if busy.Load() {
+				t.Error("released assigned listener")
+				w.WriteHeader(409)
+				return
+			}
+			exists.Store(false)
+			releases.Add(1)
+		}
+		json.NewEncoder(w).Encode(g)
+	}))
+	defer server.Close()
+	idle, ac := 0, false
+	cfg := Config{URL: server.URL, Roles: []string{"ci"}, WorkDir: filepath.Join(root, "work"), CredentialFile: filepath.Join(root, "credential.json"), Workstation: &WorkstationConfig{RunnerDir: runner, MinIdleSeconds: &idle, RequireACPower: &ac}}
+	atomicJSON(cfg.CredentialFile, credential{Enrollment: state.Enrollment{ID: "fixture", Credential: "synthetic-worker"}, URL: server.URL})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- runWorkstationRuntime(ctx, cfg, cfg.Workstation.defaults(), dir, workstationRuntime{poll: 10 * time.Millisecond, drain: 40 * time.Millisecond, refresh: 20 * time.Millisecond, sample: func(context.Context, WorkstationConfig) (hostResources, error) {
+			return hostResources{CPUs: 8, Load: 0, AvailableMB: 8192, AC: true, ThermalOK: true}, nil
+		}})
+	}()
+	wait := func(check func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(4 * time.Second)
+		for !check() {
+			if time.Now().After(deadline) {
+				t.Fatal("controller did not reach switch state")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	wait(func() bool { _, err := os.Stat(filepath.Join(dir, "status.json")); return err == nil })
+	until := time.Now().Add(time.Hour)
+	atomicJSON(filepath.Join(dir, "control.json"), workstationControl{EnabledUntil: until})
+	wait(func() bool { return withdrawals.Load() > 0 })
+	time.Sleep(100 * time.Millisecond)
+	if grants.Load() != 1 || releases.Load() != 0 {
+		t.Fatal("switch interrupted assigned build")
+	}
+	busy.Store(false)
+	wait(func() bool { return grants.Load() == 2 })
+	current, err := control(filepath.Join(dir, "control.json"))
+	if err != nil || !current.EnabledUntil.Equal(until) || releases.Load() != 1 {
+		t.Fatal("switch reset the capacity window or duplicated listeners", current, err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("controller did not drain")
+	}
+}

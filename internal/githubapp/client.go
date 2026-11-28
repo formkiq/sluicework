@@ -26,6 +26,7 @@ import (
 )
 
 type Config struct {
+	AccountType             string   `json:"accountType,omitempty"`
 	WorkstationGroupID      int64    `json:"workstationGroupId,omitempty"`
 	WorkstationRepositories []string `json:"workstationRepositories,omitempty"`
 	OrganizationRunners     bool     `json:"organizationRunners,omitempty"`
@@ -36,6 +37,8 @@ type Config struct {
 }
 
 type Client struct {
+	accountMu        sync.Mutex
+	account          *Account
 	managementMu     sync.Mutex
 	managementTokens map[string]cachedManagementToken
 	config           Config
@@ -158,6 +161,11 @@ func (c *Client) accessToken(ctx context.Context) (string, error) {
 }
 
 func (c *Client) installationToken(ctx context.Context, actions bool) (string, error) {
+	if c.config.AccountType != "" {
+		if _, err := c.Account(ctx); err != nil {
+			return "", err
+		}
+	}
 	mu := &c.mu
 	if actions {
 		mu = &c.actionsMu
@@ -206,6 +214,11 @@ func (c *Client) repo(ctx context.Context, method, path string, body, out any) e
 // Check verifies repository runner access and the separate Actions-read token.
 // It neither registers runners nor changes repository configuration.
 func (c *Client) Check(ctx context.Context) error {
+	if c.config.AccountType != "" {
+		if _, err := c.Account(ctx); err != nil {
+			return err
+		}
+	}
 	if c.config.WorkstationGroupID > 0 {
 		if err := c.checkWorkstationGroup(ctx); err != nil {
 			return err
@@ -232,6 +245,7 @@ type Runner struct {
 	Status    string        `json:"status"`
 }
 type Grant struct {
+	Rotate bool   `json:"rotate,omitempty"`
 	Runner Runner `json:"runner"`
 	JIT    string `json:"encoded_jit_config,omitempty"`
 }

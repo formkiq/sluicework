@@ -26,6 +26,16 @@ func NewFleet(ctx context.Context, infra spot.Infrastructure, backend string, ap
 	if e := infra.Validate(approved); e != nil {
 		return nil, e
 	}
+	// Never treat an organization runner's repository-level 404 as cleanup.
+	state, err := store.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, allocation := range state.Allocations {
+		if (allocation.Spec.RegistrationScope == "repository") != (infra.RegistrationScope == "repository") {
+			return nil, errors.New("drain existing Spot allocations before changing registration scope")
+		}
+	}
 	if awsConfig.Region != infra.Region {
 		return nil, errors.New("AWS identity region differs from the Spot deployment")
 	}
@@ -34,12 +44,46 @@ func NewFleet(ctx context.Context, infra spot.Infrastructure, backend string, ap
 		return nil, errors.New("AWS execution identity differs from the Spot deployment account")
 	}
 	app.Repository = infra.ControlRepository
-	app.OrganizationRunners = true
-	app.WorkstationGroupID = infra.RunnerGroupID
-	app.WorkstationRepositories = append([]string{}, approved...)
-	reg, e := githubapp.NewWithPEM(app, key)
+	if app.AccountType == "" {
+		app.AccountType = "auto"
+	}
+	probe, e := githubapp.NewWithPEM(app, key)
 	if e != nil {
 		return nil, e
+	}
+	account, e := probe.Account(ctx)
+	if e != nil {
+		return nil, e
+	}
+	if account.Type == "personal" && infra.RegistrationScope != "repository" {
+		return nil, errors.New("personal accounts require repository-scoped Spot registration")
+	}
+	registrations := &GitHubRunners{}
+	if infra.RegistrationScope == "repository" {
+		registrations.Clients = map[string]*githubapp.Client{}
+		for _, repository := range approved {
+			cfg := app
+			cfg.Repository, cfg.OrganizationRunners, cfg.WorkstationGroupID, cfg.WorkstationRepositories = repository, false, 0, nil
+			client, err := githubapp.NewWithPEM(cfg, key)
+			if err != nil {
+				return nil, err
+			}
+			if account.Type == "personal" {
+				if err = client.CheckPersonalRepository(ctx); err != nil {
+					return nil, err
+				}
+			}
+			registrations.Clients[repository] = client
+		}
+	} else {
+		app.OrganizationRunners = true
+		app.WorkstationGroupID = infra.RunnerGroupID
+		app.WorkstationRepositories = append([]string{}, approved...)
+		reg, err := githubapp.NewWithPEM(app, key)
+		if err != nil {
+			return nil, err
+		}
+		registrations.Client = reg
 	}
 	// Policy reads use the queue's down-scoped token; registration has its own token.
 	readApp := app
@@ -50,7 +94,7 @@ func NewFleet(ctx context.Context, infra spot.Infrastructure, backend string, ap
 	if e != nil {
 		return nil, e
 	}
-	c := &spot.Controller{BackendID: backend, Infrastructure: infra, Approved: approved, Store: store, Cloud: &EC2Cloud{Client: ec2.NewFromConfig(awsConfig), BackendID: backend, AccountID: infra.AccountID}, Runners: &GitHubRunners{Client: reg}, Settings: spot.Defaults(backend)}
+	c := &spot.Controller{BackendID: backend, Infrastructure: infra, Approved: approved, Store: store, Cloud: &EC2Cloud{Client: ec2.NewFromConfig(awsConfig), BackendID: backend, AccountID: infra.AccountID}, Runners: registrations, Settings: spot.Defaults(backend)}
 	if e = c.Validate(); e != nil {
 		return nil, e
 	}

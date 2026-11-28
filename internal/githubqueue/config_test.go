@@ -26,3 +26,21 @@ func TestShippedExampleAllowlistIsValid(t *testing.T) {
 		t.Fatal(priorities)
 	}
 }
+
+func TestPersonalExampleUsesOneOwnerAndRepositoryScopedSpot(t *testing.T) {
+	data, err := os.ReadFile("../../infrastructure/priority-queue/personal.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg Config
+	if err = json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err = cfg.Validate(); err != nil || cfg.AccountType != "personal" {
+		t.Fatal("invalid personal example", err)
+	}
+	cfg.Repositories[1].Name = "other/documentation"
+	if cfg.Validate() == nil {
+		t.Fatal("multiple installation owners accepted")
+	}
+}

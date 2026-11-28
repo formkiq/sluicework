@@ -12,6 +12,7 @@ export interface ServerSettings {
   logLimit: number;
   githubIssue?: string;
   github?: {
+    accountType?: string;
     organizationRunners: boolean;
     workstationGroupId: number;
     workstationRepositories: string[];
@@ -202,6 +203,17 @@ function GitHubSettings({
   const [error, setError] = useState("");
   const keyInput = useRef<HTMLInputElement>(null);
   const g = initial.github;
+  const [accountType, setAccountType] = useState(g?.accountType || (g?.organizationRunners ? 'organization' : 'auto'));
+  const [detectedAccount, setDetectedAccount] = useState('');
+  const personal = accountType === 'personal' || (accountType === 'auto' && detectedAccount === 'personal');
+  useEffect(() => {
+    if (!g || accountType !== 'auto') return;
+    let active = true;
+    api<{type: string}>('/github/account').then((account) => {
+      if (active) setDetectedAccount(account.type);
+    }).catch(() => { /* Test saved connection reports detection/access errors. */ });
+    return () => { active = false; };
+  }, [accountType, g?.appId, g?.installationId, g?.repository]);
   const [groups, setGroups] = useState<{id: number; name: string}[]>([]);
   const [groupIssue, setGroupIssue] = useState('');
   const loadGroups = async () => {
@@ -238,6 +250,8 @@ function GitHubSettings({
         close={() => {
           setKey("");
           setEnabled(!!g);
+          setAccountType(g?.accountType || (g?.organizationRunners ? 'organization' : 'auto'));
+          setDetectedAccount('');
           setMessage("");
           setError("");
         }}
@@ -250,8 +264,9 @@ function GitHubSettings({
             installationId: Number(d.get("installationId")),
             repository: String(d.get("repository") || ""),
             privateKeyPem: key,
-            organizationRunners: d.has('organizationRunners'),
-            workstationGroupId: Number(d.get('workstationGroupId') || 0),
+            accountType,
+            organizationRunners: !personal && d.has('organizationRunners'),
+            workstationGroupId: personal ? 0 : Number(d.get('workstationGroupId') || 0),
             workstationRepositories: String(d.get('workstationRepositories') || '').split(/[\s,]+/).filter(Boolean),
           });
           setKey("");
@@ -269,11 +284,21 @@ function GitHubSettings({
         </label>
         {enabled && (
           <>
+            <Field label="GitHub account type" hint="Detect verifies the owner of your App installation. Personal accounts use repository-scoped registrations and need no organization permissions.">
+              <select value={accountType} onChange={(e) => { setAccountType(e.target.value); setDetectedAccount(''); }}>
+                <option value="auto">Detect from GitHub</option>
+                <option value="personal">Personal account</option>
+                <option value="organization">Organization</option>
+              </select>
+            </Field>
+            {!personal && <>
             <label className="check">
               <input type="checkbox" name="organizationRunners" defaultChecked={g?.organizationRunners || false} />
               Manage organization GitHub runners
             </label>
             <p>Requires organization Self-hosted runners: read/write on the App, approved by the organization. Organization runner changes can affect other repositories. Placement management additionally requires repository Contents: read and Variables: write.</p>
+            </>}
+            {personal && <p>Repository Administration read/write manages registrations. Placement also requires Contents read and Variables write. Priority routing additionally uses Actions/Checks write and Pull requests read.</p>}
             <Field label="GitHub App ID">
               <input
                 name="appId"
@@ -305,7 +330,8 @@ function GitHubSettings({
             </Field>
             <details>
               <summary>Share workstation runners across repositories</summary>
-              <p>Use one organization runner group limited to the private repositories below. One Mac listener serves the group, so its pause, expiry and one-build limit apply across all of them. Install the App on every listed repository. Drain existing listeners before changing this scope.</p>
+              <p>{personal ? 'One listener serves the approved private repositories below by switching repository registrations when a job targets this machine. An idle listener drains before switching; assigned builds finish. No runner group is needed.' : 'Organizations use one dedicated runner group limited to the private repositories below. For personal sharing, select Personal account above; no group is needed.'} Pause, expiry and the one-build limit apply across the whole machine. Install the App on every listed repository. Drain existing listeners before changing this scope.</p>
+              {!personal && <>
               <Field label="Workstation runner group" hint="Only dedicated groups with selected private repositories are offered. Choose repository-only and clear the list below to disable sharing.">
                 <select name="workstationGroupId" defaultValue={g?.workstationGroupId || 0} key={groups.map((group) => group.id).join(',')}>
                   <option value={0}>Repository-only runners</option>
@@ -315,10 +341,11 @@ function GitHubSettings({
               </Field>
               <button type="button" onClick={loadGroups}>Refresh runner groups</button>
               {groupIssue && <ErrorMessage>{groupIssue}</ErrorMessage>}
-              <Field label="Shared workstation repositories" hint="One owner/repository per line, including the primary repository. The group must match this exact list; public and inherited groups are rejected.">
+              </>}
+              <Field label="Shared workstation repositories" hint={personal ? 'One owner/repository per line, including the primary repository. All must be private and owned by this personal account. Clear to serve only the primary repository.' : 'One owner/repository per line, including the primary repository. The group must match this exact list; public and inherited groups are rejected.'}>
                 <textarea name="workstationRepositories" defaultValue={g?.workstationRepositories?.join('\n') || ''} placeholder={'example-org/application\nexample-org/documentation'} />
               </Field>
-              <a href={g?.repository ? `https://github.com/organizations/${g.repository.split('/')[0]}/settings/actions/runner-groups` : 'https://github.com/settings/organizations'} target="_blank" rel="noreferrer">Open GitHub runner groups <ExternalLink size={12} /></a>
+              {!personal && <a href={g?.repository ? `https://github.com/organizations/${g.repository.split('/')[0]}/settings/actions/runner-groups` : 'https://github.com/settings/organizations'} target="_blank" rel="noreferrer">Open GitHub runner groups <ExternalLink size={12} /></a>}
             </details>
             <Field
               label="App private key (PEM)"
@@ -366,9 +393,10 @@ function GitHubSettings({
             setError("");
             setMessage("");
             try {
-              await api("/settings/github/test", "POST");
+              const result = await api<{ok: boolean; account: {type: string; login: string}}>("/settings/github/test", "POST");
+              setDetectedAccount(result.account.type);
               setMessage(
-                "Runner registration and Actions read access verified.",
+                `Verified ${result.account.type} installation for ${result.account.login}, runner access and Actions read access.`,
               );
             } catch (e) {
               setError((e as Error).message);
