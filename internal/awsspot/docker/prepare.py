@@ -65,7 +65,7 @@ def main():
         raise ValueError('Invalid listener/job isolation identities or helper permissions')
     # No UID that can start processes outside NNP may have a sudo policy.
     for user in ('runner', 'sluicework-agent'):
-        result = subprocess.run(['/usr/sbin/runuser', '-u', user, '--', '/usr/bin/sudo', '-n', '-l'], capture_output=True, timeout=10)
+        result = subprocess.run(['/usr/bin/sudo', '-n', '-l', '-U', user], capture_output=True, timeout=10)
         if result.returncode == 0:
             raise ValueError('Runner image retains a sudo policy')
     for filename in ('/etc/subuid', '/etc/subgid'):

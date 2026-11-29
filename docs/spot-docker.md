@@ -161,3 +161,18 @@ The privilege split follows the official runner's [anonymous-pipe worker protoco
 See Docker's [rootless prerequisites](https://docs.docker.com/engine/security/rootless/),
 [manual daemon and resource-limit notes](https://docs.docker.com/engine/security/rootless/tips/),
 and GitHub's [container customization lifecycle](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/customize-containers).
+
+## Validation status
+
+[Linux CI at `103b1e5`](https://github.com/formkiq/sluicework/actions/runs/46308420656)
+passed on x86-64 and ARM64. It exercised the real credential-isolation trampoline
+in disposable Linux containers: distinct job UID, zero effective capabilities,
+`no_new_privs`, inaccessible listener credentials/environment, inherited pipe
+communication and cancellation forwarding. The existing non-Docker bootstrap,
+metadata firewall and service installation checks also passed. ARM64 here tests
+the generic identity boundary; it does not enable an ARM64 Docker profile.
+
+A real baked-AMI rootless daemon, native AL2023 Spot build, hosted artifact handoff
+and live cancellation/interruption cleanup are still unverified for this Docker
+profile. Do not treat the identity fixture as a real GitHub job or Docker runtime
+qualification. Follow the trial checklist before activation.

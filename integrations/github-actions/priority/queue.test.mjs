@@ -344,6 +344,11 @@ test('Docker completion binds capability/profile on both Spot and hosted fallbac
     assert.equal(result.receipt.execution.capability, 'docker-shell-v1')
     assert.equal(result.receipt.execution.runnerProfile, 'x64-docker')
     assert.equal(result.receipt.child.artifactTarget, 'x86_64-unknown-linux-musl')
+    delete f.request.policy.execution.capability
+    f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
+    await assert.rejects(f.resolve(), /capability/)
+    f.request.policy.execution.capability = 'docker-shell-v1'
+    f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
     f.selectedPolicy.capabilities = []
     await assert.rejects(f.resolve(), /capability/)
   }

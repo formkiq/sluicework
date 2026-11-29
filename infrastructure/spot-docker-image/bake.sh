@@ -4,8 +4,12 @@
 set -Eeuo pipefail
 [[ $(id -u) == 0 && $(uname -m) == x86_64 ]]
 [[ ${GITHUB_ACTIONS:-} != true ]]
-! id runner >/dev/null 2>&1
-! id sluicework-agent >/dev/null 2>&1
+for existing_user in runner sluicework-agent; do
+  if id "$existing_user" >/dev/null 2>&1; then
+    printf 'Refusing an existing runner host; use a clean disposable builder.\n' >&2
+    exit 1
+  fi
+done
 . /etc/os-release
 [[ $ID == ubuntu && $VERSION_ID == 24.04 ]]
 source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)

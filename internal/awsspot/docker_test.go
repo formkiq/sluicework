@@ -114,3 +114,26 @@ for bad in [dict(fields,**{'../escape':b'bad'}),dict(fields,**{'.runner':b'{"eph
 		t.Fatal("public diagnostics expose a grant")
 	}
 }
+
+func TestImageBakeRefusesExistingRunnerBeforeAnyHostChanges(t *testing.T) {
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	dir := t.TempDir()
+	for name, script := range map[string]string{
+		"id":      "#!/bin/sh\nif [ \"$1\" = -u ]; then echo 0; exit 0; fi\nif [ \"$1\" = runner ]; then echo synthetic-existing-user; exit 0; fi\nexit 1\n",
+		"uname":   "#!/bin/sh\necho x86_64\n",
+		"apt-get": "#!/bin/sh\necho unexpected-host-change\nexit 88\n",
+	} {
+		if err = os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(shell, "../../infrastructure/spot-docker-image/bake.sh")
+	cmd.Env = append(os.Environ(), "PATH="+dir+":/usr/bin:/bin", "GITHUB_ACTIONS=false")
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "Refusing an existing runner host") || strings.Contains(string(out), "unexpected-host-change") {
+		t.Fatal("image recipe did not refuse an existing host before installing tools", string(out), err)
+	}
+}

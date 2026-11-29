@@ -240,7 +240,7 @@ export async function resolveQueuedCompletion(
   const execution = r.policy?.execution
   if (execution) {
     requireThat(policy.executionContract === 1 && ['linux-x64', 'linux-arm64'].includes(execution.platform), 'Unsupported execution contract')
-    if (execution.capability) requireThat(execution.capability === 'docker-shell-v1' && execution.platform === 'linux-x64' && execution.spotProfile === 'x64-docker' && policy.capabilities?.includes(execution.capability), 'Unsupported or unapproved runner capability')
+    if (execution.capability || execution.spotProfile === 'x64-docker') requireThat(execution.capability === 'docker-shell-v1' && execution.platform === 'linux-x64' && execution.spotProfile === 'x64-docker' && policy.capabilities?.includes(execution.capability), 'Unsupported or unapproved runner capability')
     requireThat(!execution.artifactTarget || /^[\w.-]{1,100}$/.test(execution.artifactTarget), 'Invalid artifact target')
     if (r.attempt) requireThat(r.attempt.target.platform === execution.platform, 'Selected runner differs from accepted platform')
     if (r.policy.spot) requireThat(r.policy.spot.platform === execution.platform && r.policy.spot.profile === execution.spotProfile, 'Spot policy differs from accepted platform/profile')
