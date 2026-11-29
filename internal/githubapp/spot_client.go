@@ -62,7 +62,7 @@ func (c *Client) ChecksummedLinuxRunner(ctx context.Context, platform string) (R
 	if e != nil {
 		return RunnerApplication{}, e
 	}
-	re := regexp.MustCompile(`^https://github.com/actions/runner/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/(actions-runner-linux-` + arch + `-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz)$`)
+	re := regexp.MustCompile(`^https://github\.com/actions/runner/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/(actions-runner-linux-` + arch + `-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz)$`)
 	for _, p := range apps {
 		if p.OS != "linux" || p.Architecture != arch {
 			continue

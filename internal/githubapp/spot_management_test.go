@@ -146,3 +146,26 @@ func TestOfficialRunnerDigestFallbackNeverSendsAppTokenToPublicRelease(t *testin
 		t.Fatal(p, e)
 	}
 }
+
+func TestRunnerDownloadRequiresExactOfficialHostnameForEachArchitecture(t *testing.T) {
+	for _, arch := range []string{"arm64", "x64"} {
+		for _, host := range []string{"github.com", "githubXcom", "github.com.attacker.example"} {
+			t.Run(arch+"/"+host, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/orgs/team/actions/runners/downloads" {
+						t.Errorf("rejected metadata caused another request: %s", r.URL.Path)
+						w.WriteHeader(404)
+						return
+					}
+					json.NewEncoder(w).Encode([]RunnerApplication{{OS: "linux", Architecture: arch, DownloadURL: "https://" + host + "/actions/runner/releases/download/v2.338.2/actions-runner-linux-" + arch + "-2.338.2.tar.gz", SHA256: strings.Repeat("a", 64)}})
+				}))
+				defer server.Close()
+				c := &Client{config: Config{Repository: "team/pilot", OrganizationRunners: true}, origin: server.URL, http: server.Client(), managementTokens: map[string]cachedManagementToken{"organization_self_hosted_runners": {Value: "synthetic", Expires: time.Now().Add(time.Hour)}}}
+				_, err := c.ChecksummedLinuxRunner(context.Background(), "linux-"+arch)
+				if (err == nil) != (host == "github.com") {
+					t.Fatal("runner download hostname validation failed", err)
+				}
+			})
+		}
+	}
+}
