@@ -27,13 +27,17 @@ iptables -I OUTPUT -m owner --uid-owner runner -d 169.254.169.254 -j REJECT
 ip6tables -I OUTPUT -m owner --uid-owner runner -d fd00:ec2::254 -j REJECT
 install -d -m 0755 /opt/sluicework-runner /usr/local/libexec
 python3 - <<'PY'
-import hashlib,json,pathlib,subprocess
+import hashlib,json,pathlib,subprocess,platform
 p=pathlib.Path('/run/sluicework-spot/config.json');c=json.loads(p.read_text())
+expected_machine={'linux-arm64':'aarch64','linux-x64':'x86_64'}.get(c['platform'])
+if platform.system()!='Linux' or platform.machine()!=expected_machine:raise SystemExit('Spot host architecture differs from allocation')
+runner_arch={'linux-arm64':'arm64','linux-x64':'x64'}[c['platform']]
+if '/actions-runner-linux-'+runner_arch+'-' not in c['package']['url']:raise SystemExit('Runner package architecture differs from allocation')
 archive=pathlib.Path('/run/sluicework-spot/runner.tar.gz')
 subprocess.run(['curl','--fail','--silent','--show-error','--location','--proto','=https','--tlsv1.2','--retry','3','--connect-timeout','10','--max-time','180',c['package']['url'],'--output',str(archive)],check=True)
 if hashlib.sha256(archive.read_bytes()).hexdigest()!=c['package']['sha256']:raise SystemExit('Runner package checksum failed')
 subprocess.run(['tar','-xzf',str(archive),'-C','/opt/sluicework-runner'],check=True)
-public={k:c[k] for k in ['job','label']}
+public={k:c[k] for k in ['job','label','platform']}
 e=pathlib.Path('/opt/sluicework-runner/expected-job.json');e.write_text(json.dumps(public));e.chmod(0o644)
 PY
 chown -R runner:runner /opt/sluicework-runner

@@ -44,3 +44,21 @@ func TestPersonalExampleUsesOneOwnerAndRepositoryScopedSpot(t *testing.T) {
 		t.Fatal("multiple installation owners accepted")
 	}
 }
+
+func TestDualArchitectureExampleSupportsTrustedPerKindOverride(t *testing.T) {
+	data, err := os.ReadFile("../../infrastructure/priority-queue/dual-architecture.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg Config
+	if err = json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err = cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	execution, err := resolvedExecution(cfg.Repositories[0], cfg.Repositories[0].Coordinators[0])
+	if err != nil || execution.Platform != "linux-x64" || execution.SpotProfile != "x64-standard" {
+		t.Fatal(execution, err)
+	}
+}

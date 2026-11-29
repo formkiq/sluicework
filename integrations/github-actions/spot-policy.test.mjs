@@ -30,10 +30,12 @@ test('Spot infrastructure is optional, outbound-only and never provisions a stan
     !statements.some((s) => s.Action.includes('iam:PassRole') || s.Action.includes('ec2:*')),
   )
   const instance = statements.find((s) => s.Sid === 'BoundedSpotInstanceTypes')
-  assert.deepEqual(instance.Condition.StringEquals['ec2:InstanceType'], [
-    'c6gd.medium',
-    'c8gn.large',
+  assert.equal(template.Parameters.X64ImageId.Default, '')
+  assert.deepEqual(instance.Condition.StringEquals['ec2:InstanceType']['Fn::If'], [
+    'HasX64Image', ['c6gd.medium', 'c8gn.large', 'c6i.large'], ['c6gd.medium', 'c8gn.large'],
   ])
+  const images = statements.find((s) => s.Sid === 'ApprovedImageAndNetwork').Resource
+  assert.ok(images.some((r) => r['Fn::If']?.[0] === 'HasX64Image' && r['Fn::If'][1]['Fn::Sub'].endsWith('image/${X64ImageId}') && r['Fn::If'][2].Ref === 'AWS::NoValue'))
   assert.equal(instance.Condition.StringEquals['ec2:InstanceMarketType'], 'spot')
   assert.equal(instance.Condition.StringEquals['ec2:MetadataHttpTokens'], 'required')
   assert.equal(instance.Condition.Null['ec2:InstanceProfile'], 'true')

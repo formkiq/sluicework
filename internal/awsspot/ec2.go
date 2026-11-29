@@ -40,17 +40,18 @@ func apiCode(e error) string {
 	}
 	return "UnconfirmedRequest"
 }
-func (c *EC2Cloud) ValidateImage(ctx context.Context, image, root string) error {
+func (c *EC2Cloud) ValidateImage(ctx context.Context, image, root, platform, owner string) error {
 	out, e := c.Client.DescribeImages(ctx, &ec2.DescribeImagesInput{ImageIds: []string{image}})
 	if e != nil {
 		return errors.New("cannot validate the Spot runner image")
 	}
-	if len(out.Images) != 1 {
+	if out == nil || len(out.Images) != 1 {
 		return errors.New("Spot runner image is unavailable")
 	}
 	v := out.Images[0]
-	if v.Architecture != types.ArchitectureValuesArm64 || v.State != types.ImageStateAvailable || aws.ToString(v.RootDeviceName) != root || v.RootDeviceType != types.DeviceTypeEbs || (aws.ToString(v.OwnerId) != "099720109477" && aws.ToString(v.OwnerId) != c.AccountID) {
-		return errors.New("use an available canonical Ubuntu or account-owned ARM64 EBS image")
+	architecture := map[string]types.ArchitectureValues{"linux-arm64": types.ArchitectureValuesArm64, "linux-x64": types.ArchitectureValuesX8664}[platform]
+	if !spot.ValidPlatform(platform) || aws.ToString(v.ImageId) != image || v.Architecture != architecture || v.State != types.ImageStateAvailable || aws.ToString(v.RootDeviceName) != root || v.RootDeviceType != types.DeviceTypeEbs || (aws.ToString(v.OwnerId) != "099720109477" && aws.ToString(v.OwnerId) != c.AccountID) || (owner != "" && aws.ToString(v.OwnerId) != owner) {
+		return errors.New("Spot image owner, availability, architecture or EBS root differs from the approved allocation")
 	}
 	return nil
 }
@@ -117,7 +118,7 @@ func (c *EC2Cloud) Launch(ctx context.Context, s spot.LaunchSpec) (string, error
 	if e != nil {
 		return "", fmt.Errorf("%w: invalid bootstrap", spot.ErrLaunchRejected)
 	}
-	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName); e != nil {
+	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName, s.Job.ExecutionPlatform(), s.ImageOwnerID); e != nil {
 		return "", fmt.Errorf("%w: image validation failed", spot.ErrLaunchRejected)
 	}
 	if e = c.ValidateNetwork(ctx, s.SubnetID, s.SecurityGroupID); e != nil {
@@ -137,7 +138,9 @@ func (c *EC2Cloud) Launch(ctx context.Context, s spot.LaunchSpec) (string, error
 	if e != nil {
 		code := apiCode(e)
 		switch code {
-		case "InsufficientInstanceCapacity", "MaxSpotInstanceCountExceeded", "VcpuLimitExceeded", "Unsupported", "SpotMaxPriceTooLow", "InvalidAMIID.NotFound", "InvalidAMIID.Unavailable":
+		case "InsufficientInstanceCapacity", "MaxSpotInstanceCountExceeded", "VcpuLimitExceeded", "Unsupported", "SpotMaxPriceTooLow":
+			return "", fmt.Errorf("%w: %w (%s)", spot.ErrLaunchRejected, spot.ErrNoCapacity, code)
+		case "InvalidAMIID.NotFound", "InvalidAMIID.Unavailable":
 			return "", fmt.Errorf("%w (%s)", spot.ErrLaunchRejected, code)
 		}
 		return "", fmt.Errorf("Spot instance creation not confirmed (%s)", code)

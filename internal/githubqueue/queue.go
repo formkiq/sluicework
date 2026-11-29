@@ -35,6 +35,7 @@ type Target struct {
 func (t Target) Key() string { return strings.ToLower(t.Platform + ":" + t.Label) }
 
 type Policy struct {
+	Execution       *Execution   `json:"execution,omitempty"`
 	Spot            *spot.Policy `json:"spot,omitempty"`
 	Priority        Priority     `json:"priority"`
 	PrimaryMinutes  int          `json:"primaryMinutes,omitempty"`
@@ -69,6 +70,17 @@ func (p Policy) CloudTier() int {
 	return 2
 }
 func (p Policy) Validate() error {
+	if p.Spot != nil && p.Spot.ExecutionPlatform() == "linux-x64" && p.Execution == nil {
+		return errors.New("x86-64 Spot requires trusted execution configuration and workflow contract 1")
+	}
+	if p.Execution != nil {
+		if err := p.Execution.Validate(); err != nil {
+			return err
+		}
+		if p.Cloud.Platform != p.Execution.Platform || (p.Spot != nil && p.Spot.ExecutionPlatform() != p.Execution.Platform) {
+			return errors.New("accepted execution platform differs from Spot or hosted fallback")
+		}
+	}
 	if p.Spot != nil {
 		if e := p.Spot.Validate(); e != nil {
 			return e
@@ -80,7 +92,8 @@ func (p Policy) Validate() error {
 	if (p.Priority == High && p.PrimaryMinutes != 0 && p.PrimaryMinutes != 5 && p.PrimaryMinutes != 15) || (p.Priority == Low && p.PrimaryMinutes != 0 && p.PrimaryMinutes != 60) {
 		return errors.New("invalid primary queue window")
 	}
-	if p.Primary.Host != "local" || p.Fallback.Host != "local" || p.Cloud.Host != "cloud" || p.Primary.Key() == p.Fallback.Key() || !(validTarget(p.Primary) || (p.Primary.Platform == "linux" && p.Primary.Label == "self-hosted")) || !validTarget(p.Fallback) || (p.Cloud.Platform != "linux-x64" && p.Cloud.Platform != "linux-arm64") || p.FallbackMinutes < 1 || p.FallbackMinutes > 5 {
+	pool := p.Primary.Label == "self-hosted" && (p.Primary.Platform == "linux" || (p.Execution != nil && p.Primary.Platform == p.Execution.Platform))
+	if p.Primary.Host != "local" || p.Fallback.Host != "local" || p.Cloud.Host != "cloud" || p.Primary.Key() == p.Fallback.Key() || !(validTarget(p.Primary) || pool) || !validTarget(p.Fallback) || (p.Cloud.Platform != "linux-x64" && p.Cloud.Platform != "linux-arm64") || p.FallbackMinutes < 1 || p.FallbackMinutes > 5 {
 		return errors.New("invalid ordered build targets")
 	}
 	return nil
@@ -98,11 +111,15 @@ type Attempt struct {
 }
 
 type SpotClaim struct {
-	QueuedAt   time.Time              `json:"queuedAt"`
-	Allocation *spot.PublicAllocation `json:"allocation,omitempty"`
-	Released   bool                   `json:"released,omitempty"`
+	Deadline         time.Time              `json:"deadline,omitempty"`
+	CapacityAttempt  int                    `json:"capacityAttempt,omitempty"`
+	CapacityRejected bool                   `json:"capacityRejected,omitempty"`
+	QueuedAt         time.Time              `json:"queuedAt"`
+	Allocation       *spot.PublicAllocation `json:"allocation,omitempty"`
+	Released         bool                   `json:"released,omitempty"`
 }
 type Request struct {
+	QueueDeadline  time.Time  `json:"queueDeadline,omitempty"`
 	Spot           *SpotClaim `json:"spot,omitempty"`
 	ID             string     `json:"id"`
 	Repository     string     `json:"repository"`
@@ -142,6 +159,12 @@ func (r Request) ExternalID() string {
 }
 func (r Request) RunTitle() string {
 	return "Sluicework build " + r.Attempt.RequestID + " @ " + r.SourceSHA
+}
+func (r Request) PrimaryDeadline() time.Time {
+	if !r.QueueDeadline.IsZero() {
+		return r.QueueDeadline
+	}
+	return r.Created.Add(r.Policy.Wait())
 }
 
 type Observation struct {
@@ -222,6 +245,10 @@ func (e *Engine) Tick(ctx context.Context) error {
 		if e.Fleet != nil && candidate.Placement != "local-only" {
 			candidate.Policy.Spot = e.Fleet.Policy(candidate.Repository)
 		}
+		if err = snapshotExecution(&candidate); err != nil {
+			return err
+		}
+		candidate.QueueDeadline = candidate.Created.Add(candidate.Policy.Wait())
 		if err = candidate.Policy.Validate(); err != nil {
 			return err
 		}
@@ -403,7 +430,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 			preempt := false
 			if r.Policy.Priority == Low && r.Attempt.Tier == 0 {
 				for _, h := range requests {
-					if !h.Terminal() && h.Attempt == nil && h.Policy.Priority == High && h.NextTier == 0 && h.Policy.Primary.Key() == r.Attempt.Target.Key() && now.Before(h.Created.Add(h.Policy.Wait())) {
+					if !h.Terminal() && h.Attempt == nil && h.Policy.Priority == High && h.NextTier == 0 && h.Policy.Primary.Key() == r.Attempt.Target.Key() && now.Before(h.PrimaryDeadline()) {
 						preempt = true
 						break
 					}
@@ -441,11 +468,15 @@ func (e *Engine) Tick(ctx context.Context) error {
 		if r.Placement == "cloud-only" && tier < 2 {
 			tier = 2
 		}
-		if tier == 0 && !now.Before(r.Created.Add(r.Policy.Wait())) {
+		if tier == 0 && !now.Before(r.PrimaryDeadline()) {
 			tier = 1
 		}
 		target := r.Policy.Primary
 		if tier == 1 {
+			target = r.Policy.Fallback
+		}
+		for tier < 2 && !executionMatches(*r, target) {
+			tier++
 			target = r.Policy.Fallback
 		}
 		if tier < 2 {
@@ -539,7 +570,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 }
 func deadline(r Request, now time.Time) time.Time {
 	if r.Attempt.Tier == 0 {
-		return r.Created.Add(r.Policy.Wait())
+		return r.PrimaryDeadline()
 	}
 	return r.Attempt.Started.Add(time.Duration(r.Policy.FallbackMinutes) * time.Minute)
 }
@@ -567,7 +598,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, false, errors.New("accepted Spot request requires its configured fleet")
 	}
 	if r.Spot == nil {
-		r.Spot = &SpotClaim{QueuedAt: now}
+		r.Spot = &SpotClaim{QueuedAt: now, Deadline: now.Add(r.Policy.Spot.QueueWindow())}
 		r.NextTier = 2
 		if err := e.Store.Save(ctx, r); err != nil {
 			return nil, false, err
@@ -576,17 +607,44 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 	if r.Spot.Released {
 		return nil, false, nil
 	}
+	if r.Spot.CapacityRejected {
+		done, err := e.Fleet.Retire(ctx, r.ID)
+		if err != nil {
+			return nil, true, err
+		}
+		if !done {
+			return nil, true, nil
+		}
+		r.Spot.Allocation = nil
+		r.Spot.CapacityRejected = false
+		r.Spot.CapacityAttempt++
+		if err := e.Store.Save(ctx, r); err != nil {
+			return nil, true, err
+		}
+	}
+	capacityDeadline := r.Spot.Deadline
+	if capacityDeadline.IsZero() {
+		capacityDeadline = r.Spot.QueuedAt.Add(r.Policy.Spot.QueueWindow())
+	}
 	// A persisted queue deadline applies only before a VM has been reserved.
-	if r.Spot.Allocation == nil && (!now.Before(r.Spot.QueuedAt.Add(r.Policy.Spot.QueueWindow())) || fleetErr != nil) {
+	if r.Spot.Allocation == nil && (!now.Before(capacityDeadline) || fleetErr != nil) {
 		r.NextTier = r.Policy.CloudTier()
 		r.Spot.Released = true
 		return nil, false, e.Store.Save(ctx, r)
 	}
 	branch := strings.TrimPrefix(r.Ref, "refs/heads/")
-	j := spot.Job{ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/sluicework-build.yml@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
+	j := spot.Job{CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/sluicework-build.yml@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
+	if r.Policy.Execution != nil {
+		j.Platform, j.ArtifactTarget = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget
+	}
 	a, ready, err := e.Fleet.Ensure(ctx, j)
 	if a.ID != "" {
 		r.Spot.Allocation = &a
+	}
+	if errors.Is(err, spot.ErrNoCapacity) {
+		r.Spot.CapacityRejected = true
+		r.State, r.Error = "waiting-spot", "Waiting for Spot capacity on the requested architecture"
+		return nil, true, e.Store.Save(ctx, r)
 	}
 	if errors.Is(err, spot.ErrCapacity) {
 		r.State = "waiting-spot"
@@ -616,5 +674,9 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 	if !ready {
 		return nil, true, nil
 	}
-	return &Target{Host: "local", Platform: "linux-arm64", Label: a.Label}, false, nil
+	platform := r.Policy.Spot.ExecutionPlatform()
+	if a.Platform != "" && a.Platform != platform {
+		return nil, true, errors.New("Spot allocation differs from the accepted execution platform")
+	}
+	return &Target{Host: "local", Platform: platform, Label: a.Label}, false, nil
 }

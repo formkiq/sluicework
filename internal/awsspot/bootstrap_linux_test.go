@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sluicework/internal/spot"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -44,6 +46,13 @@ func TestUbuntuBootstrapPrivilegesAndMetadataFirewall(t *testing.T) {
 		t.Fatal(e)
 	}
 	s := spec()
+	if runtime.GOARCH == "amd64" {
+		s.Profile, _ = spot.LookupProfile("x64-standard")
+		s.Job.Platform = "linux-x64"
+		s.Job.Policy.Platform = "linux-x64"
+		s.Job.Policy.Profile = "x64-standard"
+		s.Package.URL = strings.Replace(s.Package.URL, "linux-arm64-", "linux-x64-", 1)
+	}
 	digest := sha256.Sum256(archive.Bytes())
 	s.Package.SHA256 = hex.EncodeToString(digest[:])
 	script, e := RenderBootstrap(s)

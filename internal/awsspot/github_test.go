@@ -38,6 +38,8 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 	raw := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
 	deleted := []string{}
 	created := []string{}
+	arches := map[string]string{}
+	downloads := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/app/installations/456" {
 			json.NewEncoder(w).Encode(map[string]any{"account": map[string]string{"login": "example", "type": "User"}})
@@ -66,8 +68,18 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 			t.Error("wrong repository token")
 		}
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/downloads"):
+			downloads++
+			json.NewEncoder(w).Encode([]githubapp.RunnerApplication{{OS: "linux", Architecture: "arm64", DownloadURL: "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz", SHA256: strings.Repeat("a", 64)}, {OS: "linux", Architecture: "x64", DownloadURL: "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz", SHA256: strings.Repeat("b", 64)}})
 		case strings.HasSuffix(r.URL.Path, "/generate-jitconfig"):
 			created = append(created, repo)
+			var body struct{ Labels []string }
+			json.NewDecoder(r.Body).Decode(&body)
+			for _, label := range body.Labels {
+				if label == "ARM64" || label == "X64" {
+					arches[repo] = label
+				}
+			}
 			json.NewEncoder(w).Encode(map[string]any{"runner": githubapp.Runner{ID: 42}, "encoded_jit_config": "synthetic-jit"})
 		case strings.HasSuffix(r.URL.Path, "/labels"):
 			w.Write([]byte(`{}`))
@@ -77,7 +89,7 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 		case len(parts) == 6:
 			json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "runners": []githubapp.Runner{{ID: 42, Name: "spot-test", Status: "online"}}})
 		default:
-			json.NewEncoder(w).Encode(githubapp.Runner{ID: 42, Name: "spot-test", Status: "online"})
+			json.NewEncoder(w).Encode(githubapp.Runner{ID: 42, Name: "spot-test", Status: "online", Labels: []githubapp.RunnerLabel{{Name: "self-hosted"}, {Name: "Linux"}, {Name: arches[repo]}, {Name: "sluicework-spot-example"}}})
 		}
 	}))
 	defer server.Close()
@@ -86,24 +98,29 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 	previous := http.DefaultTransport
 	http.DefaultTransport = rerouteTransport{previous, strings.TrimPrefix(server.URL, "http://")}
 	defer func() { http.DefaultTransport = previous }()
-	g := &GitHubRunners{Clients: map[string]*githubapp.Client{}, expires: time.Now().Add(time.Hour)}
+	g := &GitHubRunners{Clients: map[string]*githubapp.Client{}}
 	for _, repo := range []string{"example/application", "example/docs"} {
 		client, err := githubapp.NewWithPEM(githubapp.Config{AccountType: "personal", AppID: 123, InstallationID: 456, Repository: repo}, raw)
 		if err != nil {
 			t.Fatal(err)
 		}
 		g.Clients[repo] = client
-		if _, err = g.Create(context.Background(), repo, "spot-test", "sluicework-spot-example"); err != nil {
-			t.Fatal(err)
+
+		for _, platform := range []string{"linux-arm64", "linux-x64", "linux-arm64"} {
+			grant, err := g.Create(context.Background(), repo, "spot-test", "sluicework-spot-example", platform)
+			if err != nil || !strings.Contains(grant.Package.URL, "linux-"+strings.TrimPrefix(platform, "linux-")+"-") {
+				t.Fatal("package cache mixed architectures", grant.Package.URL, err)
+			}
+			if _, exists, err := g.Find(context.Background(), repo, "spot-test"); err != nil || !exists {
+				t.Fatal(exists, err)
+			}
+			if err = g.Remove(context.Background(), repo, 42); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if _, exists, err := g.Find(context.Background(), repo, "spot-test"); err != nil || !exists {
-			t.Fatal(exists, err)
-		}
-		if err = g.Remove(context.Background(), repo, 42); err != nil {
-			t.Fatal(err)
-		}
+
 	}
-	if len(created) != 2 || strings.Join(deleted, ",") != "application,docs" {
+	if len(created) != 6 || downloads != 2 || strings.Join(deleted, ",") != "application,application,application,docs,docs,docs" {
 		t.Fatal(created, deleted)
 	}
 	if _, _, err = g.Get(context.Background(), "example/unapproved", 42); err == nil {

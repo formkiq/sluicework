@@ -20,13 +20,14 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		return "", e
 	}
 	payload := struct {
-		Job     spot.Job     `json:"job"`
-		Label   string       `json:"label"`
-		Package spot.Package `json:"package"`
-		JIT     string       `json:"jit"`
-		CPUs    int          `json:"cpus"`
-		Expires int64        `json:"expires"`
-	}{s.Job, s.Label, s.Package, s.JIT, s.Profile.CPUs, s.Expires.Unix()}
+		Platform string       `json:"platform"`
+		Job      spot.Job     `json:"job"`
+		Label    string       `json:"label"`
+		Package  spot.Package `json:"package"`
+		JIT      string       `json:"jit"`
+		CPUs     int          `json:"cpus"`
+		Expires  int64        `json:"expires"`
+	}{s.Job.ExecutionPlatform(), s.Job, s.Label, s.Package, s.JIT, s.Profile.CPUs, s.Expires.Unix()}
 	b, e := json.Marshal(payload)
 	if e != nil {
 		return "", errors.New("cannot encode one-job runner configuration")

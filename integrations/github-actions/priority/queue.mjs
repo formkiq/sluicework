@@ -1,5 +1,5 @@
 // Vendored from Sluicework. No GitHub App key or inbound workstation URL in CI.
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
 import { appendFileSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 const sha = (v) => typeof v === 'string' && /^[a-f0-9]{40}$/.test(v)
@@ -237,6 +237,13 @@ export async function resolveQueuedCompletion(
       branch(r.ref),
     'Dispatcher receipt differs from parent',
   )
+  const execution = r.policy?.execution
+  if (execution) {
+    requireThat(policy.executionContract === 1 && ['linux-x64', 'linux-arm64'].includes(execution.platform), 'Unsupported execution contract')
+    requireThat(!execution.artifactTarget || /^[\w.-]{1,100}$/.test(execution.artifactTarget), 'Invalid artifact target')
+    if (r.attempt) requireThat(r.attempt.target.platform === execution.platform, 'Selected runner differs from accepted platform')
+    if (r.policy.spot) requireThat(r.policy.spot.platform === execution.platform && r.policy.spot.profile === execution.spotProfile, 'Spot policy differs from accepted platform/profile')
+  }
   if (!['completed', 'failed'].includes(r.state)) return null
   const list = await api('GET', `/actions/runs/${parent.id}/artifacts?per_page=100`)
   const matches = list.artifacts.filter((a) => a.name === `sluicework-request-${parent.run_attempt}`)
@@ -268,6 +275,7 @@ export async function resolveQueuedCompletion(
     baseSha: '',
     child: null,
   }
+  if (execution) receipt.execution = { platform: execution.platform, artifactTarget: execution.artifactTarget || '' }
   // Request PR metadata is proven by the App, then rechecked against the API.
   let prNumber = 0,
     baseSha = ''
@@ -349,7 +357,7 @@ export async function resolveQueuedCompletion(
   const pool = a.target.platform === 'linux' && a.target.label === 'self-hosted'
   const os = pool || a.target.platform.startsWith('linux-') ? 'Linux' : 'macOS',
     arch = a.target.platform.endsWith('-arm64') ? 'ARM64' : 'X64'
-  const pattern = policy.artifactPattern || 'sluicework-arm64-{os}-{arch}'
+  const pattern = policy.artifactPattern || (execution ? 'sluicework-{kind}-{os}-{arch}' : 'sluicework-arm64-{os}-{arch}')
   let artifactName = pattern.replace('{kind}', r.kind).replace('{os}', os).replace('{arch}', arch)
   if (pool && child.conclusion === 'success') {
     const uploaded = await api('GET', `/actions/runs/${child.id}/artifacts?per_page=100`)
@@ -366,7 +374,35 @@ export async function resolveQueuedCompletion(
     title,
     artifactName,
   }
+  if (execution && child.conclusion === 'success') {
+    const uploaded = await api('GET', `/actions/runs/${child.id}/artifacts?per_page=100`)
+    const matches = uploaded.artifacts?.filter((artifact) => artifact.name === artifactName) || []
+    requireThat(uploaded.total_count <= 100 && matches.length === 1, 'Missing or ambiguous native worker artifact')
+    const artifact = matches[0]
+    requireThat(positive(artifact.id) && artifact.expired === false && artifact.workflow_run?.id === child.id && artifact.workflow_run?.head_sha === child.head_sha && /^sha256:[a-f0-9]{64}$/.test(artifact.digest || '') && artifact.size_in_bytes > 0, 'Native artifact differs from the selected worker')
+    Object.assign(receipt.child, { artifactId: artifact.id, artifactDigest: artifact.digest, executionPlatform: execution.platform, artifactTarget: execution.artifactTarget || '' })
+  }
+  if (execution) {
+    const jobs = await api('GET', `/actions/runs/${child.id}/jobs?filter=latest&per_page=100`)
+    const archLabel = execution.platform === 'linux-x64' ? 'x64' : 'arm64'
+    const opposite = archLabel === 'x64' ? 'arm64' : 'x64'
+    const executed = (jobs.jobs || []).filter((job) => job.runner_id > 0 && job.status === 'completed')
+    requireThat(jobs.total_count <= 100 && executed.some((job) => {
+      const labels = (job.labels || []).map((label) => label.toLowerCase())
+      if (a.target.host === 'cloud') {
+        const approved = archLabel === 'x64' ? ['ubuntu-24.04', 'ubuntu-22.04', 'ubuntu-latest'] : ['ubuntu-24.04-arm', 'ubuntu-22.04-arm']
+        return approved.some((image) => labels.includes(image)) && !labels.includes('self-hosted')
+      }
+      return labels.includes('linux') && labels.includes(archLabel) && !labels.includes(opposite) && labels.includes(a.target.label.toLowerCase())
+    }), 'No verified job on the selected runner architecture')
+  }
   const workerSuccess = parent.conclusion === 'success' && child.conclusion === 'success'
+  let currentDefaultSource = true
+  if (execution && rule.deploy === true && parent.event !== 'pull_request') {
+    const current = await api('GET', `/git/ref/heads/${encodeURIComponent(policy.defaultBranch)}`)
+    currentDefaultSource = r.ref === policy.defaultBranch && current.object?.sha === r.sourceSha
+  }
+
   return {
     check,
     receipt,
@@ -377,7 +413,7 @@ export async function resolveQueuedCompletion(
     rule,
     workerSuccess,
     shouldDeploy:
-      workerSuccess && rule.deploy === true && parent.event !== 'pull_request' && r.ref === policy.defaultBranch,
+      workerSuccess && currentDefaultSource && rule.deploy === true && parent.event !== 'pull_request' && r.ref === policy.defaultBranch,
   }
 }
 export function authenticateQueuedRequest(result, text) {
@@ -385,4 +421,9 @@ export function authenticateQueuedRequest(result, text) {
     typeof text === 'string' && text.length < 16384 && isDeepStrictEqual(JSON.parse(text), result.queueRequest),
     'Queue request differs from the authenticated parent upload',
   )
+}
+export function authenticateWorkerArtifact(receipt, bytes) {
+  requireThat(receipt.execution && receipt.child && receipt.child.executionPlatform === receipt.execution.platform && receipt.child.artifactTarget === receipt.execution.artifactTarget && positive(receipt.child.artifactId), 'Missing verified native artifact handoff')
+  const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
+  requireThat(digest === receipt.child.artifactDigest, 'Downloaded artifact digest differs from the selected worker')
 }
