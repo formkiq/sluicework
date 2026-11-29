@@ -202,13 +202,17 @@ repositories after configuring trust, runner groups and deployment approvals.
 ## Optional AWS Spot runners
 
 The optional fleet adds a cost-controlled stage after Linux runner and an available
-Mac, before GitHub-hosted **Linux**. It uses the existing v3 worker contract;
-consumer repositories need no new workflow version. Local-only placement never
+Mac, before GitHub-hosted **Linux**. Existing ARM64 installations retain the v3
+worker contract. Explicit native execution uses the opt-in contract described
+below. Local-only placement never
 starts an AWS machine. There is no hosted macOS fallback.
 
-Each allocation starts one ARM64 VM for one source-bound build. The **global hard
+Each allocation starts one Linux VM for one source-bound build. ARM64 remains
+the default; explicit x86-64 requests use their own image and profile. The **global hard
 limit is three**, including starting, uncertain and terminating allocations.
-A full fleet waits five minutes by default before hosted fallback. Accepted
+A full fleet waits five minutes by default before hosted fallback. While waiting,
+the queue summary shows the accepted Spot capacity window, architecture and
+deadline. Polling can delay dispatch until the next scheduler tick. Accepted
 requests snapshot the profile and deadlines. Disabling admissions prevents new
 VMs; existing builds finish within their original lifetime. Lowering the cap does
 not interrupt running builds. A verified AWS Spot interruption may fall back only
@@ -217,7 +221,8 @@ after the original GitHub worker has stopped; a failing test is not retried.
 | Profile | Machine | Resources | Compute bid ceiling |
 | --- | --- | --- | --- |
 | Small | `c6gd.medium` | 1 CPU, 2 GiB | $0.025/hour |
-| Standard | `c8gn.large` | 2 CPUs, 4 GiB | $0.06/hour |
+| Standard (ARM64) | `c8gn.large` | 2 CPUs, 4 GiB | $0.06/hour |
+| x64 Standard | `c6i.large` | 2 CPUs, 4 GiB | $0.06/hour |
 
 These are ceilings, not price quotes. AWS storage, public IPv4, transfer and the
 short GitHub submission/completion jobs are additional. Start with Standard and

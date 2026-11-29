@@ -47,10 +47,11 @@ A successful native runner is not by itself authorization to deploy.
 
 ## Receiving-organization trial
 
-This is a trial branch, not a production rollout. No AWS resources, App grants or
-existing deployments were changed while preparing it. Live native Spot execution
-and the representative deployment handoff remain **unverified** until an operator
-completes the checks below in their own private test repository and AWS account.
+No AWS resources, App grants or existing deployments were changed while preparing
+this implementation. The reported synthetic live trial below verifies the basic
+x86-64 path. An existing application's native verification suite and deployment
+handoff still require testing in the receiving organization's private repository
+and account.
 Use the full synthetic dispatcher example at
 `infrastructure/priority-queue/dual-architecture.example.json` as a schema guide;
 replace its fake values only in private deployment storage.
@@ -87,3 +88,26 @@ endpoints, keys, tokens, raw queue records and operational screenshots private.
 To roll back, pause new admissions, let assigned work finish, positively clean up
 allocations and registrations, then restore the recorded configuration/release.
 Do not reset queue state while allocations are unconfirmed.
+
+## Reported live trial at `0ab54b12`
+
+The receiving operator reported the following sanitized results:
+
+- A `c6i.large` Spot instance registered as Linux/X64, compiled a synthetic
+  binary, and executed it natively.
+- Hosted completion authenticated the selected worker, verified the ZIP digest
+  and x86-64 target, and executed the verified binary. Local negative checks
+  rejected a tampered ZIP and a mismatched target.
+- With the trial's single Spot slot occupied, a second request waited and fell
+  back to hosted x86-64. A two-minute capacity window resulted in dispatch after
+  about three minutes, consistent with one-minute scheduler polling.
+- EC2 termination and GitHub registration removal completed. The operator found
+  no remaining trial instances or tagged volumes.
+
+These are operator-reported live results with a synthetic artifact, not an
+independently observed production deployment or verification of every acceptance
+case. The existing application's unchanged native verification suite and hosted
+deployment handoff remain outstanding. ARM64 upgrades, mixed-architecture fleet
+limits and interruption recovery have automated coverage but were not included
+in this live report. The queue summary now shows the accepted Spot capacity
+window and deadline while waiting, rather than the primary-pool window.

@@ -562,6 +562,25 @@ func (p *Peer) findCheck(ctx context.Context, repo, sha, name, external string) 
 	}
 	return match, count == 1, nil
 }
+
+// Report the accepted capacity budget, rather than the unrelated primary pool
+// window, while a request is waiting for its Spot tier.
+func queueWindowSummary(r Request) string {
+	primary := fmt.Sprintf("Primary pool window %s", r.Policy.Wait())
+	if r.Policy.Spot == nil {
+		return primary
+	}
+	capacity := fmt.Sprintf("Spot capacity window %s (%s)", r.Policy.Spot.QueueWindow(), r.Policy.Spot.ExecutionPlatform())
+	if r.Spot != nil && !r.Spot.Released && r.State == "waiting-spot" && r.Attempt == nil {
+		deadline := r.Spot.Deadline
+		if deadline.IsZero() {
+			deadline = r.Spot.QueuedAt.Add(r.Policy.Spot.QueueWindow())
+		}
+		return fmt.Sprintf("%s · deadline %s; expiry is evaluated on scheduler ticks", capacity, deadline.UTC().Format(time.RFC3339))
+	}
+	return primary + " · " + capacity
+}
+
 func (p *Peer) Publish(ctx context.Context, r Request) error {
 	snapshot := r
 	snapshot.Version = 0
@@ -607,7 +626,7 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 	if r.Attempt != nil && r.Attempt.RunID > 0 {
 		link = fmt.Sprintf("https://github.com/%s/actions/runs/%d", r.Repository, r.Attempt.RunID)
 	}
-	body := map[string]any{"name": "Sluicework queue", "head_sha": r.CheckSHA, "external_id": r.ExternalID(), "status": status, "details_url": link, "output": map[string]string{"title": "Repository priority queue", "summary": fmt.Sprintf("%s priority · %s · Primary pool window %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, r.Policy.Wait()), "text": string(text)}}
+	body := map[string]any{"name": "Sluicework queue", "head_sha": r.CheckSHA, "external_id": r.ExternalID(), "status": status, "details_url": link, "output": map[string]string{"title": "Repository priority queue", "summary": fmt.Sprintf("%s priority · %s · %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, queueWindowSummary(r)), "text": string(text)}}
 	if r.Terminal() {
 		body["conclusion"] = "neutral"
 	}
