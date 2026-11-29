@@ -138,19 +138,20 @@ func (f *Fleet) Publish(ctx context.Context, sha string, appID int64) error {
 	if e != nil {
 		return e
 	}
-	health := struct {
-		Version     int                     `json:"version"`
-		BackendID   string                  `json:"backendId"`
-		Provisioned bool                    `json:"provisioned"`
-		At          string                  `json:"at"`
-		Region      string                  `json:"region"`
-		HardLimit   int                     `json:"hardLimit"`
-		Profiles    []spot.Profile          `json:"profiles"`
-		Allocations []spot.PublicAllocation `json:"allocations"`
-	}{1, f.BackendID, true, utcNow(), f.Controller.Infrastructure.Region, spot.HardLimit, spot.Profiles(), all}
+	maximum := f.Controller.Settings.MaxConcurrent
+	health := githubapp.SpotHealth{Version: 1, BackendID: f.BackendID, Provisioned: true, At: utcNow(), Region: f.Controller.Infrastructure.Region, MaxConcurrent: &maximum, AllocationCount: len(all), Profiles: spot.Profiles(), Allocations: all}
 	text, e := json.Marshal(health)
 	if e != nil {
 		return e
+	}
+	// Health is informational; truncate display rows, never private reservations.
+	for len(text) > 59000 && len(health.Allocations) > 0 {
+		health.Allocations = health.Allocations[:len(health.Allocations)-1]
+		health.Truncated = true
+		text, e = json.Marshal(health)
+		if e != nil {
+			return e
+		}
 	}
 	external := "sluicework-spot:" + f.BackendID
 	var list struct {
@@ -183,7 +184,7 @@ func (f *Fleet) Publish(ctx context.Context, sha string, appID int64) error {
 	if count > 1 {
 		return errors.New("Spot health identity is ambiguous")
 	}
-	body := map[string]any{"name": "Sluicework Spot fleet", "head_sha": sha, "external_id": external, "status": "completed", "conclusion": "neutral", "output": map[string]string{"title": "On-demand Linux Spot runners", "summary": fmt.Sprintf("%d reservations; at most %d runners across all repositories.", len(all), spot.HardLimit), "text": string(text)}}
+	body := map[string]any{"name": "Sluicework Spot fleet", "head_sha": sha, "external_id": external, "status": "completed", "conclusion": "neutral", "output": map[string]string{"title": "On-demand Linux Spot runners", "summary": fmt.Sprintf("%d reservations; configured maximum %d across all repositories (existing work drains when lowered).", len(all), maximum), "text": string(text)}}
 	return f.Control.QueueRequest(ctx, method, path, body, nil)
 }
 

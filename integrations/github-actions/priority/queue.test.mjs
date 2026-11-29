@@ -222,7 +222,7 @@ function fixture(extra = {}) {
         checks: [check],
       },
     )
-  return { parent, check, request, selected, artifact, child, childArtifacts, resolve }
+  return { parent, check, request, selected, artifact, child, childArtifacts, selectedPolicy, resolve }
 }
 test('completion trusts the App-selected attempt plus the immutable parent request', async () => {
   const f = fixture(),
@@ -329,4 +329,22 @@ test('native completion authenticates runner architecture, immutable worker arti
   assert.equal((await fixture({ execution: true, currentDefaultSHA: BASE }).resolve()).shouldDeploy, false)
   const pr = await fixture({ execution: true, pr: true }).resolve()
   assert.equal(pr.workerSuccess, true); assert.equal(pr.shouldDeploy, false)
+})
+
+
+test('Docker completion binds capability/profile on both Spot and hosted fallback', async () => {
+  for (const cloud of [false, true]) {
+    const f = fixture({ execution: true, cloud })
+    f.request.policy.execution.spotProfile = 'x64-docker'
+    f.request.policy.execution.capability = 'docker-shell-v1'
+    f.request.policy.spot.profile = 'x64-docker'
+    f.selectedPolicy.capabilities = ['docker-shell-v1']
+    f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
+    const result = await f.resolve()
+    assert.equal(result.receipt.execution.capability, 'docker-shell-v1')
+    assert.equal(result.receipt.execution.runnerProfile, 'x64-docker')
+    assert.equal(result.receipt.child.artifactTarget, 'x86_64-unknown-linux-musl')
+    f.selectedPolicy.capabilities = []
+    await assert.rejects(f.resolve(), /capability/)
+  }
 })

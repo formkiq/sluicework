@@ -4,30 +4,41 @@ package spot
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"regexp"
 	"strings"
 	"time"
 )
 
-const HardLimit = 3
+const DefaultMaxConcurrent = 3
 const Variable = "SLUICEWORK_SPOT"
+const DockerCapability = "docker-shell-v1"
+const DockerImageVersion = "ubuntu24.04-docker29.10.1-v1"
+const DockerVersion = "29.10.1"
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`)
 var repoPattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
 
 type Profile struct {
-	Platform     string `json:"platform,omitempty"`
-	ID           string `json:"id"`
-	InstanceType string `json:"instanceType"`
-	CPUs         int    `json:"cpus"`
-	MemoryMiB    int    `json:"memoryMiB"`
-	MaxPrice     string `json:"maxPrice"`
+	DockerVersion string `json:"dockerVersion,omitempty"`
+	RunnerVersion string `json:"runnerVersion,omitempty"`
+	Capability    string `json:"capability,omitempty"`
+	ImageVersion  string `json:"imageVersion,omitempty"`
+	Platform      string `json:"platform,omitempty"`
+	ID            string `json:"id"`
+	InstanceType  string `json:"instanceType"`
+	CPUs          int    `json:"cpus"`
+	MemoryMiB     int    `json:"memoryMiB"`
+	MaxPrice      string `json:"maxPrice"`
 }
 
 func Profiles() []Profile {
-	return []Profile{{"", "small", "c6gd.medium", 1, 2048, "0.025"}, {"", "standard", "c8gn.large", 2, 4096, "0.06"}, {"linux-x64", "x64-standard", "c6i.large", 2, 4096, "0.06"}}
+	return []Profile{
+		{ID: "small", InstanceType: "c6gd.medium", CPUs: 1, MemoryMiB: 2048, MaxPrice: "0.025"},
+		{ID: "standard", InstanceType: "c8gn.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
+		{ID: "x64-standard", Platform: "linux-x64", InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
+		{ID: "x64-docker", DockerVersion: DockerVersion, RunnerVersion: "2.338.2", Platform: "linux-x64", Capability: DockerCapability, ImageVersion: DockerImageVersion, InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
+	}
 }
 func ValidPlatform(platform string) bool { return platform == "linux-arm64" || platform == "linux-x64" }
 func (p Profile) ExecutionPlatform() string {
@@ -52,12 +63,14 @@ func LookupProfile(id string) (Profile, error) {
 }
 
 type Image struct {
+	Version        string `json:"version,omitempty"`
 	ID             string `json:"id"`
 	OwnerID        string `json:"ownerId"`
 	RootDeviceName string `json:"rootDeviceName"`
 }
 
 type Infrastructure struct {
+	DockerImage       *Image           `json:"dockerImage,omitempty"`
 	Images            map[string]Image `json:"images,omitempty"`
 	RegistrationScope string           `json:"registrationScope,omitempty"`
 	AccountID         string           `json:"accountId"`
@@ -84,12 +97,28 @@ func (c Infrastructure) ImageFor(platform string) (Image, error) {
 	return Image{}, errors.New("no approved Spot image for the requested architecture")
 }
 
+func (c Infrastructure) ImageForProfile(p Profile) (Image, error) {
+	if p.Capability == "" {
+		return c.ImageFor(p.ExecutionPlatform())
+	}
+	if p.Capability != DockerCapability || c.DockerImage == nil || c.DockerImage.Version != p.ImageVersion {
+		return Image{}, errors.New("configure the reviewed Docker image for the selected profile")
+	}
+	return *c.DockerImage, nil
+}
+
 func (c Infrastructure) Validate(approved []string) error {
 	if (c.RegistrationScope != "" && c.RegistrationScope != "organization" && c.RegistrationScope != "repository") || (c.RegistrationScope == "repository" && c.RunnerGroupID != 0) {
 		return errors.New("select organization groups or repository-scoped Spot registration")
 	}
 	if !regexp.MustCompile(`^[0-9]{12}$`).MatchString(c.AccountID) || !regexp.MustCompile(`^[a-z]{2}(?:-[a-z]+)+-[0-9]+$`).MatchString(c.Region) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(c.SecurityGroupID) || (c.RegistrationScope != "repository" && c.RunnerGroupID <= 0) || c.VolumeGiB < 16 || c.VolumeGiB > 128 || len(c.SubnetIDs) < 1 || len(c.SubnetIDs) > 6 {
 		return errors.New("configure the Spot region, runner images, registration scope/group, public subnets and encrypted root volume")
+	}
+	if c.DockerImage != nil {
+		i := c.DockerImage
+		if i.Version != DockerImageVersion || i.OwnerID != c.AccountID || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(i.ID) || i.RootDeviceName != "/dev/sda1" || c.VolumeGiB < 32 {
+			return errors.New("Docker requires a reviewed account-owned x86-64 image and at least 32 GiB root storage")
+		}
 	}
 	if len(c.Images) > 2 || (len(c.Images) == 0 && c.ImageID == "") {
 		return errors.New("configure at least one approved runner image")
@@ -133,11 +162,11 @@ type Settings struct {
 }
 
 func Defaults(backend string) Settings {
-	return Settings{Version: 1, BackendID: backend, MaxConcurrent: HardLimit, QueueMinutes: 5, StartupMinutes: 10, RuntimeMinutes: 90, Repositories: map[string]string{}}
+	return Settings{Version: 1, BackendID: backend, MaxConcurrent: DefaultMaxConcurrent, QueueMinutes: 5, StartupMinutes: 10, RuntimeMinutes: 90, Repositories: map[string]string{}}
 }
 func (s Settings) Validate(backend string, approved []string) error {
-	if s.Version != 1 || !namePattern.MatchString(backend) || s.BackendID != backend || s.MaxConcurrent < 0 || s.MaxConcurrent > HardLimit || s.QueueMinutes < 1 || s.QueueMinutes > 30 || s.StartupMinutes < 1 || s.StartupMinutes > 15 || s.RuntimeMinutes < 15 || s.RuntimeMinutes > 180 || len(s.Repositories) > 10 {
-		return fmt.Errorf("invalid Spot settings: maximum concurrent runners must be between zero and %d", HardLimit)
+	if s.Version != 1 || !namePattern.MatchString(backend) || s.BackendID != backend || s.MaxConcurrent < 0 || s.QueueMinutes < 1 || s.QueueMinutes > 30 || s.StartupMinutes < 1 || s.StartupMinutes > 15 || s.RuntimeMinutes < 15 || s.RuntimeMinutes > 180 || len(s.Repositories) > 10 {
+		return errors.New("invalid Spot settings: select nonnegative concurrency and valid timeouts")
 	}
 	allow := map[string]bool{}
 	for _, r := range approved {
@@ -183,6 +212,10 @@ func (s Settings) Policy(repository string) *Policy {
 		return nil
 	}
 	return &Policy{Profile: p, QueueMinutes: s.QueueMinutes, StartupMinutes: s.StartupMinutes, RuntimeMinutes: s.RuntimeMinutes}
+}
+func (p Policy) Capability() string {
+	profile, _ := LookupProfile(p.Profile)
+	return profile.Capability
 }
 func (p Policy) ExecutionPlatform() string {
 	profile, _ := LookupProfile(p.Profile)

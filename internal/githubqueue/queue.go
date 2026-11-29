@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/google/uuid"
+	"slices"
 	"sluicework/internal/spot"
 	"sort"
 	"strings"
@@ -35,14 +36,15 @@ type Target struct {
 func (t Target) Key() string { return strings.ToLower(t.Platform + ":" + t.Label) }
 
 type Policy struct {
-	Execution       *Execution   `json:"execution,omitempty"`
-	Spot            *spot.Policy `json:"spot,omitempty"`
-	Priority        Priority     `json:"priority"`
-	PrimaryMinutes  int          `json:"primaryMinutes,omitempty"`
-	Primary         Target       `json:"primary"`
-	Fallback        Target       `json:"fallback"`
-	Cloud           Target       `json:"cloud"`
-	FallbackMinutes int          `json:"fallbackMinutes"`
+	AllowedCapabilities []string     `json:"allowedCapabilities,omitempty"`
+	Execution           *Execution   `json:"execution,omitempty"`
+	Spot                *spot.Policy `json:"spot,omitempty"`
+	Priority            Priority     `json:"priority"`
+	PrimaryMinutes      int          `json:"primaryMinutes,omitempty"`
+	Primary             Target       `json:"primary"`
+	Fallback            Target       `json:"fallback"`
+	Cloud               Target       `json:"cloud"`
+	FallbackMinutes     int          `json:"fallbackMinutes"`
 }
 
 func (p Policy) Wait() time.Duration {
@@ -74,10 +76,13 @@ func (p Policy) Validate() error {
 		return errors.New("x86-64 Spot requires trusted execution configuration and workflow contract 1")
 	}
 	if p.Execution != nil {
+		if p.Execution.Capability != "" && !slices.Contains(p.AllowedCapabilities, p.Execution.Capability) {
+			return errors.New("workflow has not opted in to the accepted runner capability")
+		}
 		if err := p.Execution.Validate(); err != nil {
 			return err
 		}
-		if p.Cloud.Platform != p.Execution.Platform || (p.Spot != nil && p.Spot.ExecutionPlatform() != p.Execution.Platform) {
+		if (p.Spot != nil && p.Spot.Capability() != p.Execution.Capability) || p.Cloud.Platform != p.Execution.Platform || (p.Spot != nil && p.Spot.ExecutionPlatform() != p.Execution.Platform) {
 			return errors.New("accepted execution platform differs from Spot or hosted fallback")
 		}
 	}
@@ -635,7 +640,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 	branch := strings.TrimPrefix(r.Ref, "refs/heads/")
 	j := spot.Job{CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/sluicework-build.yml@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
 	if r.Policy.Execution != nil {
-		j.Platform, j.ArtifactTarget = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget
+		j.Platform, j.ArtifactTarget, j.Capability = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget, r.Policy.Execution.Capability
 	}
 	a, ready, err := e.Fleet.Ensure(ctx, j)
 	if a.ID != "" {
@@ -648,7 +653,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 	}
 	if errors.Is(err, spot.ErrCapacity) {
 		r.State = "waiting-spot"
-		r.Error = "Waiting for one of the three shared Spot runner slots"
+		r.Error = "Waiting for a shared Spot runner slot within the configured fleet limit"
 		return nil, true, e.Store.Save(ctx, r)
 	}
 	if errors.Is(err, spot.ErrDisabled) || errors.Is(err, spot.ErrUnavailable) {
@@ -675,7 +680,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, true, nil
 	}
 	platform := r.Policy.Spot.ExecutionPlatform()
-	if a.Platform != "" && a.Platform != platform {
+	if (a.Platform != "" && a.Platform != platform) || a.Capability != j.Capability {
 		return nil, true, errors.New("Spot allocation differs from the accepted execution platform")
 	}
 	return &Target{Host: "local", Platform: platform, Label: a.Label}, false, nil

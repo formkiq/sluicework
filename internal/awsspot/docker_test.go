@@ -1,0 +1,116 @@
+package awsspot
+
+import (
+	"context"
+	"encoding/json"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sluicework/internal/spot"
+	"strings"
+	"testing"
+)
+
+func dockerSpec() spot.LaunchSpec {
+	s := nativeX64Spec()
+	s.Profile, _ = spot.LookupProfile("x64-docker")
+	s.Job.Policy.Profile = "x64-docker"
+	s.Job.Capability = spot.DockerCapability
+	s.ImageVersion = spot.DockerImageVersion
+	s.ImageOwnerID = "123456789012"
+	return s
+}
+func TestDockerImageVersionAndSingleRootDiskAreCheckedBeforeLaunch(t *testing.T) {
+	for _, mode := range []string{"valid", "version", "disk"} {
+		t.Run(mode, func(t *testing.T) {
+			s := dockerSpec()
+			image := types.Image{ImageId: aws.String(s.ImageID), OwnerId: aws.String(s.ImageOwnerID), Architecture: types.ArchitectureValuesX8664, State: types.ImageStateAvailable, RootDeviceName: aws.String(s.RootDeviceName), RootDeviceType: types.DeviceTypeEbs, Tags: []types.Tag{{Key: aws.String("sluicework:image-version"), Value: aws.String(s.ImageVersion)}}, BlockDeviceMappings: []types.BlockDeviceMapping{{DeviceName: aws.String(s.RootDeviceName), Ebs: &types.EbsBlockDevice{}}}}
+			if mode == "version" {
+				image.Tags = nil
+			}
+			if mode == "disk" {
+				image.BlockDeviceMappings = append(image.BlockDeviceMappings, types.BlockDeviceMapping{DeviceName: aws.String("/dev/sdb"), Ebs: &types.EbsBlockDevice{}})
+			}
+			fake := &fakeEC2{images: []types.Image{image}}
+			_, err := (&EC2Cloud{Client: fake, BackendID: s.BackendID, AccountID: s.ImageOwnerID}).Launch(context.Background(), s)
+			if (err == nil) != (mode == "valid") || (mode != "valid" && fake.launch != nil) {
+				t.Fatal("unreviewed Docker image reached launch", err)
+			}
+		})
+	}
+}
+func TestDockerBootstrapBindsReviewedAssetsAndKeepsListenerJITOutOfCommandLine(t *testing.T) {
+	script, err := RenderBootstrap(dockerSpec())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(script, `"capability":"docker-shell-v1"`) || !strings.Contains(script, `"dockerAssets"`) || !strings.Contains(script, spot.DockerImageVersion) {
+		t.Fatal("Docker profile was not bound to startup")
+	}
+	// Syntax-check the actual rendered shell and every embedded Python block.
+	shell, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	file := filepath.Join(t.TempDir(), "bootstrap.sh")
+	os.WriteFile(file, []byte(script), 0600)
+	if out, err := exec.Command(shell, "-n", file).CombinedOutput(); err != nil {
+		t.Fatal(string(out), err)
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	code := `import pathlib,re,sys
+s=pathlib.Path(sys.argv[1]).read_text()
+for i,block in enumerate(re.findall(r"<<'PY'\n(.*?)\nPY",s,re.S)):
+ compile(block,'bootstrap-block-'+str(i),'exec')
+`
+	if out, err := exec.Command(python, "-c", code, file).CombinedOutput(); err != nil {
+		t.Fatal(string(out), err)
+	}
+}
+func TestRootlessProbeRejectsWrongDaemonAndJITSchemaWithoutLinuxPrivileges(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	paths := []string{}
+	for _, name := range []string{"probe.py", "prepare.py"} {
+		data, err := dockerAssets.ReadFile("docker/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), name)
+		os.WriteFile(path, data, 0600)
+		paths = append(paths, path)
+	}
+	code := `import runpy,sys,copy,base64,json
+check=runpy.run_path(sys.argv[1])['check_info'];decode=runpy.run_path(sys.argv[2])['decode_jit']
+good={'OSType':'linux','Architecture':'x86_64','ServerVersion':'29.10.1','SecurityOptions':['name=rootless'],'DockerRootDir':'/var/lib/sluicework-docker/data'}
+check(good,'29.10.1')
+for field,value in [('OSType','windows'),('Architecture','aarch64'),('ServerVersion','unreviewed'),('SecurityOptions',[]),('DockerRootDir','/var/lib/docker')]:
+ bad=copy.deepcopy(good);bad[field]=value
+ try:check(bad,'29.10.1')
+ except ValueError:pass
+ else:raise AssertionError('Bad Docker daemon was ready')
+def encode(fields):return base64.b64encode(json.dumps({k:base64.b64encode(v).decode() for k,v in fields.items()}).encode()).decode()
+fields={'.runner':json.dumps({'ephemeral':True,'agentName':'example'}).encode(),'.credentials':b'synthetic','.credentials_rsaparams':b'synthetic'}
+settings=json.loads(decode(encode(fields))['.runner']);assert settings['disableUpdate'] is True and settings['workFolder']=='/home/runner/work'
+for bad in [dict(fields,**{'../escape':b'bad'}),dict(fields,**{'.runner':b'{"ephemeral":false}'})]:
+ try:decode(encode(bad))
+ except ValueError:pass
+ else:raise AssertionError('Unsafe JIT accepted')
+`
+	args := append([]string{"-c", code}, paths...)
+	if out, err := exec.Command(python, args...).CombinedOutput(); err != nil {
+		t.Fatal(string(out), err)
+	}
+	// Ensure these tests never accidentally serialize a real launch grant.
+	data, _ := json.Marshal(spot.PublicAllocation{})
+	if strings.Contains(string(data), "jit") {
+		t.Fatal("public diagnostics expose a grant")
+	}
+}

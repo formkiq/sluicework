@@ -90,7 +90,7 @@ func (c *Controller) SetSettings(s Settings) error {
 	return nil
 }
 func validJob(j Job) bool {
-	return j.CapacityAttempt >= 0 && j.CapacityAttempt <= 1000 && j.ExecutionPlatform() == j.Policy.ExecutionPlatform() && (j.ArtifactTarget == "" || namePattern.MatchString(j.ArtifactTarget)) && namePattern.MatchString(j.Kind) && namePattern.MatchString(j.ID) && repoPattern.MatchString(j.Repository) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.WorkflowSHA) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.SourceSHA) && regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`).MatchString(j.RequestID) && strings.HasPrefix(j.WorkflowRef, j.Repository+"/.github/workflows/sluicework-build.yml@refs/heads/") && !strings.ContainsAny(j.WorkflowRef, "\r\n\x00") && !strings.Contains(j.WorkflowRef, "..") && j.Policy.Validate() == nil
+	return j.Capability == j.Policy.Capability() && j.CapacityAttempt >= 0 && j.CapacityAttempt <= 1000 && j.ExecutionPlatform() == j.Policy.ExecutionPlatform() && (j.ArtifactTarget == "" || namePattern.MatchString(j.ArtifactTarget)) && namePattern.MatchString(j.Kind) && namePattern.MatchString(j.ID) && repoPattern.MatchString(j.Repository) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.WorkflowSHA) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.SourceSHA) && regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`).MatchString(j.RequestID) && strings.HasPrefix(j.WorkflowRef, j.Repository+"/.github/workflows/sluicework-build.yml@refs/heads/") && !strings.ContainsAny(j.WorkflowRef, "\r\n\x00") && !strings.Contains(j.WorkflowRef, "..") && j.Policy.Validate() == nil
 }
 func approvedPackage(p Package) bool { return approvedPackageFor(p, "linux-arm64") }
 func approvedPackageFor(p Package, platform string) bool {
@@ -127,14 +127,14 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		if !c.Settings.Enabled || c.Settings.MaxConcurrent == 0 {
 			return Allocation{}, ErrDisabled
 		}
-		if len(state.Allocations) >= c.Settings.MaxConcurrent || len(state.Allocations) >= HardLimit {
+		if len(state.Allocations) >= c.Settings.MaxConcurrent {
 			return Allocation{}, ErrCapacity
 		}
 		profile, e := LookupProfile(j.Policy.Profile)
 		if e != nil {
 			return Allocation{}, e
 		}
-		image, e := c.Infrastructure.ImageFor(j.ExecutionPlatform())
+		image, e := c.Infrastructure.ImageForProfile(profile)
 		if e != nil {
 			return Allocation{}, ErrUnavailable
 		}
@@ -145,7 +145,7 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		digest := sha256.Sum256([]byte(identity))
 		token := hex.EncodeToString(digest[:])
 		now := c.now()
-		spec := LaunchSpec{ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
+		spec := LaunchSpec{ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
 		a.Spec.RegistrationScope = c.Infrastructure.RegistrationScope
 		if state.Allocations == nil {
@@ -272,7 +272,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			return a.Public(), false, errors.New("Spot runner registration could not be confirmed")
 		}
 		a.RunnerID = grant.ID
-		if grant.ID <= 0 || len(grant.JIT) == 0 || len(grant.JIT) > 8192 || !approvedPackageFor(grant.Package, a.Spec.Job.ExecutionPlatform()) {
+		if grant.ID <= 0 || len(grant.JIT) == 0 || len(grant.JIT) > 8192 || !approvedPackageFor(grant.Package, a.Spec.Job.ExecutionPlatform()) || (a.Spec.Profile.RunnerVersion != "" && !strings.HasSuffix(grant.Package.URL, "-"+a.Spec.Profile.RunnerVersion+".tar.gz")) {
 			if grant.ID > 0 {
 				_ = c.Runners.Remove(ctx, a.Spec.Job.Repository, grant.ID)
 			}

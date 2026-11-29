@@ -64,6 +64,12 @@
       "Default": "",
       "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
       "Description": "Optional pinned Canonical Ubuntu 24.04 x86-64 EBS AMI. Blank preserves the ARM64-only permission set."
+    },
+    "DockerImageId": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
+      "Description": "Optional reviewed account-owned x86-64 rootless Docker AMI. Blank preserves all existing runner permissions."
     }
   },
   "Rules": {
@@ -183,6 +189,28 @@
             },
             ""
           ]
+        }
+      ]
+    },
+    "HasDockerImage": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "DockerImageId"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HasX64Capacity": {
+      "Fn::Or": [
+        {
+          "Condition": "HasX64Image"
+        },
+        {
+          "Condition": "HasDockerImage"
         }
       ]
     }
@@ -493,6 +521,17 @@
                       "Ref": "AWS::NoValue"
                     }
                   ]
+                },
+                {
+                  "Fn::If": [
+                    "HasDockerImage",
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/${DockerImageId}"
+                    },
+                    {
+                      "Ref": "AWS::NoValue"
+                    }
+                  ]
                 }
               ]
             },
@@ -543,7 +582,7 @@
                   "ec2:InstanceMarketType": "spot",
                   "ec2:InstanceType": {
                     "Fn::If": [
-                      "HasX64Image",
+                      "HasX64Capacity",
                       [
                         "c6gd.medium",
                         "c8gn.large",
@@ -752,6 +791,12 @@
       "Condition": "HasX64Image",
       "Value": {
         "Ref": "X64ImageId"
+      }
+    },
+    "DockerImageId": {
+      "Condition": "HasDockerImage",
+      "Value": {
+        "Ref": "DockerImageId"
       }
     }
   }

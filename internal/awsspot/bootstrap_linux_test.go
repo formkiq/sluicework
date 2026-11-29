@@ -82,3 +82,31 @@ func TestUbuntuBootstrapPrivilegesAndMetadataFirewall(t *testing.T) {
 		})
 	}
 }
+
+// This uses synthetic credentials and a fake worker in a disposable container.
+// It exercises the actual setuid trampoline and kernel permissions, not mocks.
+func TestUbuntuBootstrapWorkerCredentialIsolation(t *testing.T) {
+	if os.Getenv("SLUICEWORK_TEST_SPOT_BOOTSTRAP") != "1" {
+		t.Skip("requires disposable Linux Docker host")
+	}
+	dir := t.TempDir()
+	for source, dest := range map[string]string{"testdata/worker-Dockerfile": "Dockerfile", "testdata/worker-boundary-probe.py": "worker-boundary-probe.py", "docker/worker-launch.c": "worker-launch.c"} {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(dir, dest), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := "sluicework-worker-boundary-test:" + strconv.Itoa(os.Getpid())
+	if out, err := exec.Command("docker", "build", "--tag", image, dir).CombinedOutput(); err != nil {
+		t.Fatalf("build isolation fixture: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", image).Run() })
+	if out, err := exec.Command("docker", "run", "--rm", "--network", "none", image).CombinedOutput(); err != nil {
+		t.Fatalf("worker credential isolation: %v\n%s", err, out)
+	} else {
+		t.Log(string(out))
+	}
+}

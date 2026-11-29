@@ -13,14 +13,17 @@ import (
 )
 
 type SpotHealth struct {
-	Version     int                     `json:"version"`
-	BackendID   string                  `json:"backendId"`
-	Provisioned bool                    `json:"provisioned"`
-	At          string                  `json:"at"`
-	Region      string                  `json:"region"`
-	HardLimit   int                     `json:"hardLimit"`
-	Profiles    []spot.Profile          `json:"profiles"`
-	Allocations []spot.PublicAllocation `json:"allocations"`
+	MaxConcurrent   *int                    `json:"maxConcurrent,omitempty"`
+	AllocationCount int                     `json:"allocationCount,omitempty"`
+	Truncated       bool                    `json:"truncated,omitempty"`
+	Version         int                     `json:"version"`
+	BackendID       string                  `json:"backendId"`
+	Provisioned     bool                    `json:"provisioned"`
+	At              string                  `json:"at"`
+	Region          string                  `json:"region"`
+	HardLimit       int                     `json:"hardLimit,omitempty"`
+	Profiles        []spot.Profile          `json:"profiles"`
+	Allocations     []spot.PublicAllocation `json:"allocations"`
 }
 type SpotState struct {
 	Repository   string         `json:"repository"`
@@ -79,8 +82,14 @@ func (c *Client) SpotHealth(ctx context.Context, binding DispatcherBinding) (*Sp
 			return nil, errors.New("Spot health identity is ambiguous")
 		}
 		var h SpotHealth
-		if len(check.Output.Text) > 16384 || json.Unmarshal([]byte(check.Output.Text), &h) != nil || h.Version != 1 || h.BackendID != binding.BackendID || h.HardLimit != spot.HardLimit || len(h.Allocations) > spot.HardLimit {
+		if len(check.Output.Text) > 60000 || json.Unmarshal([]byte(check.Output.Text), &h) != nil || h.Version != 1 || h.BackendID != binding.BackendID || (h.MaxConcurrent == nil && h.HardLimit != spot.DefaultMaxConcurrent) || (h.MaxConcurrent != nil && *h.MaxConcurrent < 0) {
 			return nil, errors.New("invalid Spot dispatcher health")
+		}
+		if h.AllocationCount == 0 {
+			h.AllocationCount = len(h.Allocations)
+		}
+		if h.AllocationCount < len(h.Allocations) || (!h.Truncated && h.AllocationCount != len(h.Allocations)) {
+			return nil, errors.New("invalid Spot allocation count")
 		}
 		at, e := time.Parse(time.RFC3339, h.At)
 		if e != nil || time.Since(at) > 3*time.Minute || time.Until(at) > time.Minute {
@@ -153,6 +162,26 @@ func (b *Broker) PublishSpot(ctx context.Context, actor string, settings spot.Se
 	}
 	if settings.Enabled && settings.MaxConcurrent > 0 && !out.Ready {
 		return out, fmt.Errorf("%w: verify the provisioned Spot dispatcher before enabling runners", state.ErrInvalid)
+	}
+	if settings.Enabled && settings.MaxConcurrent > 0 && out.Health != nil {
+		if out.Health.MaxConcurrent == nil && settings.MaxConcurrent > spot.DefaultMaxConcurrent {
+			return out, fmt.Errorf("%w: upgrade the dispatcher before increasing its legacy concurrency ceiling", state.ErrInvalid)
+		}
+		for _, id := range settings.Repositories {
+			profile, _ := spot.LookupProfile(id)
+			if profile.Capability == "" {
+				continue
+			}
+			supported := false
+			for _, advertised := range out.Health.Profiles {
+				if advertised == profile {
+					supported = true
+				}
+			}
+			if !supported {
+				return out, fmt.Errorf("%w: upgrade the dispatcher to the reviewed Docker profile before enabling it", state.ErrInvalid)
+			}
+		}
 	}
 	raw, _ := json.Marshal(settings)
 	if e = (&state.Store{DB: b.db}).Audit(actor, "publish shared AWS Spot runner settings", b.repository); e != nil {

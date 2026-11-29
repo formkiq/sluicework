@@ -1,0 +1,167 @@
+#!/usr/bin/python3
+"""Root-only, one-VM bootstrap. Must finish before the listener connects."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import shutil
+import stat
+import subprocess
+import time
+
+ASSETS = Path('/usr/local/libexec/sluicework-docker')
+LISTENER = Path('/opt/sluicework-runner')
+WORKER = Path('/opt/sluicework-worker')
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, timeout=kwargs.pop('timeout', 90), **kwargs)
+
+
+def protected(file):
+    info = file.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError('Docker image assets must be root-owned regular files')
+
+
+def decode_jit(value):
+    raw = json.loads(base64.b64decode(value, validate=True))
+    if set(raw) != {'.runner', '.credentials', '.credentials_rsaparams'}:
+        raise ValueError('Unsupported pinned runner JIT schema')
+    decoded = {key: base64.b64decode(content, validate=True) for key, content in raw.items()}
+    settings = json.loads(decoded['.runner'])
+    if settings.get('ephemeral') is not True:
+        raise ValueError('Docker runner must be ephemeral')
+    settings['disableUpdate'] = True
+    settings['workFolder'] = '/home/runner/work'
+    decoded['.runner'] = json.dumps(settings).encode()
+    return decoded
+
+
+def main():
+    assert os.getuid() == 0
+    c = json.loads(Path('/run/sluicework-spot/config.json').read_text())
+    manifest_path = Path('/etc/sluicework/docker-image.json')
+    protected(manifest_path)
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get('version') != c['imageVersion'] or manifest.get('dockerVersion') != '29.10.1' or manifest.get('runnerVersion') != '2.338.2':
+        raise ValueError('Docker image manifest differs from accepted profile')
+    for name, digest in c['dockerAssets'].items():
+        file = ASSETS/name
+        protected(file)
+        if hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+            raise ValueError('Docker image asset differs from reviewed dispatcher release')
+    helper = ASSETS/'worker-launch'
+    protected(helper)
+    if hashlib.sha256(helper.read_bytes()).hexdigest() != manifest.get('workerLaunchSHA256'):
+        raise ValueError('Worker isolation helper differs from baked manifest')
+    protected(Path('/usr/local/share/sluicework/docker-probe'))
+    if hashlib.sha256(Path('/usr/local/share/sluicework/docker-probe').read_bytes()).hexdigest() != manifest.get('probeSHA256'):
+        raise ValueError('Docker readiness probe differs from baked manifest')
+    job, agent = pwd.getpwnam('runner'), pwd.getpwnam('sluicework-agent')
+    if not job.pw_uid or not agent.pw_uid or job.pw_uid == agent.pw_uid or not job.pw_gid or not agent.pw_gid or job.pw_gid == agent.pw_gid or 231072 <= agent.pw_uid < 296608 or 231072 <= agent.pw_gid < 296608 or helper.stat().st_gid != agent.pw_gid or stat.S_IMODE(helper.stat().st_mode) != 0o4750:
+        raise ValueError('Invalid listener/job isolation identities or helper permissions')
+    # No UID that can start processes outside NNP may have a sudo policy.
+    for user in ('runner', 'sluicework-agent'):
+        result = subprocess.run(['/usr/sbin/runuser', '-u', user, '--', '/usr/bin/sudo', '-n', '-l'], capture_output=True, timeout=10)
+        if result.returncode == 0:
+            raise ValueError('Runner image retains a sudo policy')
+    for filename in ('/etc/subuid', '/etc/subgid'):
+        entries = [line.split(':') for line in Path(filename).read_text().splitlines() if line.startswith('runner:')]
+        if len(entries) != 1 or entries[0][1:] != ['231072', '65536']:
+            raise ValueError('Unexpected rootless UID/GID mapping')
+    for service in ('docker.service', 'docker.socket', 'containerd.service'):
+        run('/usr/bin/systemctl', 'mask', '--now', service)
+    if Path('/run/docker.sock').exists():
+        raise ValueError('Rootful Docker socket still exists')
+    # All egress owners, including subordinate UIDs, are denied both IMDS paths.
+    for binary, address in (('/usr/sbin/iptables', '169.254.169.254'), ('/usr/sbin/ip6tables', 'fd00:ec2::254')):
+        for chain in ('OUTPUT', 'FORWARD'):
+            run(binary, '-I', chain, '-d', address, '-j', 'REJECT')
+    if WORKER.exists():
+        raise ValueError('Refusing to reuse an earlier job runtime')
+    shutil.copytree(LISTENER, WORKER, ignore=shutil.ignore_patterns('.credentials*', '.runner', '_diag', '_work'))
+    for path in [WORKER, *WORKER.rglob('*')]:
+        if path.is_symlink():
+            raise ValueError('Runner runtime must not contain symlinks')
+        os.chown(path, 0, 0)
+        os.chmod(path, 0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
+    decoded = decode_jit(c['jit'])
+    if json.loads(decoded['.runner']).get('agentName') != c['label']:
+        raise ValueError('Listener JIT identity differs from its allocation')
+    for name, content in decoded.items():
+        file = LISTENER/name
+        file.write_bytes(content)
+        os.chown(file, agent.pw_uid, agent.pw_gid)
+        file.chmod(0o600)
+    (WORKER/'.runner').write_bytes(decoded['.runner'])
+    (WORKER/'.runner').chmod(0o644)
+    for root, user in ((LISTENER, agent),):
+        for path in [root, *root.rglob('*')]:
+            os.chown(path, user.pw_uid, user.pw_gid)
+    LISTENER.chmod(0o700)
+    (LISTENER/'bin/Runner.Worker').unlink()
+    (LISTENER/'bin/Runner.Worker').symlink_to(helper)
+    for directory in (WORKER/'_diag', Path('/home/runner/tmp'), Path('/home/runner/work'), Path('/run/sluicework-docker')):
+        directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+        os.chown(directory, job.pw_uid, job.pw_gid)
+    # Listener may traverse and manage work, but its secrets never live there.
+    Path('/home/runner').chmod(0o711)
+    # Named ACLs share work without placing the job in the listener group or
+    # creating listener-group files through SGID directory inheritance.
+    run('/usr/bin/setfacl', '-m', 'u:sluicework-agent:rwx,d:u:sluicework-agent:rwx', '/home/runner/work')
+    private = Path('/var/lib/sluicework-agent')
+    private.mkdir(mode=0o700, exist_ok=True)
+    os.chown(private, agent.pw_uid, agent.pw_gid)
+    private.chmod(0o700)
+    (private/'tmp').mkdir(mode=0o700, exist_ok=True)
+    os.chown(private/'tmp', agent.pw_uid, agent.pw_gid)
+    (private/'private-proof').write_text('listener-only readiness proof\n')
+    os.chown(private/'private-proof', agent.pw_uid, agent.pw_gid)
+    (private/'private-proof').chmod(0o600)
+    # A separate 20 GiB filesystem bounds layers, images, volumes and build cache.
+    disk = Path('/var/lib/sluicework-docker.img')
+    data = Path('/var/lib/sluicework-docker/data')
+    if disk.exists() or data.exists():
+        raise ValueError('Refusing to reuse earlier Docker storage')
+    data.parent.mkdir(mode=0o755, exist_ok=False)
+    data.parent.chmod(0o755)
+    data.mkdir()
+    if shutil.disk_usage('/var/lib').free < 22 * 1024**3:
+        raise ValueError('Insufficient disposable Docker disk space')
+    run('/usr/bin/fallocate', '-l', '20G', str(disk))
+    disk.chmod(0o600)
+    run('/usr/sbin/mkfs.ext4', '-q', '-m', '0', str(disk))
+    run('/usr/bin/mount', '-o', 'loop,nodev,nosuid,noatime', str(disk), str(data))
+    os.chown(data, job.pw_uid, job.pw_gid)
+    data.chmod(0o700)
+    config = Path('/etc/sluicework/docker-daemon.json')
+    config.write_text(json.dumps({'hosts': ['unix:///run/sluicework-docker/docker.sock'], 'data-root': str(data), 'storage-driver': 'overlay2', 'features': {'containerd-snapshotter': False}, 'no-new-privileges': True, 'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'}}))
+    config.chmod(0o644)
+    service = Path('/etc/systemd/system/sluicework-rootless-docker.service')
+    service.write_text('[Unit]\nDescription=Sluicework private rootless Docker supervisor\n[Service]\nType=simple\nExecStart=/usr/local/libexec/sluicework-docker/daemon.sh\nRestart=no\nKillMode=control-group\nTimeoutStopSec=15\nLimitCORE=0\nUMask=0077\n')
+    run('/usr/bin/systemctl', 'daemon-reload')
+    run('/usr/bin/systemctl', 'start', 'sluicework-rootless-docker.service')
+    command = ['/usr/sbin/runuser', '-u', 'runner', '--', '/usr/bin/setpriv', '--no-new-privs', '--', '/usr/bin/env', '-i', 'HOME=/home/runner', 'PATH=/usr/local/bin:/usr/bin:/bin', 'DOCKER_HOST=unix:///run/sluicework-docker/docker.sock']
+    ready = False
+    for _ in range(30):
+        if subprocess.run(command+['/usr/bin/docker', 'info'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0:
+            ready = True
+            break
+        time.sleep(1)
+    if not ready:
+        raise ValueError('Rootless Docker did not become ready')
+    result = run(*command, '/usr/bin/python3', str(ASSETS/'probe.py'), capture_output=True, text=True, timeout=180)
+    report = json.loads(result.stdout)
+    report['imageVersion'] = c['imageVersion']
+    Path('/var/log/sluicework-docker-readiness.json').write_text(json.dumps(report))
+    print(json.dumps(report), flush=True)
+    # The listener starts from private files; no JIT secret in argv/environment.
+    del c['jit']
+    Path('/run/sluicework-spot/config.json').write_text(json.dumps(c))
+
+
+if __name__ == '__main__':
+    main()

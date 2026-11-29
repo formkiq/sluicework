@@ -58,18 +58,28 @@ func TestSpotAdminBoundsGlobalFleetAndRequiresReadinessAndFreshRevision(t *testi
 	if e != nil {
 		t.Fatal(e)
 	}
-	settings.MaxConcurrent = 4
+	settings.MaxConcurrent = -1
 	if _, e = b.PublishSpot(ctx, "admin", settings, out.Revision); !errors.Is(e, state.ErrInvalid) {
-		t.Fatal("cap four accepted", e)
+		t.Fatal("negative cap accepted", e)
 	}
-	settings.MaxConcurrent = 3
+	settings.MaxConcurrent = 6
 	settings.Repositories["other/repo"] = "small"
 	if _, e = b.PublishSpot(ctx, "admin", settings, out.Revision); !errors.Is(e, state.ErrInvalid) {
 		t.Fatal("foreign repo accepted", e)
 	}
 	delete(settings.Repositories, "other/repo")
+	if _, e = b.PublishSpot(ctx, "admin", settings, out.Revision); !errors.Is(e, state.ErrInvalid) || f.writes != 0 {
+		t.Fatal("new settings reached a legacy dispatcher", e)
+	}
+	maximum := 3
+	m.health.MaxConcurrent = &maximum
+	settings.Repositories["team/pilot"] = "x64-docker"
+	if _, e = b.PublishSpot(ctx, "admin", settings, out.Revision); !errors.Is(e, state.ErrInvalid) || f.writes != 0 {
+		t.Fatal("Docker reached an unqualified dispatcher", e)
+	}
+	settings.Repositories["team/pilot"] = "standard"
 	saved, e := b.PublishSpot(ctx, "admin", settings, out.Revision)
-	if e != nil || saved.Settings.MaxConcurrent != 3 || f.writes != 1 {
+	if e != nil || saved.Settings.MaxConcurrent != 6 || f.writes != 1 {
 		t.Fatal(e, saved)
 	}
 	if _, e = b.PublishSpot(ctx, "admin", settings, out.Revision); !errors.Is(e, state.ErrConflict) {
@@ -86,9 +96,19 @@ func TestSpotAdminBoundsGlobalFleetAndRequiresReadinessAndFreshRevision(t *testi
 	}
 }
 func TestSpotHealthRejectsSpoofedAppAndStaleOrForeignHeartbeat(t *testing.T) {
-	for _, test := range []string{"valid", "other-app", "foreign-backend", "stale", "duplicate"} {
+	for _, test := range []string{"valid", "configured", "paused-draining", "other-app", "foreign-backend", "stale", "duplicate"} {
 		t.Run(test, func(t *testing.T) {
 			h := SpotHealth{Version: 1, BackendID: "backend", Provisioned: true, At: time.Now().UTC().Format(time.RFC3339), HardLimit: 3}
+			if test == "configured" || test == "paused-draining" {
+				maximum := 6
+				if test == "paused-draining" {
+					maximum = 0
+				}
+				h.MaxConcurrent = &maximum
+				h.HardLimit = 0
+				h.Allocations = make([]spot.PublicAllocation, 6)
+				h.AllocationCount = 6
+			}
 			app := int64(123)
 			if test == "other-app" {
 				app = 999
@@ -111,7 +131,7 @@ func TestSpotHealthRejectsSpoofedAppAndStaleOrForeignHeartbeat(t *testing.T) {
 			defer server.Close()
 			c := &Client{config: Config{AppID: 123, Repository: "team/pilot"}, origin: server.URL, http: server.Client(), managementTokens: map[string]cachedManagementToken{"priority-queue": {Value: "synthetic", Expires: time.Now().Add(time.Hour)}}}
 			health, e := c.SpotHealth(context.Background(), DispatcherBinding{AppID: 123, BackendID: "backend", HeartbeatSHA: strings.Repeat("a", 40)})
-			if test == "valid" {
+			if test == "valid" || test == "configured" || test == "paused-draining" {
 				if e != nil || health == nil {
 					t.Fatal(e)
 				}

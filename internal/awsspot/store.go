@@ -33,7 +33,7 @@ func (s *DynamoStore) Load(ctx context.Context) (spot.State, error) {
 		return state, nil
 	}
 	body, ok := out.Item["body"].(*types.AttributeValueMemberS)
-	if !ok || len(body.Value) > 300000 || json.Unmarshal([]byte(body.Value), &state) != nil || len(state.Allocations) > spot.HardLimit {
+	if !ok || len(body.Value) > 300000 || json.Unmarshal([]byte(body.Value), &state) != nil {
 		return spot.State{}, errors.New("invalid persisted Spot fleet")
 	}
 	v, ok := out.Item["version"].(*types.AttributeValueMemberN)
@@ -43,9 +43,6 @@ func (s *DynamoStore) Load(ctx context.Context) (spot.State, error) {
 	return state, nil
 }
 func (s *DynamoStore) Save(ctx context.Context, state *spot.State) error {
-	if len(state.Allocations) > spot.HardLimit {
-		return errors.New("Spot fleet exceeds its hard limit")
-	}
 	next := *state
 	next.Version++
 	body, e := json.Marshal(next)

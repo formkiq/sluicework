@@ -1,0 +1,163 @@
+# Docker on ephemeral Linux Spot runners
+
+The opt-in `x64-docker` profile implements Docker shell steps on native Linux
+x86-64. Existing ARM64 and x86-64 profiles retain their behavior and do not gain
+Docker access. Live Spot and AL2023 qualification is required before production
+activation; a normal shell `docker run` does not qualify GitHub container jobs.
+
+## Routing and configuration
+
+Upgrade both the admin and dispatcher before selecting new profiles or increasing
+the maximum. The admin refuses unsupported settings from an older dispatcher.
+Select `x64-docker` in the admin's **AWS Spot runners → Repository profiles**, or
+set `execution.spotProfile` in trusted repository/coordinator configuration.
+The repository's protected default-branch `.github/sluicework.json` and completion
+policy must both advertise `capabilities: ["docker-shell-v1"]` and execution
+contract 1. A request artifact or workflow input cannot grant this capability.
+
+Accepted work snapshots `linux-x64`, the profile and capability, artifact target,
+and capacity window. Docker work goes directly to its qualified Spot tier;
+ordinary Linux pools and the Mac do not satisfy this capability. Full/unavailable
+Spot capacity uses the configured Spot wait, then hosted `ubuntu-24.04` x86-64.
+A disabled fleet uses hosted fallback. Local-only policies still forbid cloud.
+
+**Maximum simultaneous Spot runners** is a nonnegative admin setting shared by
+all profiles and repositories. The default remains 3; there is no hard-coded
+three-runner ceiling. Zero pauses new admissions. Starting, uncertain, busy and
+terminating reservations count. Lowering the maximum never discards reservations
+or interrupts existing jobs. AWS quotas, the dispatcher's polling/API budget and
+private state storage capacity remain operational limits. Storage saturation
+fails closed before another VM is launched; it does not release occupied slots.
+The current single-record stores have a 300 KB serialized-state budget.
+
+## Reviewed image and readiness
+
+Build a new private AMI on a **clean disposable Ubuntu 24.04 x86-64 builder**, using
+[infrastructure/spot-docker-image/bake.sh](../infrastructure/spot-docker-image/bake.sh).
+Never run the recipe on an existing runner or workstation. It installs pinned
+Docker CE/rootless extras 29.10.1, containerd 2.4.2-4 and Buildx CLI 0.39.1 from
+Docker's signed repository; the Buildx plugin is used by ordinary `docker build`
+with the daemon's default builder, not a separate builder fleet. Package versions
+are held. GitHub runner 2.338.2 is pinned for the reviewed worker IPC protocol,
+with automatic updates disabled for this profile. Requalify and version the image
+when changing the runner, Docker, bootstrap assets or isolation helper.
+
+The recipe installs assets and an image manifest; it does not create AWS resources
+or publish an AMI. Bake an account-owned, single-EBS-root AMI, tag it
+`sluicework:image-version=ubuntu24.04-docker29.10.1-v1`, and retain its exact ID and
+build record privately. The manifest records compiled helper/probe hashes. Add
+that image to the reviewed Spot template's optional `DockerImageId` parameter and
+private dispatcher configuration:
+
+```json
+{
+  "dockerImage": {
+    "id": "ami-00000000000000003",
+    "ownerId": "123456789012",
+    "rootDeviceName": "/dev/sda1",
+    "version": "ubuntu24.04-docker29.10.1-v1"
+  },
+  "volumeGiB": 32
+}
+```
+
+This is an infrastructure fragment, not a complete dispatcher configuration. AMI
+owner, architecture, state, version tag, root device and absence of extra disks
+are checked before launch. The dispatcher hashes the reviewed runtime source;
+startup rejects mismatching image assets. Original image permissions stay valid.
+
+Before the listener connects, the actual job identity under `no_new_privs` checks
+the rootless server, pinned version and native architecture. It builds/runs a tiny
+scratch image, tests a workspace bind mount and `docker cp`, and probes credential
+and metadata denial from a container. A failure shuts down the VM without making
+the runner available. Existing startup timeout, independent maximum lifetime,
+positive cleanup and hosted fallback apply. Once a job has been accepted, a
+Docker command/build failure is a job failure, not an automatic retry elsewhere.
+The pre-step hook checks daemon health again. Readiness diagnostics (profile,
+image/Docker version and isolation result) are recorded in the root-only
+`/var/log/sluicework-docker-readiness.json` and startup console output; they contain
+no JIT grant. Unknown launch/termination outcomes continue to retain reservations.
+
+## Job credential isolation
+
+The listener runs as `sluicework-agent` with a private home, temporary directory,
+logs and runtime authentication. The workflow worker and rootless daemon run as
+`runner`, a distinct UID with no listener-group membership. Their runtime copy
+contains no listener credential files. Named workspace ACLs allow the listener
+to manage work without making the job a member of its group.
+
+A small root-owned setuid trampoline is executable only by the listener group.
+It accepts only the pinned worker's two inherited anonymous pipe descriptors;
+it accepts no command, path, identity or environment from a caller. It closes
+other descriptors, clears the environment, drops groups/UID/GID and sets
+`no_new_privs` before executing the fixed worker binary. A signal proxy preserves
+cancellation across the UID boundary. The job cannot invoke the trampoline,
+read/trace the listener or traverse its credential directory. This boundary is
+in place before GitHub prepares any job steps or containers.
+
+Only trusted bootstrap/the listener may run outside `no_new_privs`: the listener
+needs its constrained identity-switching helper, and rootless startup needs
+`newuidmap`/`newgidmap`. Workflows cannot start a user systemd/D-Bus service to
+bypass this boundary. Docker's manual rootless launcher is supervised separately
+by root; it exposes no rootful socket or TCP listener. Neither identity may have
+a sudo policy. Subordinate UID/GID mappings exclude root and the listener.
+
+Docker uses a private Unix socket, disposable data and an independent shutdown
+deadline. All egress owners, including mapped subordinate identities, are denied
+IPv4/IPv6 instance metadata. There is no instance IAM role. The 20 GiB filesystem
+for images, layers, volumes and build cache sits inside the encrypted, bounded
+root EBS volume (minimum 32 GiB). Disk exhaustion fails the job; no host privilege
+or extra persistent volume is granted. Logs rotate. VM termination deletes the
+root volume, and positive registration removal is required before reusing its
+slot. Used VMs, runtime copies and daemon state are never baked into another AMI.
+
+Job tokens intentionally delivered by GitHub remain available to job code.
+Keep deployment credentials in a separate downstream hosted job with its existing
+protected environment, approval, OIDC scope and concurrency controls.
+
+## Supported modes
+
+| Mode | First-release contract |
+| --- | --- |
+| Shell `docker build`, `run`, `create`, `cp`, cleanup | Implemented; qualify on the reviewed image before activation |
+| Dockerfiles/default daemon builder | Implemented; native x86-64 only |
+| Workspace bind mounts and output export | Implemented; use ordinary local absolute paths |
+| Default bridge and `--network=none` | Probe/first-release networking; outbound HTTP/HTTPS follows the VM policy |
+| `jobs.<job_id>.container` | Not supported; container hook rejects setup |
+| `services` | Not supported; container hook rejects setup before service startup |
+| Docker-based actions | Not supported; container hook rejects them |
+| ARM64 Docker, emulation, separate Buildx builders | Follow-on work; no architecture substitution |
+| Host networking/PID/IPC namespaces, privileged/device mounts, remote Docker, external volume drivers, shared caches, Compose/Swarm | Not supported; host-level privileges are never added to satisfy flags |
+| Docker cgroup CPU/memory flags | Not qualified in this manually supervised rootless mode; do not treat them as hard limits |
+
+Unsupported ordinary CLI flags are not a security policy parser: workloads must
+stay within this contract. Rootless UID boundaries, protected files, metadata
+firewall and VM limits apply regardless of flags. Container customization hooks
+explicitly reject GitHub's three unqualified container modes.
+
+## Artifact trial and deployment handoff
+
+[examples/docker-spot](../examples/docker-spot) contains a synthetic C build and a
+worker fragment. Supply a reviewed AL2023 image **digest**, build inside it, export
+`dist/bootstrap`, and execute it in a fresh container of the same target image.
+The same steps run on Spot and hosted x86-64, producing the same bundle format.
+Record `x86_64-unknown-linux-gnu` as the artifact target independently of runner
+architecture; retain the application's existing runtime verification suite.
+
+Use the existing App-authenticated completion receipt, selected artifact ID,
+ZIP digest, bundle/source/target verifier and current-default-branch gate before
+the downstream job. PRs build and verify without deployment. No deployment
+credentials belong in the Docker build VM. See [native handoff](../examples/native-spot/README.md).
+
+Before advertising this profile, record live results for AL2023 execution and
+handoff; occupied/unavailable Spot fallback; a broken daemon before readiness;
+cancellation and interruption teardown; host/container credential, socket and
+metadata denial; and unchanged non-Docker work. Check EC2, registration and disks
+for leftovers. Each newly advertised GitHub container mode needs a separate real
+workflow test covering preparation before the first step and service networking.
+
+
+The privilege split follows the official runner's [anonymous-pipe worker protocol](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Common/ProcessChannel.cs).
+See Docker's [rootless prerequisites](https://docs.docker.com/engine/security/rootless/),
+[manual daemon and resource-limit notes](https://docs.docker.com/engine/security/rootless/tips/),
+and GitHub's [container customization lifecycle](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/customize-containers).

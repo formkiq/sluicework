@@ -52,6 +52,7 @@ type RoutingPolicy struct {
 	FallbackRunner       *RunnerSelector `json:"fallbackRunner,omitempty"`
 }
 type Integration struct {
+	Capabilities      []string           `json:"capabilities,omitempty"`
 	ExecutionContract int                `json:"executionContract,omitempty"`
 	Dispatcher        *DispatcherBinding `json:"dispatcher,omitempty"`
 	Version           int                `json:"version"`

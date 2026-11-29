@@ -37,7 +37,18 @@ def authorized(env, event, expected, host_system=None, host_machine=None):
 
 
 if __name__ == "__main__":
-    expected = json.loads(Path("/opt/sluicework-runner/expected-job.json").read_text())
+    path = Path("/opt/sluicework-worker/expected-job.json")
+    if not path.exists():
+        path = Path("/opt/sluicework-runner/expected-job.json")
+    expected = json.loads(path.read_text())
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     if not authorized(os.environ, event, expected):
         raise SystemExit("This Spot runner is reserved for a different build")
+    if expected['job'].get('capability') == 'docker-shell-v1':
+        if os.environ.get('DOCKER_HOST') != 'unix:///run/sluicework-docker/docker.sock':
+            raise SystemExit('Unexpected Docker endpoint')
+        import subprocess
+        result = subprocess.run(['/usr/bin/docker', 'info', '--format', '{{json .}}'], capture_output=True, text=True, timeout=10, check=True)
+        info = json.loads(result.stdout)
+        if os.environ.get('DOCKER_HOST') != 'unix:///run/sluicework-docker/docker.sock' or not any('rootless' in value for value in info.get('SecurityOptions', [])) or info.get('Architecture') not in ('x86_64', 'amd64') or info.get('ServerVersion') != '29.10.1':
+            raise SystemExit('Docker runner is unhealthy before workflow steps')

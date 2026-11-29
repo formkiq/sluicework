@@ -1,0 +1,7 @@
+{
+  "executionContract": 1,
+  "artifactTarget": "x86_64-unknown-linux-gnu",
+  "roots": ["dist"],
+  "required": ["dist/bootstrap"],
+  "nativeArtifacts": {"dist/bootstrap": "x86_64-unknown-linux-gnu"}
+}

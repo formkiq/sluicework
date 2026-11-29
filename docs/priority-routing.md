@@ -94,7 +94,7 @@ does not use this mechanism for external or Spot runners. See
 For Spot, set `spot.registrationScope` to `"repository"` and omit
 `spot.runnerGroupId` (or set it to zero). Each one-job VM registers only with its
 job's approved repository. Registration, uncertainty reconciliation and deletion
-use that same repository, even when runner IDs overlap. The maximum of three
+use that same repository, even when runner IDs overlap. The configured maximum number of
 Spot instances is shared across all repositories. Omitting `registrationScope`
 preserves the existing restricted organization-group mode. Drain all existing
 Spot allocations before changing this scope; a scope change with outstanding
@@ -208,8 +208,9 @@ below. Local-only placement never
 starts an AWS machine. There is no hosted macOS fallback.
 
 Each allocation starts one Linux VM for one source-bound build. ARM64 remains
-the default; explicit x86-64 requests use their own image and profile. The **global hard
-limit is three**, including starting, uncertain and terminating allocations.
+the default; explicit x86-64 requests use their own image and profile. The **shared concurrency
+limit is configurable** (default three), including starting, uncertain and
+terminating allocations.
 A full fleet waits five minutes by default before hosted fallback. While waiting,
 the queue summary shows the accepted Spot capacity window, architecture and
 deadline. Polling can delay dispatch until the next scheduler tick. Accepted
@@ -280,7 +281,7 @@ builds. No instance runs merely because Spot is enabled.
 
 6. Deploy the reviewed dispatcher build. In **Actions runners → AWS Spot runners**,
    verify its fresh App-owned heartbeat, select repository profiles, enable Spot,
-   and set a maximum of 1–3. Operational settings live in the primary repository's
+   and set the desired nonnegative concurrency maximum (default 3; 0 pauses new admissions). Operational settings live in the primary repository's
    `SLUICEWORK_SPOT` variable and remain available while this Mac sleeps. The admin
    manages all operational settings; immutable AWS networking/IAM remains a
    reviewed infrastructure deployment. Settings changes apply to future requests.
@@ -352,7 +353,7 @@ Existing ARM64 configuration and accepted work remain readable without migration
 `small` and `standard` keep their current ARM64 instance types and bid ceilings.
 The opt-in `x64-standard` profile uses `c6i.large`, 2 vCPUs, 4 GiB RAM and a
 $0.06/hour **compute bid ceiling**, not a quoted market price. Storage, IP and
-transfer charges are separate. Both architectures share the same three-runner
+transfer charges are separate. Both architectures share the same configured fleet
 reservation cap. See [AWS C6i specifications](https://aws.amazon.com/ec2/instance-types/c6i/).
 
 New native routing uses trusted dispatcher configuration, for example:
@@ -408,3 +409,13 @@ selected worker, immutable ZIP digest, source identity, bundle metadata and nati
 target. Keep the existing repository-specific artifact/runtime verifier and
 hosted deployment approvals/credentials/concurrency. See the
 [native Spot handoff example](../examples/native-spot/README.md).
+
+
+## Docker-capable Spot builds
+
+The opt-in `x64-docker` profile adds rootless Docker shell steps with a distinct
+listener/job identity boundary. Docker requests use their configured Spot wait
+and same-architecture hosted fallback; ordinary pools and Macs are not Docker
+capacity. Existing profiles stay unchanged. See [setup, supported modes and
+qualification](spot-docker.md). All profiles share the admin-configured concurrency
+limit (default 3, zero pauses admissions), including uncertain/terminating slots.

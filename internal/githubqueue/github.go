@@ -768,11 +768,14 @@ func (p *Peer) repositoryPolicy(ctx context.Context, repo Repository) (Policy, b
 		if err != nil {
 			return Policy{}, false, err
 		}
+		if execution != nil && execution.SpotProfile == "x64-docker" && !slices.Contains(manifest.Capabilities, spot.DockerCapability) {
+			return Policy{}, false, errors.New("worker manifest must opt in to Docker shell capability")
+		}
 		if execution != nil && (manifest.ExecutionContract != 1 || !slices.Contains(manifest.Platforms, execution.Platform)) {
 			return Policy{}, false, errors.New("workflow must support execution contract 1 and the trusted execution platform")
 		}
 	}
 	p.placements[repo.Name] = routing.Placement
-	policy := Policy{Priority: Priority(routing.Priority), PrimaryMinutes: routing.QueueMinutes, Primary: Target{Platform: routing.Platform, Label: routing.MachineLabel, Host: "local"}, Fallback: Target{Platform: routing.FallbackRunner.Platform, Label: routing.FallbackRunner.MachineLabel, Host: "local"}, Cloud: Target{Platform: repo.CloudPlatform, Host: "cloud"}, FallbackMinutes: routing.FallbackQueueMinutes}
+	policy := Policy{AllowedCapabilities: append([]string(nil), manifest.Capabilities...), Priority: Priority(routing.Priority), PrimaryMinutes: routing.QueueMinutes, Primary: Target{Platform: routing.Platform, Label: routing.MachineLabel, Host: "local"}, Fallback: Target{Platform: routing.FallbackRunner.Platform, Label: routing.FallbackRunner.MachineLabel, Host: "local"}, Cloud: Target{Platform: repo.CloudPlatform, Host: "cloud"}, FallbackMinutes: routing.FallbackQueueMinutes}
 	return policy, true, policy.Validate()
 }

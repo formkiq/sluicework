@@ -240,9 +240,9 @@ func TestChangedRequestCannotReuseReservation(t *testing.T) {
 		t.Fatal("reservation rebound to another source")
 	}
 }
-func TestFleetSettingsRejectOverLimitAndUnapprovedRepositories(t *testing.T) {
+func TestFleetSettingsRejectNegativeLimitAndUnapprovedRepositories(t *testing.T) {
 	c, _, _, _, _ := fixture(t)
-	for _, cap := range []int{-1, 4, 100} {
+	for _, cap := range []int{-1} {
 		s := c.Settings
 		s.MaxConcurrent = cap
 		if s.Validate(c.BackendID, c.Approved) == nil {

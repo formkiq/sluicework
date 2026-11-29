@@ -8,6 +8,7 @@ import (
 // Execution is trusted dispatcher configuration, never a workflow input.
 // Once accepted it is persisted with the request, independently of artifact target.
 type Execution struct {
+	Capability       string `json:"capability,omitempty"`
 	Platform         string `json:"platform"`
 	SpotProfile      string `json:"spotProfile,omitempty"`
 	SpotQueueMinutes int    `json:"spotQueueMinutes,omitempty"`
@@ -17,6 +18,9 @@ type Execution struct {
 func (e Execution) Validate() error {
 	if !spot.ValidPlatform(e.Platform) || e.SpotQueueMinutes < 0 || e.SpotQueueMinutes > 30 || (e.ArtifactTarget != "" && !namePattern.MatchString(e.ArtifactTarget)) {
 		return errors.New("invalid trusted execution platform, capacity window or artifact target")
+	}
+	if e.Capability != "" && (e.Capability != spot.DockerCapability || e.Platform != "linux-x64" || e.SpotProfile != "x64-docker") {
+		return errors.New("Docker requires the trusted native x86-64 Docker profile")
 	}
 	if e.SpotProfile != "" {
 		p, err := spot.LookupProfile(e.SpotProfile)
@@ -34,6 +38,9 @@ func resolvedExecution(repo Repository, coordinator Coordinator) (*Execution, er
 	for _, override := range []*Execution{repo.Execution, coordinator.Execution} {
 		if override == nil {
 			continue
+		}
+		if override.Capability != "" {
+			e.Capability = override.Capability
 		}
 		if override.Platform != "" {
 			e.Platform = override.Platform
@@ -70,6 +77,11 @@ func snapshotExecution(r *Request) error {
 			e.SpotProfile = map[string]string{"linux-arm64": "standard", "linux-x64": "x64-standard"}[e.Platform]
 		}
 	}
+	profile, err := spot.LookupProfile(e.SpotProfile)
+	if err != nil {
+		return err
+	}
+	e.Capability = profile.Capability
 	if e.SpotQueueMinutes == 0 {
 		e.SpotQueueMinutes = 5
 		if r.Policy.Spot != nil {
@@ -90,5 +102,5 @@ func snapshotExecution(r *Request) error {
 }
 
 func executionMatches(r Request, target Target) bool {
-	return r.Policy.Execution == nil || r.Policy.Execution.Platform == target.Platform
+	return r.Policy.Execution == nil || (r.Policy.Execution.Capability == "" && r.Policy.Execution.Platform == target.Platform)
 }
