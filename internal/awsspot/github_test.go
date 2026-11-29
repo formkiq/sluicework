@@ -39,6 +39,7 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 	deleted := []string{}
 	created := []string{}
 	arches := map[string]string{}
+	var labelOverride []githubapp.RunnerLabel
 	downloads := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/app/installations/456" {
@@ -89,7 +90,11 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 		case len(parts) == 6:
 			json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "runners": []githubapp.Runner{{ID: 42, Name: "spot-test", Status: "online"}}})
 		default:
-			json.NewEncoder(w).Encode(githubapp.Runner{ID: 42, Name: "spot-test", Status: "online", Labels: []githubapp.RunnerLabel{{Name: "self-hosted"}, {Name: "Linux"}, {Name: arches[repo]}, {Name: "sluicework-spot-example"}}})
+			labels := []githubapp.RunnerLabel{{Name: "self-hosted"}, {Name: "Linux"}, {Name: arches[repo]}, {Name: "sluicework-spot-example"}}
+			if labelOverride != nil {
+				labels = labelOverride
+			}
+			json.NewEncoder(w).Encode(githubapp.Runner{ID: 42, Name: "spot-test", Status: "online", Labels: labels})
 		}
 	}))
 	defer server.Close()
@@ -122,6 +127,25 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 	}
 	if len(created) != 6 || downloads != 2 || strings.Join(deleted, ",") != "application,application,application,docs,docs,docs" {
 		t.Fatal(created, deleted)
+	}
+	for _, labels := range [][]string{
+		{"self-hosted", "Linux", "ARM64", "sluicework-spot-example"},
+		{"self-hosted", "Linux", "X64", "ARM64", "sluicework-spot-example"},
+		{"self-hosted", "Linux", "X64", "another-allocation"},
+		{"self-hosted", "X64", "sluicework-spot-example"},
+	} {
+		labelOverride = []githubapp.RunnerLabel{}
+		for _, label := range labels {
+			labelOverride = append(labelOverride, githubapp.RunnerLabel{Name: label})
+		}
+		if _, err := g.Create(context.Background(), "example/application", "spot-test", "sluicework-spot-example", "linux-x64"); err == nil {
+			t.Fatal("mismatched registration labels accepted", labels)
+		}
+		// No JIT grant is returned, so a VM cannot launch. The controller's
+		// registration-unknown reconciliation owns positive removal by name.
+		if err := g.Remove(context.Background(), "example/application", 42); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, _, err = g.Get(context.Background(), "example/unapproved", 42); err == nil {
 		t.Fatal("unapproved scope accepted")
