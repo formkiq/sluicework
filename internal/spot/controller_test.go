@@ -78,12 +78,12 @@ type fakeRunners struct {
 	created int
 }
 
-func (f *fakeRunners) Create(_ context.Context, repository, name, label string) (Registration, error) {
+func (f *fakeRunners) Create(_ context.Context, repository, name, label, platform string) (Registration, error) {
 	f.created++
 	id := int64(f.created)
-	f.r[id] = Runner{ID: id, Online: true, Labels: []string{"self-hosted", "Linux", "ARM64", label}}
+	f.r[id] = Runner{ID: id, Online: true, Labels: []string{"self-hosted", "Linux", strings.ToUpper(RunnerArch(platform)), label}}
 	f.names[name] = id
-	return Registration{ID: id, JIT: "T05FX0pPQl9TRUNSRVQ=", Package: Package{"https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz", strings.Repeat("a", 64)}}, nil
+	return Registration{ID: id, JIT: "T05FX0pPQl9TRUNSRVQ=", Package: Package{"https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-" + RunnerArch(platform) + "-2.338.2.tar.gz", strings.Repeat("a", 64)}}, nil
 }
 func (f *fakeRunners) Find(_ context.Context, repository, name string) (Runner, bool, error) {
 	r, ok := f.r[f.names[name]]
@@ -117,7 +117,7 @@ func fixture(t *testing.T) (*Controller, *memoryStore, *fakeCloud, *fakeRunners,
 	return c, s, cloud, runners, &now
 }
 func job(id, repository string) Job {
-	return Job{Kind: "site", ID: id, Repository: repository, WorkflowRef: repository + "/.github/workflows/sluicework-build.yml@refs/heads/main", WorkflowSHA: strings.Repeat("a", 40), SourceSHA: strings.Repeat("b", 40), RequestID: "123-1-" + id + "-local", Policy: Policy{"standard", 5, 10, 90}}
+	return Job{Kind: "site", ID: id, Repository: repository, WorkflowRef: repository + "/.github/workflows/sluicework-build.yml@refs/heads/main", WorkflowSHA: strings.Repeat("a", 40), SourceSHA: strings.Repeat("b", 40), RequestID: "123-1-" + id + "-local", Policy: Policy{Profile: "standard", QueueMinutes: 5, StartupMinutes: 10, RuntimeMinutes: 90}}
 }
 func TestThreeSlotsAreGlobalAcrossRepositoriesAndFourthWaits(t *testing.T) {
 	c, s, cloud, _, _ := fixture(t)
@@ -300,7 +300,7 @@ func TestOrphanBlocksPreviouslyReservedMachineFromIncreasingPhysicalFleet(t *tes
 	if e != nil {
 		t.Fatal(e)
 	}
-	grant, e := runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label)
+	grant, e := runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label, "linux-arm64")
 	if e != nil {
 		t.Fatal(e)
 	}

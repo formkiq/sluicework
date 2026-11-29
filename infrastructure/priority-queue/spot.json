@@ -58,6 +58,12 @@
       "Default": "",
       "AllowedPattern": "(^$|^subnet-[a-f0-9]{8,17}$)",
       "Description": "Existing mode only: optional public subnet in another availability zone."
+    },
+    "X64ImageId": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
+      "Description": "Optional pinned Canonical Ubuntu 24.04 x86-64 EBS AMI. Blank preserves the ARM64-only permission set."
     }
   },
   "Rules": {
@@ -166,6 +172,18 @@
           "Ref": "NetworkMode"
         },
         "existing"
+      ]
+    },
+    "HasX64Image": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "X64ImageId"
+            },
+            ""
+          ]
+        }
       ]
     }
   },
@@ -464,6 +482,17 @@
                 },
                 {
                   "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${RunnerSecurityGroup}"
+                },
+                {
+                  "Fn::If": [
+                    "HasX64Image",
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/${X64ImageId}"
+                    },
+                    {
+                      "Ref": "AWS::NoValue"
+                    }
+                  ]
                 }
               ]
             },
@@ -512,10 +541,20 @@
                     "Ref": "BackendId"
                   },
                   "ec2:InstanceMarketType": "spot",
-                  "ec2:InstanceType": [
-                    "c6gd.medium",
-                    "c8gn.large"
-                  ],
+                  "ec2:InstanceType": {
+                    "Fn::If": [
+                      "HasX64Image",
+                      [
+                        "c6gd.medium",
+                        "c8gn.large",
+                        "c6i.large"
+                      ],
+                      [
+                        "c6gd.medium",
+                        "c8gn.large"
+                      ]
+                    ]
+                  },
                   "ec2:MetadataHttpTokens": "required"
                 },
                 "Null": {
@@ -707,6 +746,12 @@
     "Region": {
       "Value": {
         "Ref": "AWS::Region"
+      }
+    },
+    "X64ImageId": {
+      "Condition": "HasX64Image",
+      "Value": {
+        "Ref": "X64ImageId"
       }
     }
   }

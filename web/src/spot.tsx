@@ -13,6 +13,7 @@ type Settings = {
   repositories: Record<string, string>
 }
 type Profile = {
+	platform?: string
   id: string
   instanceType: string
   cpus: number
@@ -35,6 +36,7 @@ type Fleet = {
       instanceId?: string
       state: string
       instanceType: string
+      platform?: string
       expires: string
     }[]
   }
@@ -177,8 +179,7 @@ export function SpotRunners() {
             </div>
             <h3>Repository profiles</h3>
             <p>
-              The standard profile has 2 CPUs and 4 GiB RAM. Use the small profile only for light
-              builds. Profile selection applies to future queue requests.
+              Standard profiles have 2 CPUs and 4 GiB RAM. Choose ARM64 or x86-64 to match the execution platform; trusted dispatcher build-kind overrides take precedence. Both architectures share the same capacity cap. Profile selection applies to future requests.
             </p>
             {data.repositories.map((repo) => (
               <Field key={repo} label={repo}>
@@ -194,7 +195,7 @@ export function SpotRunners() {
                   <option value="">Skip Spot</option>
                   {data.profiles.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.instanceType} · {p.cpus} CPU · {p.memoryMiB / 1024} GiB · compute ceiling $
+                      {p.platform || 'linux-arm64'} · {p.instanceType} · {p.cpus} CPU · {p.memoryMiB / 1024} GiB · compute ceiling $
                       {p.maxPrice}/hour
                     </option>
                   ))}
@@ -212,7 +213,7 @@ export function SpotRunners() {
             <ul>
               {data.health.allocations.map((a) => (
                 <li key={a.id}>
-                  {a.instanceType} · {a.state} · {a.instanceId || 'starting'} · expires{' '}
+                  {a.platform || 'linux-arm64'} · {a.instanceType} · {a.state} · {a.instanceId || 'starting'} · expires{' '}
                   {new Date(a.expires).toLocaleTimeString()}
                 </li>
               ))}

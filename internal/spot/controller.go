@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -37,7 +38,7 @@ type Cloud interface {
 	Inventory(context.Context) ([]ManagedInstance, error)
 }
 type Registrations interface {
-	Create(context.Context, string, string, string) (Registration, error)
+	Create(context.Context, string, string, string, string) (Registration, error)
 	Find(context.Context, string, string) (Runner, bool, error)
 	Get(context.Context, string, int64) (Runner, bool, error)
 	Remove(context.Context, string, int64) error
@@ -49,6 +50,7 @@ type Registrations interface {
 var ErrLaunchRejected = errors.New("Spot capacity request was rejected")
 var ErrRegistrationRejected = errors.New("Spot runner registration was rejected before creation")
 var ErrUnavailable = errors.New("Spot runner could not become available")
+var ErrNoCapacity = errors.New("requested Spot architecture has no capacity")
 
 type Controller struct {
 	BackendID        string
@@ -88,11 +90,12 @@ func (c *Controller) SetSettings(s Settings) error {
 	return nil
 }
 func validJob(j Job) bool {
-	return namePattern.MatchString(j.Kind) && namePattern.MatchString(j.ID) && repoPattern.MatchString(j.Repository) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.WorkflowSHA) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.SourceSHA) && regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`).MatchString(j.RequestID) && strings.HasPrefix(j.WorkflowRef, j.Repository+"/.github/workflows/sluicework-build.yml@refs/heads/") && !strings.ContainsAny(j.WorkflowRef, "\r\n\x00") && !strings.Contains(j.WorkflowRef, "..") && j.Policy.Validate() == nil
+	return j.CapacityAttempt >= 0 && j.CapacityAttempt <= 1000 && j.ExecutionPlatform() == j.Policy.ExecutionPlatform() && (j.ArtifactTarget == "" || namePattern.MatchString(j.ArtifactTarget)) && namePattern.MatchString(j.Kind) && namePattern.MatchString(j.ID) && repoPattern.MatchString(j.Repository) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.WorkflowSHA) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.SourceSHA) && regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`).MatchString(j.RequestID) && strings.HasPrefix(j.WorkflowRef, j.Repository+"/.github/workflows/sluicework-build.yml@refs/heads/") && !strings.ContainsAny(j.WorkflowRef, "\r\n\x00") && !strings.Contains(j.WorkflowRef, "..") && j.Policy.Validate() == nil
 }
-func approvedPackage(p Package) bool {
+func approvedPackage(p Package) bool { return approvedPackageFor(p, "linux-arm64") }
+func approvedPackageFor(p Package, platform string) bool {
 	u, e := url.Parse(p.URL)
-	return e == nil && u.Scheme == "https" && u.Host == "github.com" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && regexp.MustCompile(`^/actions/runner/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/actions-runner-linux-arm64-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$`).MatchString(u.Path) && regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(p.SHA256)
+	return ValidPlatform(platform) && e == nil && u.Scheme == "https" && u.Host == "github.com" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && regexp.MustCompile(`^/actions/runner/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/actions-runner-linux-`+RunnerArch(platform)+`-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$`).MatchString(u.Path) && regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(p.SHA256)
 }
 func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 	if !validJob(j) {
@@ -131,10 +134,18 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		if e != nil {
 			return Allocation{}, e
 		}
-		digest := sha256.Sum256([]byte(c.BackendID + ":" + j.ID))
+		image, e := c.Infrastructure.ImageFor(j.ExecutionPlatform())
+		if e != nil {
+			return Allocation{}, ErrUnavailable
+		}
+		identity := c.BackendID + ":" + j.ID
+		if j.CapacityAttempt > 0 {
+			identity += fmt.Sprintf(":capacity-%d", j.CapacityAttempt)
+		}
+		digest := sha256.Sum256([]byte(identity))
 		token := hex.EncodeToString(digest[:])
 		now := c.now()
-		spec := LaunchSpec{ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: c.Infrastructure.ImageID, RootDeviceName: c.Infrastructure.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
+		spec := LaunchSpec{ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
 		a.Spec.RegistrationScope = c.Infrastructure.RegistrationScope
 		if state.Allocations == nil {
@@ -245,7 +256,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		if e = c.update(ctx, a); e != nil {
 			return a.Public(), false, e
 		}
-		grant, err := c.Runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label)
+		grant, err := c.Runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label, a.Spec.Job.ExecutionPlatform())
 		if err != nil {
 			a.State = "registration-unknown"
 			if errors.Is(err, ErrRegistrationRejected) {
@@ -261,7 +272,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			return a.Public(), false, errors.New("Spot runner registration could not be confirmed")
 		}
 		a.RunnerID = grant.ID
-		if grant.ID <= 0 || len(grant.JIT) == 0 || len(grant.JIT) > 8192 || !approvedPackage(grant.Package) {
+		if grant.ID <= 0 || len(grant.JIT) == 0 || len(grant.JIT) > 8192 || !approvedPackageFor(grant.Package, a.Spec.Job.ExecutionPlatform()) {
 			if grant.ID > 0 {
 				_ = c.Runners.Remove(ctx, a.Spec.Job.Repository, grant.ID)
 			}
@@ -294,7 +305,13 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 				a.State = "rejected"
 				a.LaunchUncertain = false
 				a.EndReason = "capacity-rejected"
+				if errors.Is(err, ErrNoCapacity) {
+					a.EndReason = "capacity-unavailable"
+				}
 				_ = c.update(ctx, a)
+				if errors.Is(err, ErrNoCapacity) {
+					return a.Public(), false, ErrNoCapacity
+				}
 				return a.Public(), false, ErrUnavailable
 			}
 			return a.Public(), false, ErrUncertain
@@ -345,7 +362,8 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 	for _, v := range runner.Labels {
 		matches[strings.ToLower(v)] = true
 	}
-	if !matches[strings.ToLower(a.Spec.Label)] || !matches["linux"] || !matches["arm64"] {
+	arch := RunnerArch(a.Spec.Job.ExecutionPlatform())
+	if !matches[strings.ToLower(a.Spec.Label)] || !matches["self-hosted"] || !matches["linux"] || !matches[arch] || matches[map[string]string{"x64": "arm64", "arm64": "x64"}[arch]] {
 		return a.Public(), false, errors.New("Spot runner does not match its reserved labels")
 	}
 	a.State = "ready"

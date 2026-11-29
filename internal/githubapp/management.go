@@ -52,12 +52,13 @@ type RoutingPolicy struct {
 	FallbackRunner       *RunnerSelector `json:"fallbackRunner,omitempty"`
 }
 type Integration struct {
-	Dispatcher *DispatcherBinding `json:"dispatcher,omitempty"`
-	Version    int                `json:"version"`
-	Variable   string             `json:"variable"`
-	Workflow   string             `json:"workflow"`
-	Platforms  []string           `json:"platforms"`
-	Defaults   RoutingPolicy      `json:"defaults"`
+	ExecutionContract int                `json:"executionContract,omitempty"`
+	Dispatcher        *DispatcherBinding `json:"dispatcher,omitempty"`
+	Version           int                `json:"version"`
+	Variable          string             `json:"variable"`
+	Workflow          string             `json:"workflow"`
+	Platforms         []string           `json:"platforms"`
+	Defaults          RoutingPolicy      `json:"defaults"`
 }
 type RoutingState struct {
 	Repository  string        `json:"repository"`

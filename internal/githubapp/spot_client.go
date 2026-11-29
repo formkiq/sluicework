@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sluicework/internal/spot"
 	"strings"
 )
 
@@ -46,6 +47,13 @@ func (c *Client) SharedGroupRunners(ctx context.Context) ([]Runner, error) {
 // asset metadata when the organization download API omits sha256_checksum.
 // The public request never carries an installation token.
 func (c *Client) ChecksummedARMRunner(ctx context.Context) (RunnerApplication, error) {
+	return c.ChecksummedLinuxRunner(ctx, "linux-arm64")
+}
+func (c *Client) ChecksummedLinuxRunner(ctx context.Context, platform string) (RunnerApplication, error) {
+	if !spot.ValidPlatform(platform) {
+		return RunnerApplication{}, errors.New("unsupported runner package platform")
+	}
+	arch := spot.RunnerArch(platform)
 	scope := "repository"
 	if c.config.WorkstationGroupID > 0 || c.config.OrganizationRunners {
 		scope = "organization"
@@ -54,9 +62,9 @@ func (c *Client) ChecksummedARMRunner(ctx context.Context) (RunnerApplication, e
 	if e != nil {
 		return RunnerApplication{}, e
 	}
-	re := regexp.MustCompile(`^https://github.com/actions/runner/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/(actions-runner-linux-arm64-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz)$`)
+	re := regexp.MustCompile(`^https://github\.com/actions/runner/releases/download/(v[0-9]+\.[0-9]+\.[0-9]+)/(actions-runner-linux-` + arch + `-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz)$`)
 	for _, p := range apps {
-		if p.OS != "linux" || p.Architecture != "arm64" {
+		if p.OS != "linux" || p.Architecture != arch {
 			continue
 		}
 		parts := re.FindStringSubmatch(p.DownloadURL)
@@ -92,7 +100,7 @@ func (c *Client) ChecksummedARMRunner(ctx context.Context) (RunnerApplication, e
 		if matches == 1 {
 			return p, nil
 		}
-		return RunnerApplication{}, errors.New("official runner release did not provide one checksummed ARM64 asset")
+		return RunnerApplication{}, errors.New("official runner release did not provide one checksummed Linux asset")
 	}
-	return RunnerApplication{}, errors.New("no supported official ARM64 runner package")
+	return RunnerApplication{}, errors.New("no supported official Linux runner package")
 }

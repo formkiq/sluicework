@@ -432,7 +432,7 @@ paths:
       tags: [GitHub Actions]
       responses:
         '200':
-          description: Settings, edit revision, supported profiles, approved repositories and public allocation status
+          description: Settings, edit revision, supported ARM64/x86-64 profiles, approved repositories and public allocations including execution platform
           content:
             application/json:
               schema: {type: object}
@@ -465,7 +465,7 @@ paths:
                     repositories:
                       type: object
                       description: Approved repository full names mapped to runner profiles
-                      additionalProperties: {type: string, enum: [small, standard]}
+                      additionalProperties: {type: string, enum: [small, standard, x64-standard]}
                 revision: {type: string, description: Revision from the last read}
       responses:
         '200': {description: Published settings and refreshed fleet state}

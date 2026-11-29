@@ -16,14 +16,17 @@ var ErrDisabled = errors.New("Spot runner admission is paused")
 var ErrUncertain = errors.New("Spot launch outcome is not confirmed; reservation retained")
 
 type Job struct {
-	Kind        string `json:"kind"`
-	ID          string `json:"id"`
-	Repository  string `json:"repository"`
-	WorkflowRef string `json:"workflowRef"`
-	WorkflowSHA string `json:"workflowSha"`
-	SourceSHA   string `json:"sourceSha"`
-	RequestID   string `json:"requestId"`
-	Policy      Policy `json:"policy"`
+	CapacityAttempt int    `json:"capacityAttempt,omitempty"`
+	Platform        string `json:"platform,omitempty"`
+	ArtifactTarget  string `json:"artifactTarget,omitempty"`
+	Kind            string `json:"kind"`
+	ID              string `json:"id"`
+	Repository      string `json:"repository"`
+	WorkflowRef     string `json:"workflowRef"`
+	WorkflowSHA     string `json:"workflowSha"`
+	SourceSHA       string `json:"sourceSha"`
+	RequestID       string `json:"requestId"`
+	Policy          Policy `json:"policy"`
 }
 type Package struct {
 	URL    string `json:"url"`
@@ -34,6 +37,7 @@ type Package struct {
 // especially ClientToken and SubnetID: EC2 idempotency is scoped to its AZ.
 // JIT is a one-job secret and must never be included in receipts or admin output.
 type LaunchSpec struct {
+	ImageOwnerID      string    `json:"imageOwnerId,omitempty"`
 	RegistrationScope string    `json:"registrationScope,omitempty"`
 	RootDeviceName    string    `json:"rootDeviceName"`
 	ClientToken       string    `json:"clientToken"`
@@ -71,6 +75,7 @@ type Store interface {
 	Save(context.Context, *State) error
 }
 type PublicAllocation struct {
+	Platform     string    `json:"platform"`
 	ID           string    `json:"id"`
 	State        string    `json:"state"`
 	Profile      string    `json:"profile"`
@@ -84,7 +89,13 @@ type PublicAllocation struct {
 }
 
 func (a Allocation) Public() PublicAllocation {
-	return PublicAllocation{a.Spec.Job.ID, a.State, a.Spec.Profile.ID, a.Spec.Profile.InstanceType, a.InstanceID, a.RunnerID, a.Spec.Label, a.Created, a.Spec.Expires, a.EndReason}
+	return PublicAllocation{Platform: a.Spec.Profile.ExecutionPlatform(), ID: a.Spec.Job.ID, State: a.State, Profile: a.Spec.Profile.ID, InstanceType: a.Spec.Profile.InstanceType, InstanceID: a.InstanceID, RunnerID: a.RunnerID, Label: a.Spec.Label, Created: a.Created, Expires: a.Spec.Expires, EndReason: a.EndReason}
+}
+func (j Job) ExecutionPlatform() string {
+	if j.Platform != "" {
+		return j.Platform
+	}
+	return j.Policy.ExecutionPlatform()
 }
 func cloneState(s State) State {
 	b, _ := json.Marshal(s)
@@ -102,7 +113,7 @@ func (s LaunchSpec) Validate() error {
 		return errors.New("invalid persisted Spot registration scope")
 	}
 	p, e := LookupProfile(s.Profile.ID)
-	if e != nil || p != s.Profile || !validJob(s.Job) || !approvedPackage(s.Package) || !namePattern.MatchString(s.BackendID) || !namePattern.MatchString(s.Name) || s.Name != s.Label || !strings.HasPrefix(s.Name, "sluicework-spot-") || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(s.ClientToken) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(s.ImageID) || !regexp.MustCompile(`^subnet-[a-f0-9]{8,17}$`).MatchString(s.SubnetID) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(s.SecurityGroupID) || s.RootDeviceName != "/dev/sda1" || s.VolumeGiB < 16 || s.VolumeGiB > 128 || s.Expires.IsZero() || len(s.JIT) == 0 || len(s.JIT) > 8192 {
+	if e != nil || p != s.Profile || s.Profile.ExecutionPlatform() != s.Job.ExecutionPlatform() || !validJob(s.Job) || !approvedPackageFor(s.Package, s.Job.ExecutionPlatform()) || !namePattern.MatchString(s.BackendID) || !namePattern.MatchString(s.Name) || s.Name != s.Label || !strings.HasPrefix(s.Name, "sluicework-spot-") || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(s.ClientToken) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(s.ImageID) || !regexp.MustCompile(`^subnet-[a-f0-9]{8,17}$`).MatchString(s.SubnetID) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(s.SecurityGroupID) || (s.RootDeviceName != "/dev/sda1" && s.RootDeviceName != "/dev/xvda") || (s.ImageOwnerID != "" && !regexp.MustCompile(`^[0-9]{12}$`).MatchString(s.ImageOwnerID)) || s.VolumeGiB < 16 || s.VolumeGiB > 128 || s.Expires.IsZero() || len(s.JIT) == 0 || len(s.JIT) > 8192 {
 		return errors.New("invalid persisted Spot launch specification")
 	}
 	if _, e := base64.StdEncoding.DecodeString(s.JIT); e != nil {

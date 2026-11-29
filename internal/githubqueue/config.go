@@ -10,12 +10,14 @@ import (
 )
 
 type Coordinator struct {
-	File   string `json:"file"`
-	Kind   string `json:"kind"`
-	Check  string `json:"check"`
-	Deploy bool   `json:"deploy"`
+	Execution *Execution `json:"execution,omitempty"`
+	File      string     `json:"file"`
+	Kind      string     `json:"kind"`
+	Check     string     `json:"check"`
+	Deploy    bool       `json:"deploy"`
 }
 type Repository struct {
+	Execution     *Execution    `json:"execution,omitempty"`
 	Name          string        `json:"name"`
 	ID            int64         `json:"id"`
 	Branch        string        `json:"branch"`
@@ -66,6 +68,9 @@ func (c Config) Validate() error {
 		}
 		seen[strings.ToLower(r.Name)] = true
 		for _, coordinator := range r.Coordinators {
+			if _, err := resolvedExecution(r, coordinator); err != nil {
+				return err
+			}
 			if !strings.HasSuffix(coordinator.File, ".yml") || !namePattern.MatchString(coordinator.File) || !namePattern.MatchString(coordinator.Kind) || coordinator.Check == "" || len(coordinator.Check) > 100 {
 				return errors.New("invalid queue workflow integration")
 			}

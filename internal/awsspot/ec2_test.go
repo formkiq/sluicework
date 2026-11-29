@@ -18,6 +18,8 @@ import (
 )
 
 type fakeEC2 struct {
+	images      []types.Image
+	imageError  error
 	launch      *ec2.RunInstancesInput
 	instances   []types.Instance
 	terminated  []string
@@ -60,7 +62,13 @@ func (f *fakeEC2) RunInstances(_ context.Context, in *ec2.RunInstancesInput, _ .
 	return &ec2.RunInstancesOutput{Instances: []types.Instance{{InstanceId: aws.String("i-00000000000000001")}}}, f.err
 }
 func (f *fakeEC2) DescribeImages(context.Context, *ec2.DescribeImagesInput, ...func(*ec2.Options)) (*ec2.DescribeImagesOutput, error) {
-	return &ec2.DescribeImagesOutput{Images: []types.Image{{Architecture: types.ArchitectureValuesArm64, State: types.ImageStateAvailable, RootDeviceName: aws.String("/dev/sda1"), RootDeviceType: types.DeviceTypeEbs, OwnerId: aws.String("099720109477")}}}, nil
+	if f.imageError != nil {
+		return nil, f.imageError
+	}
+	if f.images != nil {
+		return &ec2.DescribeImagesOutput{Images: f.images}, nil
+	}
+	return &ec2.DescribeImagesOutput{Images: []types.Image{{ImageId: aws.String("ami-00000000000000001"), Architecture: types.ArchitectureValuesArm64, State: types.ImageStateAvailable, RootDeviceName: aws.String("/dev/sda1"), RootDeviceType: types.DeviceTypeEbs, OwnerId: aws.String("099720109477")}}}, nil
 }
 func (f *fakeEC2) DescribeInstances(context.Context, *ec2.DescribeInstancesInput, ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
 	return &ec2.DescribeInstancesOutput{Reservations: []types.Reservation{{Instances: f.instances}}}, f.err
@@ -222,7 +230,8 @@ func TestJobGateBindsEveryImmutableIdentityBeforeWorkflowSteps(t *testing.T) {
 		t.Fatal(e)
 	}
 	test := `import runpy,copy
-f=runpy.run_path(__import__('sys').argv[1])['authorized']
+gate=runpy.run_path(__import__('sys').argv[1])['authorized']
+f=lambda env,event,expected:gate(env,event,expected,'Linux','aarch64')
 e={'job':{'repository':'team/site','workflowRef':'team/site/.github/workflows/sluicework-build.yml@refs/heads/main','workflowSha':'abc','sourceSha':'def','requestId':'123-local','kind':'site'},'label':'spot-one'}
 env={'GITHUB_REPOSITORY':'team/site','GITHUB_WORKFLOW_REF':e['job']['workflowRef'],'GITHUB_SHA':'abc','GITHUB_EVENT_NAME':'workflow_dispatch'}
 event={'inputs':{'request_id':'123-local','source_sha':'def','build_kind':'site','host':'local','local_platform':'linux-arm64','machine_label':'spot-one'}}

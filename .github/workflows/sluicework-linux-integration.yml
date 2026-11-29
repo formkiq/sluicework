@@ -77,7 +77,6 @@ jobs:
         timeout-minutes: 5
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: Verify Spot bootstrap privilege and metadata isolation
-        if: matrix.target == 'linux/arm64'
         timeout-minutes: 8
         env:
           SLUICEWORK_TEST_SPOT_BOOTSTRAP: '1'

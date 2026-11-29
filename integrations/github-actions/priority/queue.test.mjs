@@ -120,7 +120,8 @@ test('enqueue uploads only identity and exits with a pending required check; no 
     rmSync(dir, { recursive: true, force: true })
   }
 })
-function fixture() {
+function fixture(extra = {}) {
+  const selectedPolicy = { ...policy, ...(extra.execution ? { executionContract: 1 } : {}) }
   const parent = {
     id: 1,
     run_attempt: 1,
@@ -157,6 +158,15 @@ function fixture() {
     state: 'completed',
     attempt: { runId: 2, requestId: `1-1-${ID}-local`, target: { platform: 'linux-x64' } },
   }
+  if (extra.execution) {
+    request.policy = { execution: { platform: 'linux-x64', spotProfile: 'x64-standard', spotQueueMinutes: 5, artifactTarget: 'x86_64-unknown-linux-musl' }, spot: { platform: 'linux-x64', profile: 'x64-standard' } }
+    request.attempt.target = { platform: 'linux-x64', host: extra.cloud ? 'cloud' : 'local', label: 'sluicework-spot-native' }
+    if (extra.cloud) request.attempt.requestId = `1-1-${ID}-cloud`
+  }
+  if (extra.pr) {
+    parent.event = 'pull_request'; parent.actor = { type: 'User' }; parent.pull_requests = [{ number: 3 }]
+    request.sourceSha = 'c'.repeat(40); request.ref = 'feature'; parent.head_branch = 'feature'
+  }
   const selected = {
     app: { id: 55 },
     head_sha: S,
@@ -179,13 +189,17 @@ function fixture() {
     repository: { full_name: 'o/r' },
     head_repository: { full_name: 'o/r' },
     head_sha: S,
-    head_branch: 'main',
-    display_title: `Sluicework build 1-1-${ID}-local @ ${S}`,
+    head_branch: request.ref,
+    display_title: `Sluicework build ${request.attempt.requestId} @ ${request.sourceSha}`,
     status: 'completed',
     conclusion: 'success',
   }
-  const childArtifacts = []
+  const childArtifacts = extra.execution ? [{ id: 77, name: 'sluicework-site-Linux-X64', expired: false, digest: 'sha256:' + 'f'.repeat(64), size_in_bytes: 2000, workflow_run: { id: 2, head_sha: S } }] : []
   const api = async (m, p) => {
+    if (extra.execution && p === '/actions/runs/2/jobs?filter=latest&per_page=100') return { total_count: 1, jobs: [{ runner_id: 42, status: 'completed', labels: extra.labels || (extra.cloud ? ['ubuntu-24.04'] : ['self-hosted', 'Linux', 'X64', 'sluicework-spot-native']) }] }
+    if (p === '/git/ref/heads/main') return { object: { sha: extra.currentDefaultSHA || S } }
+    if (extra.pr && p === '/pulls/3') return { head: { sha: S, ref: 'feature', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } }, user: { type: 'User' }, author_association: 'MEMBER' }
+    if (extra.pr && p.startsWith('/git/commits/')) return { parents: [{ sha: S }, { sha: BASE }] }
     if (p.includes('check_name=Sluicework%20queue')) return { total_count: 1, check_runs: [selected] }
     if (p === '/actions/runs/1/artifacts?per_page=100') return { total_count: 1, artifacts: [artifact] }
     if (p === '/actions/runs/2') return child
@@ -195,7 +209,7 @@ function fixture() {
   const resolve = () =>
     resolveQueuedCompletion(
       api,
-      policy,
+      selectedPolicy,
       'o/r',
       { id: 2, run_attempt: 1 },
       {
@@ -296,4 +310,23 @@ test('Linux pool completion derives the actual artifact architecture from its au
     f.childArtifacts.length = 0
     await assert.rejects(f.resolve(), /Missing/)
   }
+})
+
+test('native completion authenticates runner architecture, immutable worker artifact and current default source', async () => {
+  for (const cloud of [false, true]) {
+    const f = fixture({ execution: true, cloud }), result = await f.resolve()
+    assert.equal(result.shouldDeploy, true)
+    assert.equal(result.receipt.execution.platform, 'linux-x64')
+    assert.equal(result.receipt.child.artifactTarget, 'x86_64-unknown-linux-musl')
+    assert.equal(result.receipt.child.artifactId, 77)
+    assert.match(result.receipt.child.artifactDigest, /^sha256:/)
+  }
+  await assert.rejects(fixture({ execution: true, labels: ['self-hosted', 'Linux', 'ARM64', 'sluicework-spot-native'] }).resolve())
+  const expired = fixture({ execution: true }); expired.childArtifacts[0].expired = true
+  await assert.rejects(expired.resolve())
+  const digest = fixture({ execution: true }); digest.childArtifacts[0].digest = 'unverified'
+  await assert.rejects(digest.resolve())
+  assert.equal((await fixture({ execution: true, currentDefaultSHA: BASE }).resolve()).shouldDeploy, false)
+  const pr = await fixture({ execution: true, pr: true }).resolve()
+  assert.equal(pr.workerSuccess, true); assert.equal(pr.shouldDeploy, false)
 })

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sluicework/internal/githubapp"
+	"sluicework/internal/spot"
 )
 
 // RequestFile is uploaded by the actual parent run, not supplied to a public API.
@@ -165,6 +166,10 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 			continue
 		}
 		for _, coordinator := range repo.Coordinators {
+			execution, err := resolvedExecution(repo, coordinator)
+			if err != nil {
+				return nil, err
+			}
 			workflowID, err := p.workflowID(ctx, repo.Name, coordinator.File)
 			if err != nil {
 				return nil, err
@@ -275,7 +280,9 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 						p.seen[key] = true
 						continue
 					}
-					result = append(result, Request{ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: policy})
+					selectedPolicy := policy
+					selectedPolicy.Execution = execution
+					result = append(result, Request{ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy})
 				}
 				if page*100 >= runs.Total {
 					break
@@ -472,7 +479,7 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 			labels[strings.ToLower(label.Name)] = true
 		}
 		os, arch, _ := strings.Cut(target.Platform, "-")
-		if target.Platform == "linux" && target.Label == "self-hosted" && strings.EqualFold(runner.GroupName, "Default") && labels["self-hosted"] && labels["linux"] {
+		if (target.Platform == "linux" || spot.ValidPlatform(target.Platform)) && target.Label == "self-hosted" && strings.EqualFold(runner.GroupName, "Default") && labels["self-hosted"] && labels["linux"] && (target.Platform == "linux" || labels[spot.RunnerArch(target.Platform)]) {
 			count++
 		} else if arch != "" && labels[strings.ToLower(target.Label)] && labels[os] && labels[arch] {
 			// Shared organization inventory can repeat the same registration.
@@ -506,7 +513,11 @@ func (p *Peer) Dispatch(ctx context.Context, r Request) error {
 		// The shared workflow requires this input even when hosted placement ignores it.
 		label = "unused"
 	}
-	return p.api(ctx, r.Repository, "POST", "/actions/workflows/sluicework-build.yml/dispatches", map[string]any{"ref": r.Ref, "inputs": map[string]string{"request_id": r.Attempt.RequestID, "source_sha": r.SourceSHA, "host": r.Attempt.Target.Host, "build_kind": r.Kind, "local_platform": r.Attempt.Target.Platform, "machine_label": label}}, nil)
+	inputs := map[string]string{"request_id": r.Attempt.RequestID, "source_sha": r.SourceSHA, "host": r.Attempt.Target.Host, "build_kind": r.Kind, "local_platform": r.Attempt.Target.Platform, "machine_label": label}
+	if r.Policy.Execution != nil && r.Policy.Execution.ArtifactTarget != "" {
+		inputs["artifact_target"] = r.Policy.Execution.ArtifactTarget
+	}
+	return p.api(ctx, r.Repository, "POST", "/actions/workflows/sluicework-build.yml/dispatches", map[string]any{"ref": r.Ref, "inputs": inputs}, nil)
 }
 func (p *Peer) Cancel(ctx context.Context, r Request) error {
 	if r.Attempt.RunID <= 0 {
@@ -551,6 +562,25 @@ func (p *Peer) findCheck(ctx context.Context, repo, sha, name, external string) 
 	}
 	return match, count == 1, nil
 }
+
+// Report the accepted capacity budget, rather than the unrelated primary pool
+// window, while a request is waiting for its Spot tier.
+func queueWindowSummary(r Request) string {
+	primary := fmt.Sprintf("Primary pool window %s", r.Policy.Wait())
+	if r.Policy.Spot == nil {
+		return primary
+	}
+	capacity := fmt.Sprintf("Spot capacity window %s (%s)", r.Policy.Spot.QueueWindow(), r.Policy.Spot.ExecutionPlatform())
+	if r.Spot != nil && !r.Spot.Released && r.State == "waiting-spot" && r.Attempt == nil {
+		deadline := r.Spot.Deadline
+		if deadline.IsZero() {
+			deadline = r.Spot.QueuedAt.Add(r.Policy.Spot.QueueWindow())
+		}
+		return fmt.Sprintf("%s · deadline %s; expiry is evaluated on scheduler ticks", capacity, deadline.UTC().Format(time.RFC3339))
+	}
+	return primary + " · " + capacity
+}
+
 func (p *Peer) Publish(ctx context.Context, r Request) error {
 	snapshot := r
 	snapshot.Version = 0
@@ -596,7 +626,7 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 	if r.Attempt != nil && r.Attempt.RunID > 0 {
 		link = fmt.Sprintf("https://github.com/%s/actions/runs/%d", r.Repository, r.Attempt.RunID)
 	}
-	body := map[string]any{"name": "Sluicework queue", "head_sha": r.CheckSHA, "external_id": r.ExternalID(), "status": status, "details_url": link, "output": map[string]string{"title": "Repository priority queue", "summary": fmt.Sprintf("%s priority · %s · Primary pool window %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, r.Policy.Wait()), "text": string(text)}}
+	body := map[string]any{"name": "Sluicework queue", "head_sha": r.CheckSHA, "external_id": r.ExternalID(), "status": status, "details_url": link, "output": map[string]string{"title": "Repository priority queue", "summary": fmt.Sprintf("%s priority · %s · %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, queueWindowSummary(r)), "text": string(text)}}
 	if r.Terminal() {
 		body["conclusion"] = "neutral"
 	}
@@ -732,6 +762,15 @@ func (p *Peer) repositoryPolicy(ctx context.Context, repo Repository) (Policy, b
 	}
 	if !slices.Contains(manifest.Platforms, repo.CloudPlatform) {
 		return Policy{}, false, errors.New("hosted target is unsupported by the repository workflow")
+	}
+	for _, coordinator := range repo.Coordinators {
+		execution, err := resolvedExecution(repo, coordinator)
+		if err != nil {
+			return Policy{}, false, err
+		}
+		if execution != nil && (manifest.ExecutionContract != 1 || !slices.Contains(manifest.Platforms, execution.Platform)) {
+			return Policy{}, false, errors.New("workflow must support execution contract 1 and the trusted execution platform")
+		}
 	}
 	p.placements[repo.Name] = routing.Placement
 	policy := Policy{Priority: Priority(routing.Priority), PrimaryMinutes: routing.QueueMinutes, Primary: Target{Platform: routing.Platform, Label: routing.MachineLabel, Host: "local"}, Fallback: Target{Platform: routing.FallbackRunner.Platform, Label: routing.FallbackRunner.MachineLabel, Host: "local"}, Cloud: Target{Platform: repo.CloudPlatform, Host: "cloud"}, FallbackMinutes: routing.FallbackQueueMinutes}

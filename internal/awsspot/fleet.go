@@ -183,7 +183,7 @@ func (f *Fleet) Publish(ctx context.Context, sha string, appID int64) error {
 	if count > 1 {
 		return errors.New("Spot health identity is ambiguous")
 	}
-	body := map[string]any{"name": "Sluicework Spot fleet", "head_sha": sha, "external_id": external, "status": "completed", "conclusion": "neutral", "output": map[string]string{"title": "On-demand ARM Spot runners", "summary": fmt.Sprintf("%d reservations; at most %d runners across all repositories.", len(all), spot.HardLimit), "text": string(text)}}
+	body := map[string]any{"name": "Sluicework Spot fleet", "head_sha": sha, "external_id": external, "status": "completed", "conclusion": "neutral", "output": map[string]string{"title": "On-demand Linux Spot runners", "summary": fmt.Sprintf("%d reservations; at most %d runners across all repositories.", len(all), spot.HardLimit), "text": string(text)}}
 	return f.Control.QueueRequest(ctx, method, path, body, nil)
 }
 
