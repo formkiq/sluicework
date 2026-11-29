@@ -89,7 +89,7 @@ func (c Infrastructure) Validate(approved []string) error {
 		return errors.New("select organization groups or repository-scoped Spot registration")
 	}
 	if !regexp.MustCompile(`^[0-9]{12}$`).MatchString(c.AccountID) || !regexp.MustCompile(`^[a-z]{2}(?:-[a-z]+)+-[0-9]+$`).MatchString(c.Region) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(c.SecurityGroupID) || (c.RegistrationScope != "repository" && c.RunnerGroupID <= 0) || c.VolumeGiB < 16 || c.VolumeGiB > 128 || len(c.SubnetIDs) < 1 || len(c.SubnetIDs) > 6 {
-		return errors.New("configure the Spot region, ARM image, registration scope/group, public subnets and encrypted root volume")
+		return errors.New("configure the Spot region, runner images, registration scope/group, public subnets and encrypted root volume")
 	}
 	if len(c.Images) > 2 || (len(c.Images) == 0 && c.ImageID == "") {
 		return errors.New("configure at least one approved runner image")
