@@ -17,6 +17,9 @@ var bootstrap string
 //go:embed docker/prepare.py docker/probe.py docker/daemon.sh docker/deny-containers.js docker/worker-launch.c docker/probe.c docker/bootstrap.py docker/listen.py
 var dockerAssets embed.FS
 
+//go:embed containers/engine.mjs containers/policy.mjs containers/preflight.mjs containers/deny-containers.js containers/probe.py
+var containerAssets embed.FS
+
 //go:embed job-start.py
 var jobStartHook string
 
@@ -37,12 +40,12 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		Expires      int64             `json:"expires"`
 	}{Capability: s.Profile.Capability, ImageVersion: s.ImageVersion, Platform: s.Job.ExecutionPlatform(), Job: s.Job, Label: s.Label, Package: s.Package, JIT: s.JIT, CPUs: s.Profile.CPUs, Expires: s.Expires.Unix()}
 	if s.Profile.Capability != "" {
+		assets, err := runtimeAssets(s.Profile)
+		if err != nil {
+			return "", err
+		}
 		payload.DockerAssets = map[string]string{}
-		for _, name := range []string{"prepare.py", "probe.py", "daemon.sh", "deny-containers.js", "worker-launch.c", "probe.c", "bootstrap.py", "listen.py"} {
-			data, err := dockerAssets.ReadFile("docker/" + name)
-			if err != nil {
-				return "", err
-			}
+		for name, data := range assets {
 			digest := sha256.Sum256(data)
 			payload.DockerAssets[name] = hex.EncodeToString(digest[:])
 		}
@@ -78,4 +81,28 @@ PY
 		return "", errors.New("one-job runner configuration exceeds bootstrap limits")
 	}
 	return script, nil
+}
+
+// runtimeAssets keeps the shell-only image's source bytes and hashes unchanged.
+func runtimeAssets(profile spot.Profile) (map[string][]byte, error) {
+	result := map[string][]byte{}
+	for _, name := range []string{"prepare.py", "probe.py", "daemon.sh", "deny-containers.js", "worker-launch.c", "probe.c", "bootstrap.py", "listen.py"} {
+		data, err := dockerAssets.ReadFile("docker/" + name)
+		if err != nil {
+			return nil, err
+		}
+		result[name] = data
+	}
+	if profile.ID == spot.ContainerProfile {
+		result["shell-probe.py"] = result["probe.py"]
+		result["worker-launch.c"] = []byte(strings.ReplaceAll(string(result["worker-launch.c"]), `"x64-docker"`, `"x64-actions-containers"`))
+		for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py"} {
+			data, err := containerAssets.ReadFile("containers/" + name)
+			if err != nil {
+				return nil, err
+			}
+			result[name] = data
+		}
+	}
+	return result, nil
 }

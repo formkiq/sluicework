@@ -1,0 +1,18 @@
+# Append ONLY after existing App receipt authentication, selected artifact ID/
+# ZIP digest and verifyNativeHandoff checks in the trusted hosted completion job.
+# VERIFIED_BUNDLE is the trusted extraction directory, never a request input.
+steps:
+  - name: Execute the verified artifact in a fresh target runtime
+    env:
+      AL2023_IMAGE: ${{ vars.SLUICEWORK_AL2023_IMAGE }}
+    shell: bash
+    run: |
+      set -euo pipefail
+      [[ $(uname -m) == x86_64 ]]
+      [[ "$AL2023_IMAGE" =~ @sha256:[a-f0-9]{64}$ ]]
+      test -f "$VERIFIED_BUNDLE/dist/bootstrap"
+      docker run --rm --network=none \
+        --mount "type=bind,src=$VERIFIED_BUNDLE/dist,dst=/verified,readonly" \
+        --entrypoint /verified/bootstrap "$AL2023_IMAGE"
+# Only after this check may the existing deploy gate recheck current default-
+# branch source and use its protected environment/approval/scoped credentials.

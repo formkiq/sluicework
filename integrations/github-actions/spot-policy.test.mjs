@@ -32,12 +32,14 @@ test('Spot infrastructure is optional, outbound-only and never provisions a stan
   const instance = statements.find((s) => s.Sid === 'BoundedSpotInstanceTypes')
   assert.equal(template.Parameters.X64ImageId.Default, '')
   assert.equal(template.Parameters.DockerImageId.Default, '')
-  assert.deepEqual(template.Conditions.HasX64Capacity, { 'Fn::Or': [{ Condition: 'HasX64Image' }, { Condition: 'HasDockerImage' }] })
+  assert.equal(template.Parameters.ContainerImageId.Default, '')
+  assert.deepEqual(template.Conditions.HasX64Capacity, { 'Fn::Or': [{ Condition: 'HasX64Image' }, { Condition: 'HasDockerImage' }, { Condition: 'HasContainerImage' }] })
   assert.deepEqual(instance.Condition.StringEquals['ec2:InstanceType']['Fn::If'], [
     'HasX64Capacity', ['c6gd.medium', 'c8gn.large', 'c6i.large'], ['c6gd.medium', 'c8gn.large'],
   ])
   const images = statements.find((s) => s.Sid === 'ApprovedImageAndNetwork').Resource
   assert.ok(images.some((r) => r['Fn::If']?.[0] === 'HasX64Image' && r['Fn::If'][1]['Fn::Sub'].endsWith('image/${X64ImageId}') && r['Fn::If'][2].Ref === 'AWS::NoValue'))
+  for (const param of ['DockerImageId', 'ContainerImageId']) assert.ok(images.some(r => r['Fn::If']?.[1]?.['Fn::Sub']?.endsWith('image/${' + param + '}') && r['Fn::If'][2].Ref === 'AWS::NoValue'))
   assert.equal(instance.Condition.StringEquals['ec2:InstanceMarketType'], 'spot')
   assert.equal(instance.Condition.StringEquals['ec2:MetadataHttpTokens'], 'required')
   assert.equal(instance.Condition.Null['ec2:InstanceProfile'], 'true')

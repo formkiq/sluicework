@@ -70,6 +70,12 @@
       "Default": "",
       "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
       "Description": "Optional reviewed account-owned x86-64 rootless Docker AMI. Blank preserves all existing runner permissions."
+    },
+    "ContainerImageId": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
+      "Description": "Optional experimental account-owned x86-64 Actions container image. Must be separately qualified; not interchangeable with the shell Docker image."
     }
   },
   "Rules": {
@@ -211,6 +217,21 @@
         },
         {
           "Condition": "HasDockerImage"
+        },
+        {
+          "Condition": "HasContainerImage"
+        }
+      ]
+    },
+    "HasContainerImage": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "ContainerImageId"
+            },
+            ""
+          ]
         }
       ]
     }
@@ -532,6 +553,17 @@
                       "Ref": "AWS::NoValue"
                     }
                   ]
+                },
+                {
+                  "Fn::If": [
+                    "HasContainerImage",
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/${ContainerImageId}"
+                    },
+                    {
+                      "Ref": "AWS::NoValue"
+                    }
+                  ]
                 }
               ]
             },
@@ -797,6 +829,12 @@
       "Condition": "HasDockerImage",
       "Value": {
         "Ref": "DockerImageId"
+      }
+    },
+    "ContainerImageId": {
+      "Condition": "HasContainerImage",
+      "Value": {
+        "Ref": "ContainerImageId"
       }
     }
   }

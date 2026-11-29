@@ -1,0 +1,33 @@
+# Add to the existing selected worker's single build job.
+# Grant docker-service-v1 and trusted ordered serviceNames: [database].
+# For container topology also grant docker-job-v1 and use the job image below.
+container:
+  image: ${{ vars.SLUICEWORK_AL2023_IMAGE }}
+services:
+  database:
+    image: ${{ vars.SLUICEWORK_DATABASE_IMAGE }}
+    env:
+      POSTGRES_USER: fixture
+      POSTGRES_PASSWORD: synthetic-test-only
+      POSTGRES_DB: fixture
+    options: >-
+      --health-cmd "pg_isready -U fixture -d fixture"
+      --health-interval 5s
+      --health-timeout 5s
+      --health-retries 6
+    ports:
+      - 5432/tcp
+steps:
+  # Retain source checkout, execution checks and bundle/upload steps.
+  - name: Test service hostname in the job container
+    env:
+      PGHOST: database
+      PGPORT: '5432'
+      PGUSER: fixture
+      PGPASSWORD: synthetic-test-only
+      PGDATABASE: fixture
+    run: psql -v ON_ERROR_STOP=1 -c 'SELECT 1'
+  # Host topology: remove container; install a PostgreSQL client on the host,
+  # set PGHOST=127.0.0.1 and PGPORT to:
+  # ${{ job.services.database.ports[5432] }}
+  # Never-healthy case: replace --health-cmd value with "exit 1".

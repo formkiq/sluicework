@@ -76,13 +76,18 @@ func (p Policy) Validate() error {
 		return errors.New("x86-64 Spot requires trusted execution configuration and workflow contract 1")
 	}
 	if p.Execution != nil {
+		for _, mode := range p.Execution.ContainerCapabilities {
+			if !slices.Contains(p.AllowedCapabilities, mode) {
+				return errors.New("workflow has not opted in to the selected container capability")
+			}
+		}
 		if p.Execution.Capability != "" && !slices.Contains(p.AllowedCapabilities, p.Execution.Capability) {
 			return errors.New("workflow has not opted in to the accepted runner capability")
 		}
 		if err := p.Execution.Validate(); err != nil {
 			return err
 		}
-		if (p.Spot != nil && p.Spot.Capability() != p.Execution.Capability) || p.Cloud.Platform != p.Execution.Platform || (p.Spot != nil && p.Spot.ExecutionPlatform() != p.Execution.Platform) {
+		if (p.Spot != nil && p.Execution.SpotProfile != "" && p.Spot.Profile != p.Execution.SpotProfile) || (p.Spot != nil && p.Spot.Capability() != p.Execution.Capability) || p.Cloud.Platform != p.Execution.Platform || (p.Spot != nil && p.Spot.ExecutionPlatform() != p.Execution.Platform) {
 			return errors.New("accepted execution platform differs from Spot or hosted fallback")
 		}
 	}
@@ -632,7 +637,12 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		capacityDeadline = r.Spot.QueuedAt.Add(r.Policy.Spot.QueueWindow())
 	}
 	// A persisted queue deadline applies only before a VM has been reserved.
-	if r.Spot.Allocation == nil && (!now.Before(capacityDeadline) || fleetErr != nil) {
+	containerProfile := r.Policy.Spot.Profile == spot.ContainerProfile
+	if r.Spot.Allocation == nil && containerProfile && fleetErr != nil && now.Before(capacityDeadline) {
+		r.State, r.Error = "waiting-spot", "Container runner provisioning is unavailable; retaining the accepted Spot window"
+		return nil, true, e.Store.Save(ctx, r)
+	}
+	if r.Spot.Allocation == nil && (!now.Before(capacityDeadline) || (fleetErr != nil && !containerProfile)) {
 		r.NextTier = r.Policy.CloudTier()
 		r.Spot.Released = true
 		return nil, false, e.Store.Save(ctx, r)
@@ -640,6 +650,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 	branch := strings.TrimPrefix(r.Ref, "refs/heads/")
 	j := spot.Job{CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/sluicework-build.yml@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
 	if r.Policy.Execution != nil {
+		j.ContainerModes, j.ServiceNames = strings.Join(r.Policy.Execution.ContainerCapabilities, ","), strings.Join(r.Policy.Execution.ServiceNames, ",")
 		j.Platform, j.ArtifactTarget, j.Capability = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget, r.Policy.Execution.Capability
 	}
 	a, ready, err := e.Fleet.Ensure(ctx, j)
@@ -654,6 +665,13 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 	if errors.Is(err, spot.ErrCapacity) {
 		r.State = "waiting-spot"
 		r.Error = "Waiting for a shared Spot runner slot within the configured fleet limit"
+		return nil, true, e.Store.Save(ctx, r)
+	}
+	if containerProfile && errors.Is(err, spot.ErrUnavailable) {
+		// Failed readiness never starts a job. Reconcile the original VM and
+		// registration before retrying within the unchanged capacity window.
+		r.Spot.CapacityRejected = true
+		r.State, r.Error = "waiting-spot", "Container runner startup failed; reconciling before retry within the accepted Spot window"
 		return nil, true, e.Store.Save(ctx, r)
 	}
 	if errors.Is(err, spot.ErrDisabled) || errors.Is(err, spot.ErrUnavailable) {
@@ -680,7 +698,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, true, nil
 	}
 	platform := r.Policy.Spot.ExecutionPlatform()
-	if (a.Platform != "" && a.Platform != platform) || a.Capability != j.Capability {
+	if (a.Platform != "" && a.Platform != platform) || a.Capability != j.Capability || a.ContainerModes != j.ContainerModes || (containerProfile && a.Profile != spot.ContainerProfile) {
 		return nil, true, errors.New("Spot allocation differs from the accepted execution platform")
 	}
 	return &Target{Host: "local", Platform: platform, Label: a.Label}, false, nil

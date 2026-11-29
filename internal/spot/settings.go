@@ -14,22 +14,26 @@ const DefaultMaxConcurrent = 3
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
 const DockerImageVersion = "ubuntu24.04-docker29.10.1-v1"
+const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v1"
+const ContainerProfile = "x64-actions-containers"
+const ContainerModes = "docker-job-v1,docker-service-v1,docker-action-v1"
 const DockerVersion = "29.10.1"
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`)
 var repoPattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$`)
 
 type Profile struct {
-	DockerVersion string `json:"dockerVersion,omitempty"`
-	RunnerVersion string `json:"runnerVersion,omitempty"`
-	Capability    string `json:"capability,omitempty"`
-	ImageVersion  string `json:"imageVersion,omitempty"`
-	Platform      string `json:"platform,omitempty"`
-	ID            string `json:"id"`
-	InstanceType  string `json:"instanceType"`
-	CPUs          int    `json:"cpus"`
-	MemoryMiB     int    `json:"memoryMiB"`
-	MaxPrice      string `json:"maxPrice"`
+	ContainerModes string `json:"containerModes,omitempty"`
+	DockerVersion  string `json:"dockerVersion,omitempty"`
+	RunnerVersion  string `json:"runnerVersion,omitempty"`
+	Capability     string `json:"capability,omitempty"`
+	ImageVersion   string `json:"imageVersion,omitempty"`
+	Platform       string `json:"platform,omitempty"`
+	ID             string `json:"id"`
+	InstanceType   string `json:"instanceType"`
+	CPUs           int    `json:"cpus"`
+	MemoryMiB      int    `json:"memoryMiB"`
+	MaxPrice       string `json:"maxPrice"`
 }
 
 func Profiles() []Profile {
@@ -38,6 +42,7 @@ func Profiles() []Profile {
 		{ID: "standard", InstanceType: "c8gn.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 		{ID: "x64-standard", Platform: "linux-x64", InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 		{ID: "x64-docker", DockerVersion: DockerVersion, RunnerVersion: "2.338.2", Platform: "linux-x64", Capability: DockerCapability, ImageVersion: DockerImageVersion, InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
+		{ID: ContainerProfile, ContainerModes: ContainerModes, DockerVersion: DockerVersion, RunnerVersion: "2.338.2", Platform: "linux-x64", Capability: DockerCapability, ImageVersion: ContainerImageVersion, InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 	}
 }
 func ValidPlatform(platform string) bool { return platform == "linux-arm64" || platform == "linux-x64" }
@@ -70,6 +75,7 @@ type Image struct {
 }
 
 type Infrastructure struct {
+	ContainerImage    *Image           `json:"containerImage,omitempty"`
 	DockerImage       *Image           `json:"dockerImage,omitempty"`
 	Images            map[string]Image `json:"images,omitempty"`
 	RegistrationScope string           `json:"registrationScope,omitempty"`
@@ -101,10 +107,14 @@ func (c Infrastructure) ImageForProfile(p Profile) (Image, error) {
 	if p.Capability == "" {
 		return c.ImageFor(p.ExecutionPlatform())
 	}
-	if p.Capability != DockerCapability || c.DockerImage == nil || c.DockerImage.Version != p.ImageVersion {
+	image := c.DockerImage
+	if p.ID == ContainerProfile {
+		image = c.ContainerImage
+	}
+	if p.Capability != DockerCapability || image == nil || image.Version != p.ImageVersion {
 		return Image{}, errors.New("configure the reviewed Docker image for the selected profile")
 	}
-	return *c.DockerImage, nil
+	return *image, nil
 }
 
 func (c Infrastructure) Validate(approved []string) error {
@@ -114,10 +124,9 @@ func (c Infrastructure) Validate(approved []string) error {
 	if !regexp.MustCompile(`^[0-9]{12}$`).MatchString(c.AccountID) || !regexp.MustCompile(`^[a-z]{2}(?:-[a-z]+)+-[0-9]+$`).MatchString(c.Region) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(c.SecurityGroupID) || (c.RegistrationScope != "repository" && c.RunnerGroupID <= 0) || c.VolumeGiB < 16 || c.VolumeGiB > 128 || len(c.SubnetIDs) < 1 || len(c.SubnetIDs) > 6 {
 		return errors.New("configure the Spot region, runner images, registration scope/group, public subnets and encrypted root volume")
 	}
-	if c.DockerImage != nil {
-		i := c.DockerImage
-		if i.Version != DockerImageVersion || i.OwnerID != c.AccountID || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(i.ID) || i.RootDeviceName != "/dev/sda1" || c.VolumeGiB < 32 {
-			return errors.New("Docker requires a reviewed account-owned x86-64 image and at least 32 GiB root storage")
+	for version, i := range map[string]*Image{DockerImageVersion: c.DockerImage, ContainerImageVersion: c.ContainerImage} {
+		if i != nil && (i.Version != version || i.OwnerID != c.AccountID || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(i.ID) || i.RootDeviceName != "/dev/sda1" || c.VolumeGiB < 32) {
+			return errors.New("Docker requires the selected reviewed account-owned x86-64 image and at least 32 GiB root storage")
 		}
 	}
 	if len(c.Images) > 2 || (len(c.Images) == 0 && c.ImageID == "") {
@@ -238,3 +247,48 @@ func (p Policy) Validate() error {
 	return nil
 }
 func (p Policy) QueueWindow() time.Duration { return time.Duration(p.QueueMinutes) * time.Minute }
+
+// ValidateContainerModes preserves comparable persisted Job/Profile records.
+// CSV ordering is canonical, so retries cannot silently mutate the grant.
+func ValidateContainerModes(profile, modes, names string) bool {
+	if profile != ContainerProfile {
+		return modes == "" && names == ""
+	}
+	if modes == "" {
+		return false
+	}
+	selected := strings.Split(modes, ",")
+	seen := map[string]bool{}
+	previous := -1
+	for _, mode := range selected {
+		index := -1
+		for i, allowed := range strings.Split(ContainerModes, ",") {
+			if mode == allowed {
+				index = i
+			}
+		}
+		if index < 0 || index <= previous || seen[mode] {
+			return false
+		}
+		previous = index
+		seen[mode] = true
+	}
+	if names == "" {
+		return !seen["docker-service-v1"]
+	}
+	if !seen["docker-service-v1"] {
+		return false
+	}
+	aliases := strings.Split(names, ",")
+	used := map[string]bool{}
+	if len(aliases) > 8 {
+		return false
+	}
+	for _, name := range aliases {
+		if !regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,62}$`).MatchString(name) || used[name] {
+			return false
+		}
+		used[name] = true
+	}
+	return true
+}

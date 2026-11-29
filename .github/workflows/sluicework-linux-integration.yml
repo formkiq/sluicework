@@ -62,7 +62,7 @@ jobs:
           sudo bash "$(find release -maxdepth 1 -type d -name 'Sluicework-Linux-*' -print -quit)/install.sh" isolation
       - name: Test native execution and placement
         run: |
-          node --test integrations/github-actions/*.test.mjs integrations/github-actions/priority/*.test.mjs
+          node --test integrations/github-actions/*.test.mjs integrations/github-actions/priority/*.test.mjs internal/awsspot/containers/*.test.mjs
           go test -count=1 -race -buildvcs=false ./...
           go vet -buildvcs=false ./...
           unformatted=$(gofmt -l cmd docs internal web/embed.go)

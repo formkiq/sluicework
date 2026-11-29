@@ -115,7 +115,7 @@ Job tokens intentionally delivered by GitHub remain available to job code.
 Keep deployment credentials in a separate downstream hosted job with its existing
 protected environment, approval, OIDC scope and concurrency controls.
 
-## Supported modes
+## Supported modes (`x64-docker`)
 
 | Mode | First-release contract |
 | --- | --- |
@@ -176,3 +176,8 @@ A real baked-AMI rootless daemon, native AL2023 Spot build, hosted artifact hand
 and live cancellation/interruption cleanup are still unverified for this Docker
 profile. Do not treat the identity fixture as a real GitHub job or Docker runtime
 qualification. Follow the trial checklist before activation.
+
+
+The separate [Actions-container follow-up](spot-actions-containers.md) adds an
+experimental image/profile for YAML job containers, services and Docker actions.
+It does not extend this shell-only profile or qualify those modes automatically.

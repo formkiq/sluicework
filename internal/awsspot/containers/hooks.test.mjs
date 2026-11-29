@@ -1,0 +1,158 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, realpath, lstat } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { Hooks, CommandFailure, writeResponse } from './engine.mjs'
+import { contract, modes, options, ports, pinnedImage, mounts, runnerArguments } from './policy.mjs'
+const image = `example/image@sha256:${'a'.repeat(64)}`
+const expected = (selected = modes) => ({ platform: 'linux-x64', job: { capability: 'docker-shell-v1', policy: { profile: 'x64-actions-containers' }, containerModes: selected.join(','), serviceNames: selected.includes('docker-service-v1') ? 'database' : '', requestId: 'example-request' } })
+async function fixture(t, selected = modes) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'sw-hooks-'))); t.after(() => rm(root, { recursive: true, force: true }))
+  const workspace = `${root}/work`, externalRoot = `${root}/externals`
+  for (const dir of [workspace, externalRoot, `${workspace}/_temp/_runner_hook_responses`, `${workspace}/project`, `${workspace}/_actions/test`]) await mkdir(dir, { recursive: true })
+  const calls = [], resources = new Map(); let next = 1, tick = 0
+  const fake = { health: 'healthy', wrongArch: false, exitCode: 0, broken: null }
+  const docker = async (args, settings) => {
+    calls.push({ args, settings })
+    if (fake.broken?.(args)) throw new CommandFailure(125)
+    if (args[0] === 'login') { await writeFile(`${settings.config}/config.json`, JSON.stringify({ auths: { synthetic: settings.input } })); return '' }
+    if (args[0] === 'create' || args.slice(0, 2).join(' ') === 'network create') {
+      const id = (next++).toString(16).padStart(64, '0')
+      resources.set(id, { kind: args[0] === 'create' ? 'container' : 'network', owner: hooks.owner }); return id
+    }
+    if (args[1] === 'inspect' && ['container', 'network'].includes(args[0])) {
+      const resource = resources.get(args[2]); assert.ok(resource, `Unknown ID ${args[2]}`)
+      return JSON.stringify([{ Labels: { 'io.sluicework.container-job': resource.owner }, Config: { Labels: { 'io.sluicework.container-job': resource.owner } }, State: { Running: true, Health: { Status: fake.health }, ExitCode: fake.exitCode }, NetworkSettings: { Ports: { '5432/tcp': [{ HostIp: '127.0.0.1', HostPort: '32768' }] } } }])
+    }
+    if (args[0] === 'ps') return [...resources].filter(([, r]) => r.kind === 'container').map(([id]) => id).join('\n')
+    if (args.slice(0, 2).join(' ') === 'network ls') return [...resources].filter(([, r]) => r.kind === 'network').map(([id]) => id).join('\n')
+    if (args[0] === 'rm' || args.slice(0, 2).join(' ') === 'network rm') { resources.delete(args.at(-1)); return '' }
+    if (args.slice(0, 2).join(' ') === 'image inspect') return JSON.stringify([{ Os: 'linux', Architecture: fake.wrongArch ? 'arm64' : 'amd64' }])
+    if (args[0] === 'exec') return args.at(-1).includes('alpine') ? 'false' : '/usr/local/bin:/usr/bin:/bin'
+    return ''
+  }
+  const hooks = new Hooks(expected(selected), { docker, workspace, externalRoot, now: () => tick, sleep: async ms => { tick += ms } })
+  return { hooks, calls, fake, resources, workspace, externalRoot }
+}
+test('capabilities come from an allocation contract, never hook arguments', async t => {
+  assert.throws(() => contract({ ...expected(), platform: 'linux-arm64' }), /not approved/)
+  const { hooks, calls } = await fixture(t, ['docker-action-v1'])
+  await assert.rejects(hooks.prepare({ container: { image }, capabilities: modes }), /does not grant/)
+  assert.equal(calls.length, 0)
+})
+test('options reject privileges, custom networking, host mounts, quoting tricks and unbounded health checks', () => {
+  for (const option of ['--privileged', '--mount=/etc:/etc', '--volume /:/host', '--network host', '--pid=host', '--device /dev/kvm', '--cap-add SYS_ADMIN', '--security-opt seccomp=unconfined', '--health-interval 1h', '--health-retries 1000', '--health-cmd "unterminated']) assert.throws(() => options(option), /Unsupported|Health|Unterminated/)
+  assert.deepEqual(options('--health-cmd "pg_isready -U test" --health-timeout=5s'), ['--health-cmd', 'pg_isready -U test', '--health-timeout', '5s'])
+  assert.throws(() => pinnedImage('amazonlinux:2023'), /digest-pinned/)
+  assert.throws(() => ports(['0.0.0.0:80:80']), /listen addresses/)
+  assert.equal(ports(['5432'])[0].publish, '127.0.0.1::5432/tcp')
+})
+test('mounts allow workspace/state and read-only externals, omit automatic socket, reject secrets and symlink escape', async t => {
+  const { workspace, externalRoot } = await fixture(t)
+  const systemMountVolumes = [{ sourceVolumePath: workspace, targetVolumePath: '/__w', readOnly: false }, { sourceVolumePath: externalRoot, targetVolumePath: '/__e', readOnly: true }, { sourceVolumePath: '/var/run/docker.sock', targetVolumePath: '/var/run/docker.sock', readOnly: false }]
+  const result = await mounts({ systemMountVolumes }, workspace, externalRoot)
+  assert.equal(result.mappings.length, 2); assert.ok(!result.args.join(' ').includes('docker.sock'))
+  for (const source of ['/etc', '/opt/sluicework-runner', '/var/lib/sluicework-agent']) await assert.rejects(mounts({ userMountVolumes: [{ sourceVolumePath: source, targetVolumePath: '/data', readOnly: true }] }, workspace, externalRoot), /workspace binds/)
+  await symlink('/etc', `${workspace}/escape`)
+  await assert.rejects(mounts({ userMountVolumes: [{ sourceVolumePath: `${workspace}/escape`, targetVolumePath: '/data', readOnly: true }] }, workspace, externalRoot), /Symlink/)
+  await assert.rejects(mounts({ systemMountVolumes: [{ ...systemMountVolumes[1], readOnly: false }] }, workspace, externalRoot), /read-only/)
+})
+test('prepare uses pinned-runner container/services protocol and ordered service context, preserves outputs and PATH', async t => {
+  const { hooks, calls, workspace } = await fixture(t)
+  const response = await hooks.run({ command: 'prepare_job', args: { container: { image, workingDirectory: '/__w/project', systemMountVolumes: [{ sourceVolumePath: workspace, targetVolumePath: '/__w', readOnly: false }] }, services: [{ image, portMappings: ['5432'] }] } })
+  assert.equal(response.isAlpine, false); assert.equal(response.context.services.length, 1)
+  const creates = calls.filter(c => c.args[0] === 'create').map(c => c.args)
+  assert.ok(creates[0].includes('--network-alias') && creates[0].includes('database'))
+  assert.ok(!creates[0].includes('--publish'))
+  await hooks.run({ command: 'run_script_step', state: response.state, args: { entryPoint: '/bin/sh', entryPointArgs: ['-e', `${workspace}/_temp/script.sh`], workingDirectory: `${workspace}/project`, prependPath: [`${workspace}/_tool/bin`], environmentVariables: { GITHUB_OUTPUT: `${workspace}/_temp/output` } } })
+  const exec = calls.at(-1).args
+  assert.ok(exec.includes('GITHUB_OUTPUT=/__w/_temp/output')); assert.ok(exec.includes('/__w/_temp/script.sh')); assert.ok(exec.includes('PATH=/__w/_tool/bin:/usr/local/bin:/usr/bin:/bin'))
+  await hooks.cleanup(); await hooks.cleanup()
+})
+test('host services publish only on loopback and return assigned port strings', async t => {
+  const { hooks, calls } = await fixture(t, ['docker-service-v1'])
+  const response = await hooks.prepare({ services: [{ image, portMappings: ['5432'] }] })
+  assert.equal(response.context.services[0].ports['5432'], '32768')
+  assert.ok(calls.find(c => c.args[0] === 'create').args.includes('127.0.0.1::5432/tcp'))
+  await hooks.cleanup()
+})
+test('all options are validated before any pull; unhealthy and stuck services clean partial startup', async t => {
+  const f = await fixture(t)
+  await assert.rejects(f.hooks.prepare({ services: [{ image, createOptions: '--privileged' }] }), /Unsupported/)
+  assert.equal(f.calls.length, 0)
+  for (const health of ['unhealthy', 'starting']) {
+    f.fake.health = health
+    await assert.rejects(f.hooks.prepare({ services: [{ image }] }), /health check/)
+    assert.equal(f.resources.size, 0)
+  }
+})
+test('native-image mismatch fails before a container starts and removes partial resources', async t => {
+  const { hooks, fake, calls, resources } = await fixture(t)
+  fake.wrongArch = true
+  await assert.rejects(hooks.prepare({ container: { image } }), /native Linux x86-64/)
+  assert.ok(!calls.some(c => c.args[0] === 'start')); assert.equal(resources.size, 0)
+})
+test('Docker actions preserve input args, logs attachment and nonzero exits; action-only jobs clean their network', async t => {
+  const { hooks, calls, fake, resources, workspace } = await fixture(t, ['docker-action-v1'])
+  const args = { image, entryPoint: '/entrypoint', entryPointArgs: ['"a', 'value', 'with', 'spaces"'], environmentVariables: { INPUT_NAME: 'test' } }
+  await hooks.action(args)
+  const create = calls.find(c => c.args[0] === 'create').args
+  assert.ok(create.includes('a value with spaces') && create.includes('INPUT_NAME=test'))
+  assert.ok(calls.some(c => c.args[0] === 'start' && c.args.includes('--attach') && c.settings.stream))
+  assert.equal(resources.size, 0)
+  fake.exitCode = 7
+  await assert.rejects(hooks.action(args), error => error.code === 7)
+  assert.equal(resources.size, 0)
+  fake.exitCode = 0
+  await writeFile(`${workspace}/_actions/test/Dockerfile`, 'FROM scratch\n')
+  await hooks.action({ dockerfile: `${workspace}/_actions/test/Dockerfile`, entryPointArgs: ['test'] })
+  assert.ok(calls.some(c => c.args[0] === 'build' && c.args.at(-1) === `${workspace}/_actions/test`))
+})
+test('pull credentials are scoped to registry and temporary config; never passed in argv or kept for a later command', async t => {
+  const { hooks, calls, fake } = await fixture(t, ['docker-action-v1'])
+  const password = 'synthetic-password'
+  await hooks.action({ image, registry: { serverUrl: 'docker.io', username: 'test', password } })
+  const login = calls.find(c => c.args[0] === 'login')
+  assert.equal(login.settings.input, `${password}\n`)
+  assert.ok(!JSON.stringify(calls.map(c => c.args)).includes(password))
+  await assert.rejects(lstat(login.settings.config), /ENOENT/)
+  assert.ok(!calls.find(c => c.args[0] === 'create').settings.config)
+  await assert.rejects(hooks.action({ image, registry: { serverUrl: 'other.example', username: 'test', password } }), /do not match/)
+  fake.broken = args => args[0] === 'pull'
+  await assert.rejects(hooks.action({ image, registry: { serverUrl: 'docker.io', username: 'test', password } }), error => error.code === 125)
+  const failedLogin = calls.filter(c => c.args[0] === 'login').at(-1)
+  await assert.rejects(lstat(failedLogin.settings.config), /ENOENT/)
+})
+test('cleanup refuses resources belonging to another allocation', async t => {
+  const { hooks, resources, calls } = await fixture(t)
+  resources.set('a'.repeat(64), { kind: 'container', owner: 'another-job' })
+  await assert.rejects(hooks.cleanup(), /another allocation/)
+  assert.ok(!calls.some(c => c.args[0] === 'rm'))
+})
+test('hook response files cannot follow symlinks outside step state', async t => {
+  const { workspace } = await fixture(t)
+  const filename = `${workspace}/_temp/_runner_hook_responses/example.json`
+  await writeFile(filename, ''); await writeResponse(filename, { state: { test: true } }, workspace)
+  assert.deepEqual(JSON.parse(await readFile(filename)), { state: { test: true } })
+  await rm(filename); await symlink(`${workspace}/project/result`, filename)
+  await assert.rejects(writeResponse(filename, {}, workspace))
+})
+
+test('pinned runner split-string protocol preserves quoted and empty arguments without shell evaluation', () => {
+  assert.deepEqual(runnerArguments(['"two', 'words"', '""', '"$HOME"', '"a\\"b"']), ['two words', '', '$HOME', 'a"b'])
+  assert.throws(() => runnerArguments(['"unclosed']), /Malformed/)
+})
+test('cancellation and daemon failures retain explicit failures and permit repeated cleanup', async t => {
+  const { hooks, fake, resources } = await fixture(t)
+  const controller = new AbortController(); hooks.signal = controller.signal
+  fake.broken = args => args[0] === 'start'
+  await assert.rejects(hooks.prepare({ container: { image } }), error => error.code === 125)
+  assert.equal(resources.size, 0)
+  fake.broken = null
+  const response = await hooks.prepare({ container: { image } })
+  controller.abort()
+  // Cancellation cleanup must not inherit the aborted command signal.
+  await hooks.cleanup(); await hooks.cleanup()
+  assert.equal(resources.size, 0); assert.ok(response.state.job)
+})

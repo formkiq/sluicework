@@ -34,7 +34,7 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 	if len(f.alloc) >= 3 {
 		return spot.PublicAllocation{}, false, spot.ErrCapacity
 	}
-	a := spot.PublicAllocation{Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
+	a := spot.PublicAllocation{ContainerModes: j.ContainerModes, Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
 	f.alloc[j.ID] = a
 	f.jobs = append(f.jobs, j)
 	if f.startupFailure {

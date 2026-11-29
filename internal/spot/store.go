@@ -16,6 +16,8 @@ var ErrDisabled = errors.New("Spot runner admission is paused")
 var ErrUncertain = errors.New("Spot launch outcome is not confirmed; reservation retained")
 
 type Job struct {
+	ContainerModes  string `json:"containerModes,omitempty"`
+	ServiceNames    string `json:"serviceNames,omitempty"`
 	Capability      string `json:"capability,omitempty"`
 	CapacityAttempt int    `json:"capacityAttempt,omitempty"`
 	Platform        string `json:"platform,omitempty"`
@@ -77,24 +79,25 @@ type Store interface {
 	Save(context.Context, *State) error
 }
 type PublicAllocation struct {
-	DockerVersion string    `json:"dockerVersion,omitempty"`
-	Capability    string    `json:"capability,omitempty"`
-	ImageVersion  string    `json:"imageVersion,omitempty"`
-	Platform      string    `json:"platform"`
-	ID            string    `json:"id"`
-	State         string    `json:"state"`
-	Profile       string    `json:"profile"`
-	InstanceType  string    `json:"instanceType"`
-	InstanceID    string    `json:"instanceId,omitempty"`
-	RunnerID      int64     `json:"runnerId,omitempty"`
-	Label         string    `json:"label"`
-	Created       time.Time `json:"created"`
-	Expires       time.Time `json:"expires"`
-	EndReason     string    `json:"endReason,omitempty"`
+	ContainerModes string    `json:"containerModes,omitempty"`
+	DockerVersion  string    `json:"dockerVersion,omitempty"`
+	Capability     string    `json:"capability,omitempty"`
+	ImageVersion   string    `json:"imageVersion,omitempty"`
+	Platform       string    `json:"platform"`
+	ID             string    `json:"id"`
+	State          string    `json:"state"`
+	Profile        string    `json:"profile"`
+	InstanceType   string    `json:"instanceType"`
+	InstanceID     string    `json:"instanceId,omitempty"`
+	RunnerID       int64     `json:"runnerId,omitempty"`
+	Label          string    `json:"label"`
+	Created        time.Time `json:"created"`
+	Expires        time.Time `json:"expires"`
+	EndReason      string    `json:"endReason,omitempty"`
 }
 
 func (a Allocation) Public() PublicAllocation {
-	return PublicAllocation{DockerVersion: a.Spec.Profile.DockerVersion, Capability: a.Spec.Profile.Capability, ImageVersion: a.Spec.ImageVersion, Platform: a.Spec.Profile.ExecutionPlatform(), ID: a.Spec.Job.ID, State: a.State, Profile: a.Spec.Profile.ID, InstanceType: a.Spec.Profile.InstanceType, InstanceID: a.InstanceID, RunnerID: a.RunnerID, Label: a.Spec.Label, Created: a.Created, Expires: a.Spec.Expires, EndReason: a.EndReason}
+	return PublicAllocation{ContainerModes: a.Spec.Job.ContainerModes, DockerVersion: a.Spec.Profile.DockerVersion, Capability: a.Spec.Profile.Capability, ImageVersion: a.Spec.ImageVersion, Platform: a.Spec.Profile.ExecutionPlatform(), ID: a.Spec.Job.ID, State: a.State, Profile: a.Spec.Profile.ID, InstanceType: a.Spec.Profile.InstanceType, InstanceID: a.InstanceID, RunnerID: a.RunnerID, Label: a.Spec.Label, Created: a.Created, Expires: a.Spec.Expires, EndReason: a.EndReason}
 }
 func (j Job) ExecutionPlatform() string {
 	if j.Platform != "" {

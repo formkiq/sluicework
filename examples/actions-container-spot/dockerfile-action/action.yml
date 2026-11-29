@@ -1,0 +1,16 @@
+name: Synthetic container action
+inputs:
+  message:
+    default: synthetic fixture
+  fail:
+    default: 'false'
+outputs:
+  result:
+    description: Exact input returned through the step-state file
+runs:
+  using: docker
+  image: Dockerfile
+  args:
+    - ${{ inputs.message }}
+    - ${{ inputs.fail }}
+  post-entrypoint: /post.sh

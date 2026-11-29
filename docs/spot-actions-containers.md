@@ -1,0 +1,184 @@
+# GitHub Actions containers on Spot (experimental)
+
+This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
+trial at `a551222`. It does not change that branch or the `x64-docker` image.
+The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
+that GitHub's three container modes have passed real Spot workflows. Record
+independent results for each mode before enabling it for production.
+
+## Capabilities and immutable routing
+
+The profile supports explicit opt-ins, in this canonical order:
+
+| Capability | Experimental implementation | Qualification still required |
+| --- | --- | --- |
+| `docker-job-v1` | Digest-pinned job image; shell, runner-bundled JavaScript and composite steps; workspace, environment and output files | Checkout, dependency validation, artifact upload and downstream verification on Spot |
+| `docker-service-v1` | Service DNS on the job network; host-job loopback ports and `job.services` context; bounded health checks | Database integration in both topologies; unhealthy-service failure |
+| `docker-action-v1` | Digest-pinned image actions and repository Dockerfiles; inputs, arguments, output files, attached logs and exit status | Both action types, cancellation, post actions and teardown |
+
+All also require the existing `docker-shell-v1` isolation capability. Enable only
+the selected modes in **both** the protected default-branch `.github/sluicework.json`
+manifest and the trusted completion policy. Preserve execution contract 1 and
+existing App/worker trust gates. In private trusted dispatcher repository defaults
+or coordinator overrides, use an execution fragment such as:
+
+```json
+{
+  "platform": "linux-x64",
+  "spotProfile": "x64-actions-containers",
+  "spotQueueMinutes": 5,
+  "artifactTarget": "x86_64-unknown-linux-gnu",
+  "containerCapabilities": ["docker-job-v1", "docker-service-v1", "docker-action-v1"],
+  "serviceNames": ["database"]
+}
+```
+
+Use the same selected list plus `docker-shell-v1` in manifest/policy `capabilities`.
+Remove unneeded modes. `serviceNames` is required only for service mode: it must
+list each service's YAML name **in declaration order**, matching the reviewed
+worker exactly. The pinned runner omits service aliases from its hook request;
+Sluicework uses this trusted snapshot for network aliases and returns service
+contexts in runner order. It never guesses aliases from image names. Changing
+service order/count requires reviewing the trusted configuration together.
+
+The accepted request snapshots modes, aliases, platform, profile, target and Spot
+wait. Workflow inputs/request uploads cannot grant capabilities. Generic Linux
+capacity, the Mac, or another architecture cannot satisfy these requests. Spot
+uses its configured capacity window; full/unavailable capacity falls back to
+hosted `ubuntu-24.04` x86-64 when policy permits. All profiles share the configurable
+fleet cap. A failed image/daemon preflight is startup failure: reconcile it before any
+retry within the original Spot window; fall back only after that window. Once assigned,
+container-option, service-health or action failures fail the job without retrying
+it elsewhere. Existing source, artifact digest/target and deployment gates remain.
+
+## Separate reviewed image
+
+On a **clean disposable Ubuntu 24.04 x86-64 builder**, run
+`infrastructure/spot-docker-image/bake-actions-containers.sh`. Never run it on a
+workstation or existing runner. It executes the unchanged shell-image recipe,
+then installs a separate hook overlay and static readiness fixture. Docker
+29.10.1 and official checksummed runner 2.338.2 remain pinned, with runner updates
+disabled. Changing assets/versions requires a new reviewed image and qualification.
+
+Bake an account-owned AMI with only its disposable EBS root, tag it
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v1`, and configure
+`ContainerImageId` in the reviewed optional Spot template. This scopes launch
+permission to that exact additional image and the existing `c6i.large` type.
+Keep AMI/network/account values in private deployment configuration. Add the
+following infrastructure fragment there, retaining existing native/shell images:
+
+```json
+{
+  "containerImage": {
+    "id": "ami-00000000000000004",
+    "ownerId": "123456789012",
+    "rootDeviceName": "/dev/sda1",
+    "version": "ubuntu24.04-docker29.10.1-actions-v1"
+  },
+  "volumeGiB": 32
+}
+```
+
+The dispatcher validates AMI ownership, availability, architecture, root and
+version before launch. Boot verifies overlay hashes and helper/probe integrity.
+The job UID under `no_new_privs` runs the original credential/metadata/isolation
+probes, then an offline scratch fixture through the selected hooks: job scripts,
+service networking/health, host loopback ports, and image/Dockerfile actions as
+applicable. Diagnostics record profile, modes and versions. Offline JIT
+registration may exist while provisioning; **the listener connects and accepts
+work only after readiness succeeds**. This ordering is intentional.
+
+## Supported hook/options subset
+
+The implementation handles `prepare_job`, `run_script_step`,
+`run_container_step` and `cleanup_job` using the pinned runner's protocol.
+It accepts the runner's `container` field, ordered service array and string-array
+port mappings; `jobContainer` is also accepted for the documented shape. Ambiguous
+duplicate job fields fail. Response service contexts use the runner's ordered list.
+
+- Images must contain `@sha256:` followed by a full digest and inspect as Linux
+  `amd64`. No emulation or substitution. Dockerfile actions use a real regular
+  Dockerfile inside the checked-out workspace/actions directory and that file's
+  directory as build context. Pin base images in reviewed Dockerfiles too.
+- Job images need `/bin/sh`, `sleep`, and the libraries required by the runner's
+  bundled JavaScript runtime. Alpine detection is returned, but Alpine/musl and
+  ARM64 are **not qualified**. Nested Docker inside a job/action is unsupported;
+  neither Docker socket is mounted into these containers.
+- Required runner mounts include workspace/actions/temp/tool directories,
+  read-only externals, GitHub home/workflow/file-command state and action temp.
+  The automatically supplied rootful-socket mount is omitted. Explicit user
+  mounts must be real absolute workspace binds to nonreserved container paths.
+  Symlinks, YAML named/anonymous-volume requests and arbitrary host mounts are
+  rejected. Image-declared disposable volumes remain in the bounded daemon store
+  and are removed with their containers.
+- Health options: `--health-cmd`, `--health-interval`, `--health-timeout`,
+  `--health-start-period` (1–60 seconds), `--health-retries` (1–30). A 180-second
+  overall readiness deadline also bounds image-defined health checks. Services
+  without health checks are ready when running; configure a database health check.
+  Other create options are rejected, including privileged/devices/capability flags,
+  host namespaces/networking, custom mounts and unqualified cgroup limits.
+- Host services accept container ports or `host:container[/tcp|/udp]` entries;
+  published ports always bind `127.0.0.1`, never all interfaces. Use unprivileged
+  host ports or dynamic assignment. Job-container services communicate by their
+  trusted names on the private per-job bridge; no host port is published there.
+- Registry authentication accepts only the matching registry hostname. Passwords
+  go through stdin into a temporary private Docker configuration, removed after
+  that pull on success/failure/cancellation. No login command secrets are logged.
+  Private-registry credentials for Dockerfile builds are not supported.
+- The pinned runner splits entrypoint command strings before delivering them.
+  The hook reconstructs quoted/empty arguments without host-shell evaluation,
+  but repeated literal spaces are already lost in Docker-action arguments.
+  Whitespace-sensitive arguments and custom quoting beyond this subset are not
+  qualified. Prefer `INPUT_*` environment values for exact data.
+
+The ordinary shell CLI remains rootless; its flags are not parsed by these YAML
+hooks. Compose, remote builders, host-level privileges and multi-architecture
+emulation remain outside the supported contract.
+
+## Isolation, cancellation and cleanup
+
+The existing listener/job UID boundary, fixed anonymous-pipe trampoline, private
+listener home/credentials, IMDS firewall and lack of an instance IAM role remain.
+The overlay changes only the trampoline's profile diagnostic string. Required
+GitHub job tokens intentionally delivered to workflows remain job-visible.
+
+Each VM serves one job. Container/network/image labels bind cleanup to its accepted
+request; resources from other allocations are refused, and there is no global
+prune. Failed partial preparation, normal post-job cleanup and cancellation use
+idempotent labeled cleanup. Action-only jobs also clean their networks because
+they do not get a `cleanup_job` callback. Cancelled Docker clients are followed by
+container removal; daemon failure or forced termination still has the independent
+VM shutdown deadline. Rootless storage remains bounded to 20 GiB on encrypted,
+delete-on-termination EBS. The dispatcher retains its reservation until VM
+termination and runner-registration removal are positively reconciled.
+
+Deployment credentials stay in the existing protected downstream job. Download
+only the App-selected artifact ID, verify its ZIP digest and bundle/source/native
+target, and recheck current default-branch SHA after approval before publishing.
+A PR may build and verify but must not deploy.
+
+## Trial and release gate
+
+Use [the synthetic trial fragments](../examples/actions-container-spot/README.md)
+in an existing authenticated one-job worker. Run the exact same bundle steps on
+Spot and hosted fallback. Do not introduce a separate deployment credential path.
+
+Local tests exercise protocol, option/mount rejection, aliases/ports, health
+timeouts, argument/output mapping, registry cleanup, cancellation, foreign-resource
+rejection, immutable routing, completion and unchanged shell asset bytes. They do
+**not** establish real Spot qualification. The Linux credential fixture also runs
+the overlay's actual trampoline when the disposable integration suite is enabled.
+
+Record separate live outcomes for AL2023 checkout/build/dependencies/upload and
+verified hosted handoff; both database topologies and never-healthy service;
+image and Dockerfile actions (including outputs/logs/nonzero/post actions);
+metadata/listener/socket/previous-job denial; forbidden mount/option rejection;
+hosted same-architecture fallback; cancellation, broken daemon and interruption;
+and unchanged ordinary/shell-only Spot suites. Confirm VM, runner, volume and
+network cleanup after every scenario. Keep accounts, App/AMI IDs, endpoints,
+raw logs/receipts and organization inventories private in trial reports.
+
+References: [GitHub hook protocol](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/customize-containers),
+[service networking](https://docs.github.com/en/actions/tutorials/use-containerized-services/use-docker-service-containers),
+[pinned runner hook payload](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/Container/ContainerHooks/HookInput.cs),
+[rootless Docker boundary](spot-docker.md).

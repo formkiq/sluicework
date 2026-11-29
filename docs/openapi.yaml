@@ -465,7 +465,7 @@ paths:
                     repositories:
                       type: object
                       description: Approved repository full names mapped to runner profiles
-                      additionalProperties: {type: string, enum: [small, standard, x64-standard, x64-docker]}
+                      additionalProperties: {type: string, enum: [small, standard, x64-standard, x64-docker, x64-actions-containers]}
                 revision: {type: string, description: Revision from the last read}
       responses:
         '200': {description: Published settings and refreshed fleet state}
@@ -2272,7 +2272,7 @@ components:
       additionalProperties: false
       required: [version, variable, workflow, platforms, defaults]
       properties:
-        capabilities: {type: array, uniqueItems: true, items: {type: string, enum: [docker-shell-v1]}, description: Explicit workflow opt-in; trusted profile selection is also required.}
+        capabilities: {type: array, uniqueItems: true, items: {type: string, enum: [docker-shell-v1, docker-job-v1, docker-service-v1, docker-action-v1]}, description: Explicit workflow opt-in; trusted profile selection is also required.}
         version: {type: integer, enum: [1, 2, 3]}
         variable: {type: string, const: SLUICEWORK_ROUTING}
         workflow: {type: string, description: Reviewed .github/workflows/ path}

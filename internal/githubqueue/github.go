@@ -768,7 +768,14 @@ func (p *Peer) repositoryPolicy(ctx context.Context, repo Repository) (Policy, b
 		if err != nil {
 			return Policy{}, false, err
 		}
-		if execution != nil && execution.SpotProfile == "x64-docker" && !slices.Contains(manifest.Capabilities, spot.DockerCapability) {
+		if execution != nil {
+			for _, mode := range execution.ContainerCapabilities {
+				if !slices.Contains(manifest.Capabilities, mode) {
+					return Policy{}, false, errors.New("worker manifest must opt in to every selected container capability")
+				}
+			}
+		}
+		if execution != nil && (execution.SpotProfile == "x64-docker" || execution.SpotProfile == spot.ContainerProfile) && !slices.Contains(manifest.Capabilities, spot.DockerCapability) {
 			return Policy{}, false, errors.New("worker manifest must opt in to Docker shell capability")
 		}
 		if execution != nil && (manifest.ExecutionContract != 1 || !slices.Contains(manifest.Platforms, execution.Platform)) {
