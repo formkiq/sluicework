@@ -62,11 +62,11 @@ func TestContainerModeValidationRejectsUntrustedProfilesAndMalformedGrants(t *te
 
 func TestPreviousContainerImageIsRejectedBeforeRegistrationOrLaunch(t *testing.T) {
 	c, _, cloud, runners, _ := fixture(t)
-	c.Infrastructure.ContainerImage = &Image{ID: "ami-00000000000000004", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: "ubuntu24.04-docker29.10.1-actions-v3"}
+	c.Infrastructure.ContainerImage = &Image{ID: "ami-00000000000000004", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: "ubuntu24.04-docker29.10.1-actions-v4"}
 	j := x64Job("containers", "org/one")
 	j.Policy.Profile, j.Capability, j.ContainerModes = ContainerProfile, DockerCapability, ContainerModes
 	j.ServiceNames = "database"
 	if _, _, err := c.Ensure(context.Background(), j); err == nil || len(cloud.calls) != 0 || runners.created != 0 {
-		t.Fatal("v3 container image was admitted by the v4 dispatcher", err)
+		t.Fatal("v4 container image was admitted by the v5 dispatcher", err)
 	}
 }
