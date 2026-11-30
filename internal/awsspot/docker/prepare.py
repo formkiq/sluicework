@@ -115,12 +115,16 @@ def policy_command(args):
     return result.stdout
 
 
-def validate_no_sudo(expected=None):
+def sudo_identity():
     version = policy_command(['/usr/bin/sudo', '--version']).splitlines()
     package = policy_command(['/usr/bin/dpkg-query', '-W', '-f=${Version}', 'sudo'])
     if not version or version[0] != 'Sudo version ' + SUDO_VERSION or not re.fullmatch(r'(?:[0-9]+:)?1\.9\.15p5-[A-Za-z0-9.+~]+', package):
         raise ValueError('Unqualified sudo version or Ubuntu package revision')
-    identity = {'sudoVersion': SUDO_VERSION, 'sudoPackageVersion': package}
+    return {'sudoVersion': SUDO_VERSION, 'sudoPackageVersion': package}
+
+
+def validate_no_sudo(expected=None):
+    identity = sudo_identity()
     if expected is not None and any(expected.get(key) != value for key, value in identity.items()):
         raise ValueError('Sudo package differs from the reviewed image manifest')
     policy_command(['/usr/sbin/visudo', '-c'])
