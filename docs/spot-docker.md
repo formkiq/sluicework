@@ -244,3 +244,32 @@ cache is keyed by architecture and version. A newer entry in the mutable runner
 application list cannot silently replace a reviewed pin; invalid/missing release
 metadata fails before registration. Unpinned ordinary profiles keep their existing
 architecture-based download selection.
+
+### Verify the receiving organization's exact stock AMI
+
+From the same reviewed source checkout on the disposable stock Ubuntu 24.04
+x86-64 instance used for the bake, before making image changes:
+
+```sh
+sudo python3 -B infrastructure/spot-docker-image/verify-stock-identity.py preflight
+```
+
+After running the reviewed shell or container image recipe on that clean builder:
+
+```sh
+sudo python3 -B infrastructure/spot-docker-image/verify-stock-identity.py after-bake
+```
+
+The verifier checks the actual AMI hostname resolution and qualified sudo package;
+after bake it also checks distinct account identities, homes/shells/groups,
+exclusive subordinate ranges, sudoers and both explicit denials against the baked
+package manifest. It does not install software, repair hosts, change accounts or
+policy, call AWS APIs, or launch resources. Run it on the exact stock AMI selected
+for Spot, not just an Ubuntu container. Keep its output and the selected AMI ID,
+region, instance identity and source commit in private trial records. Neither this
+script nor passing Linux CI qualifies the complete Docker/Spot path.
+
+Once shared Linux CI is green, qualify the rebuilt v2 **shell** image on live Spot
+first, including native artifact/handoff verification and cleanup. Only then run
+the stacked job/service/action-container trial. Report sanitized pass/fail and
+commit/profile versions; do not publish raw AMI diagnostics or infrastructure IDs.
