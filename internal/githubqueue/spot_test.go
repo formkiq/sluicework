@@ -10,18 +10,18 @@ import (
 )
 
 type fakeFleet struct {
-	startupFailure          bool
-	imageUnavailable        bool
-	bootInterruption        string
-	startupFailuresRecorded int
-	imageCooldown           bool
-	retirePending           bool
-	alloc                   map[string]spot.PublicAllocation
-	jobs                    []spot.Job
-	ready                   bool
-	disabled                bool
-	noCapacity              bool
-	retired                 []string
+	startupFailure           bool
+	imageUnavailable         bool
+	startupUnavailableReason string
+	startupFailuresRecorded  int
+	imageCooldown            bool
+	retirePending            bool
+	alloc                    map[string]spot.PublicAllocation
+	jobs                     []spot.Job
+	ready                    bool
+	disabled                 bool
+	noCapacity               bool
+	retired                  []string
 }
 
 func (f *fakeFleet) Refresh(context.Context) error   { return nil }
@@ -48,12 +48,14 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 	a := spot.PublicAllocation{ContainerModes: j.ContainerModes, Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
 	f.alloc[j.ID] = a
 	f.jobs = append(f.jobs, j)
-	if f.bootInterruption != "" {
-		a.State, a.EndReason = "terminated", f.bootInterruption
+	if f.startupUnavailableReason != "" {
+		a.State, a.EndReason = "terminated", f.startupUnavailableReason
 		f.alloc[j.ID] = a
 		return a, false, spot.ErrUnavailable
 	}
 	if f.startupFailure {
+		a.State, a.EndReason = "terminated", "Client.InstanceInitiatedShutdown"
+		f.alloc[j.ID] = a
 		return a, false, spot.ErrStartupFailed
 	}
 	if f.noCapacity {

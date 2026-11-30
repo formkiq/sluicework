@@ -59,14 +59,17 @@ type LaunchSpec struct {
 	JIT               string    `json:"jit"`
 }
 type Allocation struct {
-	StartupFailed   bool       `json:"startupFailed,omitempty"`
-	Spec            LaunchSpec `json:"spec"`
-	State           string     `json:"state"`
-	Created         time.Time  `json:"created"`
-	RunnerID        int64      `json:"runnerId,omitempty"`
-	InstanceID      string     `json:"instanceId,omitempty"`
-	LaunchUncertain bool       `json:"launchUncertain,omitempty"`
-	EndReason       string     `json:"endReason,omitempty"`
+	// StartupFailureConfirmed is private evidence from an authenticated EC2
+	// observation while booting, separate from whether cooldown was recorded.
+	StartupFailureConfirmed bool       `json:"startupFailureConfirmed,omitempty"`
+	StartupFailed           bool       `json:"startupFailed,omitempty"`
+	Spec                    LaunchSpec `json:"spec"`
+	State                   string     `json:"state"`
+	Created                 time.Time  `json:"created"`
+	RunnerID                int64      `json:"runnerId,omitempty"`
+	InstanceID              string     `json:"instanceId,omitempty"`
+	LaunchUncertain         bool       `json:"launchUncertain,omitempty"`
+	EndReason               string     `json:"endReason,omitempty"`
 }
 type State struct {
 	ImageCooldowns map[string]time.Time  `json:"imageCooldowns,omitempty"`

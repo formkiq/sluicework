@@ -22,6 +22,10 @@ func TestImageStartupCooldownPersistsAcrossRequestsAndControllerReload(t *testin
 	v.State = "booting"
 	state.Allocations[j.ID] = v
 	store.Save(context.Background(), &state)
+	cloud.instances[a.InstanceID] = Instance{ID: a.InstanceID, State: "terminated", Reason: "Client.InstanceInitiatedShutdown", Owned: true}
+	if _, _, err = c.Ensure(context.Background(), j); !errors.Is(err, ErrStartupFailed) {
+		t.Fatal("guest bootstrap shutdown was not confirmed", err)
+	}
 	if err = c.RecordStartupFailure(context.Background(), j.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -67,8 +71,8 @@ func TestImageStartupCooldownPersistsAcrossRequestsAndControllerReload(t *testin
 	}
 }
 
-func TestImageCooldownDoesNotPenalizeReadyJobsOrVerifiedSpotInterruptions(t *testing.T) {
-	for _, mode := range []string{"ready", "busy", "Server.SpotInstanceShutdown", "Server.SpotInstanceTermination"} {
+func TestImageCooldownRequiresPersistedStartupFailureEvidence(t *testing.T) {
+	for _, mode := range []string{"booting", "ready", "busy", "Server.SpotInstanceShutdown", "Server.SpotInstanceTermination", "Server.InsufficientInstanceCapacity", "Server.InternalError", "Client.UserInitiatedShutdown", "Client.InstanceInitiatedShutdown"} {
 		t.Run(mode, func(t *testing.T) {
 			c, store, _, _, _ := fixture(t)
 			j := job("one", "org/one")
@@ -77,7 +81,7 @@ func TestImageCooldownDoesNotPenalizeReadyJobsOrVerifiedSpotInterruptions(t *tes
 			}
 			state, _ := store.Load(context.Background())
 			a := state.Allocations[j.ID]
-			if mode == "ready" || mode == "busy" {
+			if mode == "booting" || mode == "ready" || mode == "busy" {
 				a.State = mode
 			} else {
 				a.State = "terminated"
@@ -90,7 +94,7 @@ func TestImageCooldownDoesNotPenalizeReadyJobsOrVerifiedSpotInterruptions(t *tes
 			}
 			state, _ = store.Load(context.Background())
 			if len(state.ImageCooldowns) != 0 || state.Allocations[j.ID].StartupFailed {
-				t.Fatal("healthy/interrupted image was quarantined")
+				t.Fatal("unconfirmed startup failure quarantined the image")
 			}
 		})
 	}

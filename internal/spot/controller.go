@@ -56,17 +56,25 @@ const ImageStartupCooldown = 5 * time.Minute
 var ErrUnavailable = errors.New("Spot runner could not become available")
 
 // ErrStartupFailed is also unavailable, but only reports a confirmed failure of
-// a launched VM before readiness. Pre-launch failures and Spot interruptions do
-// not consume the queue's startup retry budget.
+// a launched VM before readiness. A timeout or infrastructure termination alone
+// does not establish instance-side failure.
 var ErrStartupFailed = fmt.Errorf("%w: confirmed VM startup failure", ErrUnavailable)
 var ErrNoCapacity = errors.New("requested Spot architecture has no capacity")
 
-func spotInterruption(reason string) bool {
-	return reason == "Server.SpotInstanceShutdown" || reason == "Server.SpotInstanceTermination"
+func observeTermination(a Allocation, instance Instance, now time.Time) Allocation {
+	// The reviewed bootstrap powers off from the guest on startup failure.
+	// API shutdown, AWS errors, missing/unknown reasons and the independent
+	// lifetime shutdown are not evidence of an image/bootstrap failure. Never
+	// infer startup failure after the allocation has become ready or is retiring.
+	a.StartupFailureConfirmed = instance.Owned && instance.ID == a.InstanceID &&
+		a.InstanceID != "" && !a.LaunchUncertain && a.State == "booting" &&
+		instance.State == "terminated" && instance.Reason == "Client.InstanceInitiatedShutdown" && now.Before(a.Spec.Expires)
+	a.State, a.EndReason = "terminated", instance.Reason
+	return a
 }
 
 func terminatedStartupError(a Allocation) error {
-	if a.InstanceID != "" && !a.LaunchUncertain && a.EndReason != "" && !spotInterruption(a.EndReason) {
+	if a.StartupFailureConfirmed && a.State == "terminated" && a.InstanceID != "" && !a.LaunchUncertain && a.EndReason == "Client.InstanceInitiatedShutdown" {
 		return ErrStartupFailed
 	}
 	return ErrUnavailable
@@ -366,18 +374,16 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		return a.Public(), false, errors.New("Spot instance ownership could not be authenticated")
 	}
 	if instance.State == "terminated" {
-		a.State = "terminated"
-		a.EndReason = instance.Reason
+		a = observeTermination(a, instance, c.now())
 		if e = c.update(ctx, a); e != nil {
 			return a.Public(), false, e
 		}
 		return a.Public(), false, terminatedStartupError(a)
 	}
 	if c.now().After(a.Created.Add(time.Duration(j.Policy.StartupMinutes)*time.Minute)) && a.State != "ready" {
-		if spotInterruption(instance.Reason) {
-			return a.Public(), false, ErrUnavailable
-		}
-		return a.Public(), false, ErrStartupFailed
+		// A runner that stays offline may be blocked by infrastructure or network
+		// failure. Retire it, but do not blame the AMI without guest-side evidence.
+		return a.Public(), false, ErrUnavailable
 	}
 	if instance.State != "running" {
 		return a.Public(), false, nil
@@ -579,8 +585,7 @@ func (c *Controller) Observe(ctx context.Context, id string) (PublicAllocation, 
 			return a.Public(), true, errors.New("Spot instance ownership changed")
 		}
 		if v.State == "terminated" {
-			a.State = "terminated"
-			a.EndReason = v.Reason
+			a = observeTermination(a, v, c.now())
 			if e = c.update(ctx, a); e != nil {
 				return a.Public(), true, e
 			}
@@ -614,7 +619,7 @@ func (c *Controller) RecordStartupFailure(ctx context.Context, id string) error 
 			return err
 		}
 		allocation, found := state.Allocations[id]
-		if !found || allocation.InstanceID == "" || allocation.StartupFailed || allocation.State == "ready" || allocation.State == "busy" || spotInterruption(allocation.EndReason) {
+		if !found || allocation.StartupFailed || !errors.Is(terminatedStartupError(allocation), ErrStartupFailed) {
 			return nil
 		}
 		now := c.now()

@@ -50,12 +50,18 @@ uses its configured capacity window; full/unavailable capacity falls back to
 hosted `ubuntu-24.04` x86-64 when policy permits. All profiles share the configurable
 fleet cap. A failed image/daemon preflight is startup failure: reconcile it before any
 retry within the original Spot window; fall back only after that window.
-A boot/readiness failure on a launched VM starts a persisted five-minute cooldown
+A confirmed instance-side startup failure starts a persisted five-minute cooldown
 for that AMI across requests and controller/Lambda restarts. Already reserved
 allocations still reconcile normally; a replacement AMI has its own cooldown.
 Only confirmed VM startup failures consume the per-request budget or quarantine
-the image. Pre-launch image/package unavailability, capacity rejection, verified
-boot-time Spot interruptions and unclassified termination do not consume it;
+the image. Confirmation requires an authenticated `Client.InstanceInitiatedShutdown`
+observation while the allocation is still booting, before its lifetime deadline;
+the reviewed bootstrap powers off from the guest when startup fails. This
+private evidence persists across controller restarts. An API-initiated
+`Client.UserInitiatedShutdown` is not guest startup failure. Pre-launch
+image/package unavailability, capacity rejection, AWS errors, operator shutdown,
+readiness timeout alone, verified Spot interruptions and unknown termination do
+not consume the budget or quarantine the image;
 they may retry after reconciliation within the original window. Each request
 permits at most two confirmed startup failures, then waits without new launches
 until its original Spot deadline before hosted x86-64 fallback. Once assigned,

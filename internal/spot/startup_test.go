@@ -10,7 +10,12 @@ import (
 func TestStartupFailureRequiresConfirmedLaunchedVMFailure(t *testing.T) {
 	for _, mode := range []string{
 		"image unavailable", "launch rejected", "boot timeout", "bootstrap shutdown",
+		"bootstrap shutdown observed first", "guest shutdown after ready", "guest shutdown while running",
+		"guest shutdown while retiring", "guest lifetime shutdown", "legacy termination without evidence",
+		"Server.InsufficientInstanceCapacity", "Server.InternalError", "Server.ScheduledStop",
 		"Server.SpotInstanceShutdown", "Server.SpotInstanceTermination",
+		"Client.UserInitiatedShutdown", "Client.UserInitiatedHibernate", "Client.InstanceTerminated",
+		"Client.InternalError", "Client.InvalidSnapshot.NotFound", "Client.VolumeLimitExceeded", "Unknown.FutureReason",
 		"interruption during startup timeout", "unclassified termination", "inspection unavailable", "unowned instance",
 	} {
 		t.Run(mode, func(t *testing.T) {
@@ -47,10 +52,6 @@ func TestStartupFailureRequiresConfirmedLaunchedVMFailure(t *testing.T) {
 			}
 			allocation := state.Allocations[j.ID]
 			allocation.State = "booting"
-			state.Allocations[j.ID] = allocation
-			if err := store.Save(ctx, &state); err != nil {
-				t.Fatal(err)
-			}
 			runner := runners.r[a.RunnerID]
 			runner.Online = false
 			runners.r[a.RunnerID] = runner
@@ -58,10 +59,22 @@ func TestStartupFailureRequiresConfirmedLaunchedVMFailure(t *testing.T) {
 			switch mode {
 			case "boot timeout":
 				*now = now.Add(time.Duration(j.Policy.StartupMinutes)*time.Minute + time.Second)
-			case "bootstrap shutdown":
-				instance.State, instance.Reason = "terminated", "Client.UserInitiatedShutdown"
-			case "Server.SpotInstanceShutdown", "Server.SpotInstanceTermination":
-				instance.State, instance.Reason = "terminated", mode
+			case "bootstrap shutdown", "bootstrap shutdown observed first":
+				instance.State, instance.Reason = "terminated", "Client.InstanceInitiatedShutdown"
+			case "guest shutdown after ready", "guest shutdown while running", "guest shutdown while retiring", "guest lifetime shutdown", "legacy termination without evidence":
+				instance.State, instance.Reason = "terminated", "Client.InstanceInitiatedShutdown"
+				switch mode {
+				case "guest shutdown after ready":
+					allocation.State = "ready"
+				case "guest shutdown while running":
+					allocation.State = "running"
+				case "guest shutdown while retiring":
+					allocation.State = "terminating"
+				case "guest lifetime shutdown":
+					*now = allocation.Spec.Expires
+				case "legacy termination without evidence":
+					allocation.State, allocation.EndReason = "terminated", instance.Reason
+				}
 			case "interruption during startup timeout":
 				*now = now.Add(time.Duration(j.Policy.StartupMinutes)*time.Minute + time.Second)
 				instance.State, instance.Reason = "shutting-down", "Server.SpotInstanceTermination"
@@ -69,12 +82,25 @@ func TestStartupFailureRequiresConfirmedLaunchedVMFailure(t *testing.T) {
 				instance.State = "terminated"
 			case "unowned instance":
 				instance.Owned = false
+			default:
+				if mode != "inspection unavailable" {
+					instance.State, instance.Reason = "terminated", mode
+				}
+			}
+			state.Allocations[j.ID] = allocation
+			if err := store.Save(ctx, &state); err != nil {
+				t.Fatal(err)
 			}
 			cloud.instances[a.InstanceID] = instance
 			if mode == "inspection unavailable" {
 				delete(cloud.instances, a.InstanceID)
 			}
-			confirmed := mode == "boot timeout" || mode == "bootstrap shutdown"
+			if mode == "bootstrap shutdown observed first" {
+				if _, found, err := c.Observe(ctx, j.ID); err != nil || !found {
+					t.Fatal("could not observe bootstrap termination", err)
+				}
+			}
+			confirmed := mode == "bootstrap shutdown" || mode == "bootstrap shutdown observed first"
 			for observation := 0; observation < 2; observation++ {
 				_, ready, err := c.Ensure(ctx, j)
 				if ready || err == nil || errors.Is(err, ErrStartupFailed) != confirmed {
@@ -89,6 +115,20 @@ func TestStartupFailureRequiresConfirmedLaunchedVMFailure(t *testing.T) {
 			}
 			if len(cloud.calls) != 1 || runners.created != 1 {
 				t.Fatal("classification launched a replacement before reconciliation")
+			}
+			if err := c.RecordStartupFailure(ctx, j.ID); err != nil {
+				t.Fatal(err)
+			}
+			state, err = store.Load(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cooldowns := 0
+			if confirmed {
+				cooldowns = 1
+			}
+			if len(state.ImageCooldowns) != cooldowns || state.Allocations[j.ID].StartupFailureConfirmed != confirmed || state.Allocations[j.ID].StartupFailed != confirmed {
+				t.Fatal("cooldown or persisted evidence disagrees with confirmed instance-side failure")
 			}
 		})
 	}

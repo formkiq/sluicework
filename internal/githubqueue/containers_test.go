@@ -115,7 +115,7 @@ func TestBrokenContainerImageStopsReplacingWhileRetainingFullConfiguredWait(t *t
 }
 
 func TestContainerTransientUnavailabilityDoesNotExhaustStartupBudget(t *testing.T) {
-	for _, reason := range []string{"image unavailable", "Server.SpotInstanceShutdown", "Server.SpotInstanceTermination"} {
+	for _, reason := range []string{"image unavailable", "Server.SpotInstanceShutdown", "Server.SpotInstanceTermination", "Server.InsufficientInstanceCapacity", "Server.InternalError", "Client.UserInitiatedShutdown"} {
 		t.Run(reason, func(t *testing.T) {
 			e, s, g, f, n := fleetFixture()
 			request := containerRequest(*n)
@@ -124,7 +124,7 @@ func TestContainerTransientUnavailabilityDoesNotExhaustStartupBudget(t *testing.
 			if reason == "image unavailable" {
 				f.imageUnavailable = true
 			} else {
-				f.bootInterruption = reason
+				f.startupUnavailableReason = reason
 			}
 			deadline := n.Add(10 * time.Minute)
 			for attempt := 0; attempt < MaxContainerStartupFailures; attempt++ {
@@ -138,7 +138,7 @@ func TestContainerTransientUnavailabilityDoesNotExhaustStartupBudget(t *testing.
 			if f.imageUnavailable && len(f.jobs) != 0 {
 				t.Fatal("image unavailability launched a VM")
 			}
-			f.imageUnavailable, f.bootInterruption, f.ready = false, "", true
+			f.imageUnavailable, f.startupUnavailableReason, f.ready = false, "", true
 			// Even a recoverable interruption must finish retiring the original
 			// allocation before replacement or fallback can be dispatched.
 			f.retirePending = true
@@ -161,13 +161,13 @@ func TestContainerTransientUnavailabilityDoesNotExhaustStartupBudget(t *testing.
 }
 
 func TestContainerTransientUnavailabilityStillFallsBackAtOriginalDeadline(t *testing.T) {
-	for _, reason := range []string{"image unavailable", "Server.SpotInstanceTermination"} {
+	for _, reason := range []string{"image unavailable", "Server.SpotInstanceTermination", "Server.InsufficientInstanceCapacity", "Server.InternalError", "Client.UserInitiatedShutdown"} {
 		t.Run(reason, func(t *testing.T) {
 			e, s, g, f, n := fleetFixture()
 			if reason == "image unavailable" {
 				f.imageUnavailable = true
 			} else {
-				f.bootInterruption = reason
+				f.startupUnavailableReason = reason
 			}
 			g.incoming = []Request{containerRequest(*n)}
 			tick(t, e)
