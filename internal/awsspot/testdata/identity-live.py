@@ -1,12 +1,20 @@
 """Run only inside the disposable Linux fixture, never on a workstation."""
 from pathlib import Path
 import os
+import json
 import pwd
 import runpy
 import subprocess
 
 assert os.getuid() == 0
 policy = runpy.run_path('/fixture/prepare.py')
+def verify_policy(expected=None):
+    try:
+        return policy['validate_no_sudo'](expected)
+    except policy['PolicyCommandError'] as error:
+        print('Sudo fixture diagnostics: ' + json.dumps(error.diagnostics), flush=True)
+        raise
+
 # Emulate the stock image's ordinary user if its container variant omits one.
 try:
     pwd.getpwnam('ubuntu')
@@ -32,8 +40,8 @@ for account, home, shell in [('runner', '/home/runner', '/bin/bash'), ('sluicewo
     assert groups == [account]
 policy['reserve_subordinate_ids']()
 policy['validate_subordinate_ids']()
-identity = policy['validate_no_sudo']()
-policy['validate_no_sudo'](identity)
+identity = verify_policy()
+verify_policy(identity)
 # Run real sudo listing/policy validation for both limited and broad grants,
 # malformed configuration, and grants to either runtime identity.
 rule = Path('/etc/sudoers.d/sluicework-fixture')
@@ -51,7 +59,7 @@ for content in ['runner ALL=(root) NOPASSWD: /usr/bin/true\n',
         raise AssertionError('Sudo policy check accepted a grant or invalid policy')
     finally:
         rule.unlink()
-policy['validate_no_sudo'](identity)
+verify_policy(identity)
 # Demonstrate startup rejects new overlaps, including numeric owner spellings.
 for file in files:
     original = file.read_text()

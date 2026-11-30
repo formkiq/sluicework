@@ -124,6 +124,15 @@ class IdentityPolicyTests(unittest.TestCase):
                 with self.subTest(account=account, code=code, error=error), patch.object(subprocess, 'run', side_effect=reply), self.assertRaises(ValueError):
                     no_sudo()
 
+    def test_failed_command_preserves_diagnostics_without_logging_policy_data(self):
+        result = subprocess.CompletedProcess(['/usr/bin/sudo', '--version'], 0, 'version output', 'synthetic failure')
+        with patch.object(subprocess, 'run', return_value=result):
+            with self.assertRaises(policy['PolicyCommandError']) as caught:
+                no_sudo()
+        self.assertEqual(caught.exception.diagnostics['returncode'], 0)
+        self.assertEqual(caught.exception.diagnostics['stderr'], 'synthetic failure')
+        self.assertNotIn('synthetic failure', str(caught.exception))
+
     def test_invalid_sudoers_stops_before_any_account_listing(self):
         def reply(args, **kwargs):
             result = self.query(args, **kwargs)
