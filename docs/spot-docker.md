@@ -229,3 +229,18 @@ SLUICEWORK_TEST_SPOT_BOOTSTRAP=1 go test ./internal/awsspot -run TestUbuntuBoots
 
 This fixture installs no Docker daemon inside the test container and makes no
 GitHub/AWS calls. The existing hosted Linux integration workflow includes it.
+
+
+The offline Ubuntu fixture explicitly maps its own hostname to loopback. This
+avoids DNS warnings caused by `--network=none`; it does not suppress sudo errors
+or relax the production check. Fixture failures retain bounded command, exit-code,
+stdout and stderr diagnostics. Keep real AMI diagnostics private. Production
+Ubuntu/Spot verification must check the actual hostname resolution before baking;
+a sudo hostname warning remains a startup failure requiring an environment fix.
+
+Pinned Docker profiles resolve the exact official GitHub runner release tag and
+native-architecture asset checksum before requesting JIT registration. The package
+cache is keyed by architecture and version. A newer entry in the mutable runner
+application list cannot silently replace a reviewed pin; invalid/missing release
+metadata fails before registration. Unpinned ordinary profiles keep their existing
+architecture-based download selection.

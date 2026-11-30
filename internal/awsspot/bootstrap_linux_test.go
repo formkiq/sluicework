@@ -138,7 +138,7 @@ func TestUbuntuBootstrapDockerIdentityPolicy(t *testing.T) {
 		t.Fatalf("build identity fixture: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", image).Run() })
-	if out, err := exec.Command("docker", "run", "--rm", "--network", "none", image).CombinedOutput(); err != nil {
+	if out, err := exec.Command("docker", "run", "--rm", "--network", "none", "--hostname", "sluicework-identity-fixture", "--add-host", "sluicework-identity-fixture:127.0.0.1", image).CombinedOutput(); err != nil {
 		t.Fatalf("real Ubuntu identity policy: %v\n%s", err, out)
 	} else {
 		t.Log(string(out))
