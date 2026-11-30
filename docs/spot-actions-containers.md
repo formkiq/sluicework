@@ -2,7 +2,7 @@
 
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
-`codex/docker-image-identity-fix`; both profiles now require their reviewed v2
+`codex/docker-image-identity-fix`; both profiles now require their reviewed v3
 images. The original shell-only trial branch remains unchanged.
 The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
 that GitHub's three container modes have passed real Spot workflows. Record
@@ -72,7 +72,7 @@ it elsewhere. Existing source, artifact digest/target and deployment gates remai
 
 On a **clean disposable Ubuntu 24.04 x86-64 builder**, run
 `infrastructure/spot-docker-image/bake-actions-containers.sh`. Never run it on a
-workstation or existing runner. It executes the reviewed shared v2 shell-image recipe,
+workstation or existing runner. It executes the reviewed shared v3 shell-image recipe,
 then installs a separate hook overlay and static readiness fixture. Docker
 29.10.1 and official checksummed runner 2.338.2 remain pinned, with runner updates
 disabled. Changing assets/versions requires a new reviewed image and qualification.
@@ -80,12 +80,30 @@ disabled. Changing assets/versions requires a new reviewed image and qualificati
 The shared recipe reserves subordinate IDs exclusively for the system job
 account and requires verified sudo denials for both runtime identities. It records
 the qualified Ubuntu sudo package revision and startup requires that exact build.
-See the [shared v2 identity-policy fix and rollout procedure](spot-docker.md#shared-identity-policy-image-revision-v2).
+See the [shared v3 bootstrap fix and rollout procedure](spot-docker.md#shared-bootstrap-image-revision-v3).
+
+The reported v2 AMD64 Spot trial stopped in the shared bootstrap before any
+container hooks ran: the clean daemon PATH omitted `sysctl`, then a diagnostic
+VM exposed implicit systemd cgroup selection without a user slice. Hosted
+fallback/handoff and cleanup passed in that report; native Spot Docker and all
+three hook modes remain unqualified. The v3 image inherits the system `sbin`
+PATH, explicit manually supervised rootless mode (`CgroupDriver=none` on v2
+cgroups), bounded readiness retry and private/redacted startup diagnostics.
+It does not enable a user service manager or change credential/metadata isolation.
+
+Bake fresh stock Ubuntu AMD64 shell and Actions v3 images with their matching
+dispatcher. First qualify shell build/run/copy and isolation on actual Spot;
+then run the job-container, both service-topology and Docker-action fixtures.
+The actual job-identity scratch container must start successfully before the
+listener connects. Record the cgroup/storage diagnostics, selected worker,
+source/digest/target handoff and positive VM/volume/registration cleanup. A
+successful hosted fallback does not qualify the Spot runtime. Do not reuse the
+disposable diagnostic VM or retrofit v3 files into an existing allocation.
 Rebuild the AMI and deploy its matching dispatcher/configuration together; pause
-admission and positively reconcile unstarted v1 Docker allocations first.
+admission and positively reconcile unstarted v1/v2 Docker allocations first.
 
 Bake an account-owned AMI with only its disposable EBS root, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v2`, and configure
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v3`, and configure
 `ContainerImageId` in the reviewed optional Spot template. This scopes launch
 permission to that exact additional image and the existing `c6i.large` type.
 Keep AMI/network/account values in private deployment configuration. Add the
@@ -97,7 +115,7 @@ following infrastructure fragment there, retaining existing native/shell images:
     "id": "ami-00000000000000004",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-actions-v2"
+    "version": "ubuntu24.04-docker29.10.1-actions-v3"
   },
   "volumeGiB": 32
 }
