@@ -44,7 +44,7 @@ when changing the runner, Docker, bootstrap assets or isolation helper.
 
 The recipe installs assets and an image manifest; it does not create AWS resources
 or publish an AMI. Bake an account-owned, single-EBS-root AMI, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-v3`, and retain its exact ID and
+`sluicework:image-version=ubuntu24.04-docker29.10.1-v4`, and retain its exact ID and
 build record privately. The manifest records compiled helper/probe hashes. Add
 that image to the reviewed Spot template's optional `DockerImageId` parameter and
 private dispatcher configuration:
@@ -55,7 +55,7 @@ private dispatcher configuration:
     "id": "ami-00000000000000003",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-v3"
+    "version": "ubuntu24.04-docker29.10.1-v4"
   },
   "volumeGiB": 32
 }
@@ -178,7 +178,29 @@ profile. Do not treat the identity fixture as a real GitHub job or Docker runtim
 qualification. Follow the trial checklist before activation.
 
 
-## Shared bootstrap image revision (v3)
+## Executable scratch probe image revision (v4)
+
+The v4 image fixes a post-build execution failure: `Path.write_bytes` creates a
+new host context file without the baked binary's executable bits. The generated
+Dockerfile now uses `COPY --chmod=0555 probe /probe`. The source context remains
+non-executable so the regression exercises the actual image-mode fix.
+
+Native Linux CI builds that generated scratch image and executes `/probe` as a
+non-root container user with `no_new_privs`. Its negative control builds the old
+plain-COPY image successfully and requires container startup to fail with
+permission denied. This CI compatibility check uses the CI daemon; it does not
+qualify the production rootless daemon. The live shell worker fragment reruns the
+full baked probe as the actual rootless job identity, including build/run,
+workspace mounts, `docker cp`, credential and metadata checks. Hosted fallback
+does not run or qualify this rootless regression.
+
+Bake fresh v4 shell and Actions images with their matching dispatchers. Asset
+hashes change, including #6's copied `shell-probe.py`. Run the shell fixture on
+actual AMD64 Spot first, verify source/artifact handoff and positive VM, volume
+and registration cleanup, then qualify the separate Actions image. Readiness
+still gates listener connection; the offline registration can exist earlier.
+
+### Retained v3 bootstrap fixes
 
 The v3 revision fixes the stock Ubuntu daemon launch and readiness path. Bake
 installs `procps`, and the daemon's clean PATH includes system `sbin` directories
@@ -225,10 +247,10 @@ account-specific denial are accepted. Grants, command-specific checks, malformed
 output, policy errors and timeouts cannot establish absence of sudo access.
 
 The shared recipe and startup code apply to shell Docker and any container overlay.
-Publish the rebuilt v3 image and matching dispatcher together: runtime asset hashes
+Publish the rebuilt v4 image and matching dispatcher together: runtime asset hashes
 change, so an older AMI is incompatible with the new dispatcher. Update the private
 AMI ID/version and reviewed launch permission as a coordinated change. Pause new
-admission and positively reconcile unstarted v1/v2 Docker allocations before upgrading;
+admission and positively reconcile unstarted v1/v2/v3 Docker allocations before upgrading;
 do not discard uncertain registrations or VM reservations. Keep the previous matched
 release/image/configuration together for rollback. Ordinary non-Docker profiles do
 not change. Do not retrofit new credentials or hashes into an already used VM.
@@ -297,7 +319,7 @@ for Spot, not just an Ubuntu container. Keep its output and the selected AMI ID,
 region, instance identity and source commit in private trial records. Neither this
 script nor passing Linux CI qualifies the complete Docker/Spot path.
 
-Once shared Linux CI is green, qualify the rebuilt v3 **shell** image on live Spot
+Once shared Linux CI is green, qualify the rebuilt v4 **shell** image on live Spot
 first, including native artifact/handoff verification and cleanup. Only then run
 the stacked job/service/action-container trial. Report sanitized pass/fail and
 commit/profile versions; do not publish raw AMI diagnostics or infrastructure IDs.

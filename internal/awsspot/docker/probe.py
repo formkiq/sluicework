@@ -26,6 +26,13 @@ def check_info(info, expected):
         raise ValueError('Docker storage differs from the reviewed overlay2 profile')
 
 
+def write_probe_context(directory, binary):
+    # write_bytes creates a fresh non-executable file. Make the IMAGE mode
+    # explicit so readiness does not depend on the host's source mode/umask.
+    (directory/'probe').write_bytes(binary)
+    (directory/'Dockerfile').write_text('FROM scratch\nCOPY --chmod=0555 probe /probe\nENTRYPOINT ["/probe"]\n')
+
+
 def main():
     assert os.getuid() != 0 and platform.machine() == 'x86_64'
     status = Path('/proc/self/status').read_text()
@@ -47,8 +54,7 @@ def main():
     with tempfile.TemporaryDirectory(dir='/home/runner/tmp') as temp:
         directory = Path(temp)
         binary = Path('/usr/local/share/sluicework/docker-probe').read_bytes()
-        (directory/'probe').write_bytes(binary)
-        (directory/'Dockerfile').write_text('FROM scratch\nCOPY probe /probe\nENTRYPOINT ["/probe"]\n')
+        write_probe_context(directory, binary)
         image, container = 'sluicework-readiness:v1', 'sluicework-readiness'
         try:
             docker('build', '--network=none', '--tag', image, temp)

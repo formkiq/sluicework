@@ -39,7 +39,7 @@ func TestDockerImageRejectsWrongOwnerVersionOrUnboundedDisk(t *testing.T) {
 		case "version":
 			c.Infrastructure.DockerImage.Version = "unreviewed"
 		case "previous image":
-			c.Infrastructure.DockerImage.Version = "ubuntu24.04-docker29.10.1-v2"
+			c.Infrastructure.DockerImage.Version = "ubuntu24.04-docker29.10.1-v3"
 		case "disk":
 			c.Infrastructure.VolumeGiB = 16
 		}
