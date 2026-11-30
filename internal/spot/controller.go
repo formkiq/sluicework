@@ -38,7 +38,7 @@ type Cloud interface {
 	Inventory(context.Context) ([]ManagedInstance, error)
 }
 type Registrations interface {
-	Create(context.Context, string, string, string, string) (Registration, error)
+	Create(context.Context, string, string, string, string, string) (Registration, error)
 	Find(context.Context, string, string) (Runner, bool, error)
 	Get(context.Context, string, int64) (Runner, bool, error)
 	Remove(context.Context, string, int64) error
@@ -256,7 +256,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		if e = c.update(ctx, a); e != nil {
 			return a.Public(), false, e
 		}
-		grant, err := c.Runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label, a.Spec.Job.ExecutionPlatform())
+		grant, err := c.Runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label, a.Spec.Job.ExecutionPlatform(), a.Spec.Profile.RunnerVersion)
 		if err != nil {
 			a.State = "registration-unknown"
 			if errors.Is(err, ErrRegistrationRejected) {

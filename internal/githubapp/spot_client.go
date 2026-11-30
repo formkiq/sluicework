@@ -104,3 +104,48 @@ func (c *Client) ChecksummedLinuxRunner(ctx context.Context, platform string) (R
 	}
 	return RunnerApplication{}, errors.New("no supported official Linux runner package")
 }
+
+// ChecksummedLinuxRunnerVersion resolves a reviewed image's exact runner pin.
+// It deliberately does not consult the mutable current-downloads list. Public
+// release metadata is requested without an installation token, before JIT.
+func (c *Client) ChecksummedLinuxRunnerVersion(ctx context.Context, platform, version string) (RunnerApplication, error) {
+	if !spot.ValidPlatform(platform) || len(version) > 32 || !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(version) {
+		return RunnerApplication{}, errors.New("invalid pinned Linux runner release")
+	}
+	arch := spot.RunnerArch(platform)
+	tag := "v" + version
+	name := "actions-runner-linux-" + arch + "-" + version + ".tar.gz"
+	expectedURL := "https://github.com/actions/runner/releases/download/" + tag + "/" + name
+	var release struct {
+		Tag        string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+		Assets     []struct {
+			Name   string `json:"name"`
+			URL    string `json:"browser_download_url"`
+			Digest string `json:"digest"`
+		} `json:"assets"`
+	}
+	if err := c.request(ctx, "GET", "/repos/actions/runner/releases/tags/"+tag, "", nil, &release); err != nil {
+		return RunnerApplication{}, err
+	}
+	if release.Tag != tag || release.Draft || release.Prerelease {
+		return RunnerApplication{}, errors.New("invalid pinned official runner release")
+	}
+	count := 0
+	var result RunnerApplication
+	for _, asset := range release.Assets {
+		if asset.Name != name {
+			continue
+		}
+		count++
+		if asset.URL != expectedURL || !regexp.MustCompile(`^sha256:[a-f0-9]{64}$`).MatchString(asset.Digest) {
+			return RunnerApplication{}, errors.New("pinned official runner asset URL or digest differs")
+		}
+		result = RunnerApplication{OS: "linux", Architecture: arch, DownloadURL: expectedURL, SHA256: strings.TrimPrefix(asset.Digest, "sha256:")}
+	}
+	if count != 1 {
+		return RunnerApplication{}, errors.New("pinned official runner release requires exactly one checksummed architecture asset")
+	}
+	return result, nil
+}

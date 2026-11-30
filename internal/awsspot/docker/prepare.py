@@ -97,12 +97,21 @@ def validate_subordinate_ids(directory=Path('/etc')):
             raise ValueError('Another account overlaps the rootless UID/GID mapping')
 
 
+class PolicyCommandError(ValueError):
+    def __init__(self, args, result):
+        # Production errors stay generic. The synthetic fixture can explicitly
+        # print bounded diagnostics without discarding the underlying failure.
+        super().__init__('Cannot verify local sudo policy')
+        self.diagnostics = {'command': args, 'returncode': result.returncode,
+                            'stdout': result.stdout[:8192], 'stderr': result.stderr[:8192]}
+
+
 def policy_command(args):
     # Never inherit locale, sudo configuration overrides or loader variables.
     result = subprocess.run(args, capture_output=True, text=True, timeout=10,
                             env={'LC_ALL': 'C', 'LANG': 'C', 'HOME': '/root', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'})
     if result.returncode != 0 or result.stderr:
-        raise ValueError('Cannot verify local sudo policy')
+        raise PolicyCommandError(args, result)
     return result.stdout
 
 

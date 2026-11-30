@@ -80,8 +80,8 @@ func TestMixedArchitecturesShareTheSameThreeReservations(t *testing.T) {
 
 type wrongPackageRunners struct{ *fakeRunners }
 
-func (r wrongPackageRunners) Create(ctx context.Context, repo, name, label, platform string) (Registration, error) {
-	g, e := r.fakeRunners.Create(ctx, repo, name, label, platform)
+func (r wrongPackageRunners) Create(ctx context.Context, repo, name, label, platform, version string) (Registration, error) {
+	g, e := r.fakeRunners.Create(ctx, repo, name, label, platform, version)
 	g.Package.URL = strings.Replace(g.Package.URL, "linux-x64-", "linux-arm64-", 1)
 	return g, e
 }

@@ -8,7 +8,7 @@ import (
 )
 
 func TestDockerProfileRequiresItsReviewedImageAndCapability(t *testing.T) {
-	c, _, cloud, _, _ := fixture(t)
+	c, _, cloud, runners, _ := fixture(t)
 	j := x64Job("docker", "org/one")
 	j.Policy.Profile = "x64-docker"
 	j.Capability = DockerCapability
@@ -19,6 +19,9 @@ func TestDockerProfileRequiresItsReviewedImageAndCapability(t *testing.T) {
 	a, ready, err := c.Ensure(context.Background(), j)
 	if err != nil || !ready || a.Capability != DockerCapability || a.ImageVersion != DockerImageVersion || cloud.calls[0].ImageVersion != DockerImageVersion {
 		t.Fatal("Docker image/capability was not bound", a, err)
+	}
+	if len(runners.versions) != 1 || runners.versions[0] != "2.338.2" {
+		t.Fatal("controller did not pass the reviewed pin before registration", runners.versions)
 	}
 	j.ID = "unapproved"
 	j.Capability = ""
