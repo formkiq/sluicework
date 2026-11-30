@@ -44,7 +44,7 @@ when changing the runner, Docker, bootstrap assets or isolation helper.
 
 The recipe installs assets and an image manifest; it does not create AWS resources
 or publish an AMI. Bake an account-owned, single-EBS-root AMI, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-v4`, and retain its exact ID and
+`sluicework:image-version=ubuntu24.04-docker29.10.1-v5`, and retain its exact ID and
 build record privately. The manifest records compiled helper/probe hashes. Add
 that image to the reviewed Spot template's optional `DockerImageId` parameter and
 private dispatcher configuration:
@@ -55,7 +55,7 @@ private dispatcher configuration:
     "id": "ami-00000000000000003",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-v4"
+    "version": "ubuntu24.04-docker29.10.1-v5"
   },
   "volumeGiB": 32
 }
@@ -178,7 +178,34 @@ profile. Do not treat the identity fixture as a real GitHub job or Docker runtim
 qualification. Follow the trial checklist before activation.
 
 
-## Executable scratch probe image revision (v4)
+## Canonical one-job grant image revision (v5)
+
+The v5 parser accepts GitHub's canonical `Ephemeral: "True"` and `AgentName`
+fields. Boolean strings are compared case-insensitively, and native JSON
+`Ephemeral: true` is also accepted, matching the pinned
+[RunnerSettings types](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Common/ConfigurationStore.cs).
+It does not use truthiness: false values, numbers, unknown string forms, missing
+fields, duplicate/case-conflicting keys and wrong protected-field casing fail
+closed. The granted `AgentName` must exactly match the immutable allocation label
+before any grant files are written.
+
+Only the three approved JIT file names are decoded. Credential file bytes remain
+opaque and unchanged. The settings file retains canonical property names;
+`Ephemeral` and `DisableUpdate` become JSON `true`, and `WorkFolder` is forced to
+the isolated job directory. No lowercase aliases are inserted. Portable tests use
+a fully synthetic PascalCase/string-boolean wire fixture; real grants must never
+be copied into tests, PRs or diagnostics.
+
+The reported v4 diagnostic passed the full shell readiness probe, but the live
+worker stopped before listener connection because its authentic JIT settings
+were rejected. Hosted Docker/handoff success and verified cleanup do not qualify
+native Spot execution. The fleet was reported disabled after the trial; these
+source changes do not activate it. Rebuild fresh v5 shell and Actions images with
+matching dispatchers because the parser is a hashed baked asset. Qualify the
+shell on actual AMD64 Spot first, then the separate Actions image. Do not reuse
+the already-baked v4 AMIs with a v5 dispatcher or patch a running allocation.
+
+### Retained v4 executable scratch probe fix
 
 The v4 image fixes a post-build execution failure: `Path.write_bytes` creates a
 new host context file without the baked binary's executable bits. The generated
@@ -194,7 +221,7 @@ full baked probe as the actual rootless job identity, including build/run,
 workspace mounts, `docker cp`, credential and metadata checks. Hosted fallback
 does not run or qualify this rootless regression.
 
-Bake fresh v4 shell and Actions images with their matching dispatchers. Asset
+Bake fresh v5 shell and Actions images with their matching dispatchers. Asset
 hashes change, including #6's copied `shell-probe.py`. Run the shell fixture on
 actual AMD64 Spot first, verify source/artifact handoff and positive VM, volume
 and registration cleanup, then qualify the separate Actions image. Readiness
@@ -247,10 +274,10 @@ account-specific denial are accepted. Grants, command-specific checks, malformed
 output, policy errors and timeouts cannot establish absence of sudo access.
 
 The shared recipe and startup code apply to shell Docker and any container overlay.
-Publish the rebuilt v4 image and matching dispatcher together: runtime asset hashes
+Publish the rebuilt v5 image and matching dispatcher together: runtime asset hashes
 change, so an older AMI is incompatible with the new dispatcher. Update the private
 AMI ID/version and reviewed launch permission as a coordinated change. Pause new
-admission and positively reconcile unstarted v1/v2/v3 Docker allocations before upgrading;
+admission and positively reconcile unstarted v1/v2/v3/v4 Docker allocations before upgrading;
 do not discard uncertain registrations or VM reservations. Keep the previous matched
 release/image/configuration together for rollback. Ordinary non-Docker profiles do
 not change. Do not retrofit new credentials or hashes into an already used VM.
@@ -319,7 +346,7 @@ for Spot, not just an Ubuntu container. Keep its output and the selected AMI ID,
 region, instance identity and source commit in private trial records. Neither this
 script nor passing Linux CI qualifies the complete Docker/Spot path.
 
-Once shared Linux CI is green, qualify the rebuilt v4 **shell** image on live Spot
+Once shared Linux CI is green, qualify the rebuilt v5 **shell** image on live Spot
 first, including native artifact/handoff verification and cleanup. Only then run
 the stacked job/service/action-container trial. Report sanitized pass/fail and
 commit/profile versions; do not publish raw AMI diagnostics or infrastructure IDs.

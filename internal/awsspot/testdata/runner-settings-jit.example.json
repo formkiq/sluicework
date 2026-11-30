@@ -1,0 +1,10 @@
+{
+  "AgentId": "42",
+  "AgentName": "sluicework-spot-example",
+  "PoolId": "1",
+  "ServerUrl": "https://example.invalid/actions",
+  "GitHubUrl": "https://github.com/example-org/example",
+  "WorkFolder": "_work",
+  "Ephemeral": "True",
+  "DisableUpdate": "False"
+}

@@ -28,16 +28,40 @@ def protected(file):
         raise ValueError('Docker image assets must be root-owned regular files')
 
 
-def decode_jit(value):
-    raw = json.loads(base64.b64decode(value, validate=True))
-    if set(raw) != {'.runner', '.credentials', '.credentials_rsaparams'}:
+def unique_json_fields(pairs):
+    result, seen = {}, set()
+    for key, value in pairs:
+        # The runner's settings reader is case-insensitive. Reject ambiguous
+        # duplicates before validating/overriding any protected setting.
+        if key.casefold() in seen:
+            raise ValueError('Ambiguous pinned runner JSON fields')
+        seen.add(key.casefold())
+        result[key] = value
+    return result
+
+
+def decode_jit(value, expected_name):
+    raw = json.loads(base64.b64decode(value, validate=True), object_pairs_hook=unique_json_fields)
+    if not isinstance(raw, dict) or set(raw) != {'.runner', '.credentials', '.credentials_rsaparams'} or any(not isinstance(content, str) for content in raw.values()):
         raise ValueError('Unsupported pinned runner JIT schema')
     decoded = {key: base64.b64decode(content, validate=True) for key, content in raw.items()}
-    settings = json.loads(decoded['.runner'])
-    if settings.get('ephemeral') is not True:
+    settings = json.loads(decoded['.runner'], object_pairs_hook=unique_json_fields)
+    if not isinstance(settings, dict):
+        raise ValueError('Unsupported pinned runner settings schema')
+    protected_names = {'Ephemeral', 'AgentName', 'DisableUpdate', 'WorkFolder'}
+    if any(key.casefold() in {name.casefold() for name in protected_names} and key not in protected_names for key in settings):
+        raise ValueError('Unsupported protected runner field casing')
+    # GitHub JIT grants encode the canonical Ephemeral field as the string
+    # "True". The pinned RunnerSettings also accepts its native JSON boolean.
+    # Do not use truthiness: "False", nonempty strings and numbers are unsafe.
+    ephemeral = settings.get('Ephemeral')
+    if not (ephemeral is True or (type(ephemeral) is str and ephemeral.casefold() == 'true')):
         raise ValueError('Docker runner must be ephemeral')
-    settings['disableUpdate'] = True
-    settings['workFolder'] = '/home/runner/work'
+    if type(expected_name) is not str or not expected_name or settings.get('AgentName') != expected_name:
+        raise ValueError('Listener JIT identity differs from its allocation')
+    settings['Ephemeral'] = True
+    settings['DisableUpdate'] = True
+    settings['WorkFolder'] = '/home/runner/work'
     decoded['.runner'] = json.dumps(settings).encode()
     return decoded
 
@@ -249,9 +273,7 @@ def main():
             raise ValueError('Runner runtime must not contain symlinks')
         os.chown(path, 0, 0)
         os.chmod(path, 0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
-    decoded = decode_jit(c['jit'])
-    if json.loads(decoded['.runner']).get('agentName') != c['label']:
-        raise ValueError('Listener JIT identity differs from its allocation')
+    decoded = decode_jit(c['jit'], c['label'])
     for name, content in decoded.items():
         file = LISTENER/name
         file.write_bytes(content)
