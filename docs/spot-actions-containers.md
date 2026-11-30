@@ -82,9 +82,9 @@ following infrastructure fragment there, retaining existing native/shell images:
 The dispatcher validates AMI ownership, availability, architecture, root and
 version before launch. Boot verifies overlay hashes and helper/probe integrity.
 The job UID under `no_new_privs` runs the original credential/metadata/isolation
-probes, then an offline scratch fixture through the selected hooks: job scripts,
-service networking/health, host loopback ports, and image/Dockerfile actions as
-applicable. Diagnostics record profile, modes and versions. Offline JIT
+probes, then an offline scratch fixture through the selected hooks: the full
+runner mount list and job scripts, service networking/health, host loopback ports,
+and image/Dockerfile main/post actions as applicable. Diagnostics record profile, modes and versions. Offline JIT
 registration may exist while provisioning; **the listener connects and accepts
 work only after readiness succeeds**. This ordering is intentional.
 
@@ -106,6 +106,9 @@ duplicate job fields fail. Response service contexts use the runner's ordered li
   neither Docker socket is mounted into these containers.
 - Required runner mounts include workspace/actions/temp/tool directories,
   read-only externals, GitHub home/workflow/file-command state and action temp.
+  Missing allowlisted runner directories (including `_actions` for shell-only
+  jobs) are created under the verified workspace; arbitrary user paths and
+  externals are never created, and symlinks/files are rejected there.
   The automatically supplied rootful-socket mount is omitted. Explicit user
   mounts must be real absolute workspace binds to nonreserved container paths.
   Symlinks, YAML named/anonymous-volume requests and arbitrary host mounts are
@@ -121,8 +124,11 @@ duplicate job fields fail. Response service contexts use the runner's ordered li
   published ports always bind `127.0.0.1`, never all interfaces. Use unprivileged
   host ports or dynamic assignment. Job-container services communicate by their
   trusted names on the private per-job bridge; no host port is published there.
-- Registry authentication accepts only the matching registry hostname. Passwords
-  go through stdin into a temporary private Docker configuration, removed after
+- Registry authentication accepts only the matching registry hostname. An empty
+  name from the pinned runner is normalized to Docker Hub only for Docker Hub
+  image references; explicit non-Hub registry mismatches still fail before login.
+  Passwords go through stdin into a temporary private Docker configuration,
+  removed after
   that pull on success/failure/cancellation. No login command secrets are logged.
   Private-registry credentials for Dockerfile builds are not supported.
 - The pinned runner splits entrypoint command strings before delivering them.
@@ -144,8 +150,10 @@ GitHub job tokens intentionally delivered to workflows remain job-visible.
 
 Each VM serves one job. Container/network/image labels bind cleanup to its accepted
 request; resources from other allocations are refused, and there is no global
-prune. Failed partial preparation, normal post-job cleanup and cancellation use
-idempotent labeled cleanup. Action-only jobs also clean their networks because
+prune. Cached Dockerfile main/post builds may share an image ID; cleanup removes
+only this allocation’s generated action tags, preserving unrelated references
+instead of force-removing the shared image. Failed partial preparation, normal
+post-job cleanup and cancellation use idempotent labeled cleanup. Action-only jobs also clean their networks because
 they do not get a `cleanup_job` callback. Cancelled Docker clients are followed by
 container removal; daemon failure or forced termination still has the independent
 VM shutdown deadline. Rootless storage remains bounded to 20 GiB on encrypted,

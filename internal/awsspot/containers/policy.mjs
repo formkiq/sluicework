@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { realpath, lstat } from 'node:fs/promises'
+import { realpath, lstat, mkdir } from 'node:fs/promises'
 
 export const modes = ['docker-job-v1', 'docker-service-v1', 'docker-action-v1']
 export const work = '/home/runner/work'
@@ -67,7 +67,21 @@ export async function safePath(value, root, mustExist = true) {
   if (mustExist) requireThat(!(await lstat(value)).isSymbolicLink(), 'Symlink paths are unsupported')
   return value
 }
-export async function mounts(container, workspace = work, externalRoot = externals) {
+// Create only the runner's fixed workspace directories. Validate each existing
+// parent before mkdir; never create externals, arbitrary binds or follow links.
+async function prepareSystemDirectory(source, workspace) {
+  await safePath(workspace, workspace)
+  requireThat((await lstat(workspace)).isDirectory(), 'Workspace must be a directory')
+  let current = workspace
+  for (const component of path.relative(workspace, source).split('/').filter(Boolean)) {
+    current = path.join(current, component)
+    await safePath(current, workspace, false)
+    try { await mkdir(current, { mode: 0o700 }) } catch (error) { if (error.code !== 'EEXIST') throw error }
+    await safePath(current, workspace)
+    requireThat((await lstat(current)).isDirectory(), 'GitHub system mount must be a directory')
+  }
+}
+export async function mounts(container, workspace = work, externalRoot = externals, { prepare = false } = {}) {
   const allowed = new Map([
     [workspace, '/__w'], [`${workspace}/_temp`, '/__w/_temp'], [`${workspace}/_actions`, '/__w/_actions'],
     [`${workspace}/_tool`, '/__t'], [`${workspace}/_temp/_github_home`, '/github/home'],
@@ -88,6 +102,7 @@ export async function mounts(container, workspace = work, externalRoot = externa
       if (system && target === '/github/workspace') validSystem = inside(source || '', workspace) && !inside(source, `${workspace}/_temp`) && !inside(source, `${workspace}/_actions`)
       requireThat(!system || validSystem, 'Unsupported GitHub system mount')
       requireThat(system || inside(source || '', workspace) && !['/__w', '/__e', '/__t', '/github'].some(root => inside(target, root)), 'User mounts must be workspace binds outside reserved container paths')
+      if (prepare && system && source !== externalRoot && allowed.has(source)) await prepareSystemDirectory(source, workspace)
       await safePath(source, source === externalRoot ? externalRoot : workspace)
       requireThat(source !== externalRoot || readOnly, 'Runner externals must be read-only')
       result.push('--mount', `type=bind,src=${source},dst=${target}${readOnly ? ',readonly' : ''}`)

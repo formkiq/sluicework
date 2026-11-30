@@ -12,10 +12,11 @@ async function fixture(t, selected = modes) {
   const workspace = `${root}/work`, externalRoot = `${root}/externals`
   for (const dir of [workspace, externalRoot, `${workspace}/_temp/_runner_hook_responses`, `${workspace}/project`, `${workspace}/_actions/test`]) await mkdir(dir, { recursive: true })
   const calls = [], resources = new Map(); let next = 1, tick = 0
-  const fake = { health: 'healthy', wrongArch: false, exitCode: 0, broken: null }
+  const fake = { health: 'healthy', wrongArch: false, exitCode: 0, broken: null, images: new Map() }
   const docker = async (args, settings) => {
     calls.push({ args, settings })
     if (fake.broken?.(args)) throw new CommandFailure(125)
+    if (args[0] === 'build') { fake.images.set(args[args.indexOf('--tag') + 1], { id: `sha256:${'b'.repeat(64)}`, owner: hooks.owner }); return '' }
     if (args[0] === 'login') { await writeFile(`${settings.config}/config.json`, JSON.stringify({ auths: { synthetic: settings.input } })); return '' }
     if (args[0] === 'create' || args.slice(0, 2).join(' ') === 'network create') {
       const id = (next++).toString(16).padStart(64, '0')
@@ -28,7 +29,14 @@ async function fixture(t, selected = modes) {
     if (args[0] === 'ps') return [...resources].filter(([, r]) => r.kind === 'container').map(([id]) => id).join('\n')
     if (args.slice(0, 2).join(' ') === 'network ls') return [...resources].filter(([, r]) => r.kind === 'network').map(([id]) => id).join('\n')
     if (args[0] === 'rm' || args.slice(0, 2).join(' ') === 'network rm') { resources.delete(args.at(-1)); return '' }
-    if (args.slice(0, 2).join(' ') === 'image inspect') return JSON.stringify([{ Os: 'linux', Architecture: fake.wrongArch ? 'arm64' : 'amd64' }])
+    if (args.slice(0, 2).join(' ') === 'image inspect') return JSON.stringify([{ Os: 'linux', Architecture: fake.wrongArch ? 'arm64' : 'amd64', Config: { Labels: { 'io.sluicework.container-job': fake.images.get(args[2])?.owner } } }])
+    if (args.slice(0, 2).join(' ') === 'image ls') return [...fake.images].filter(([, image]) => image.owner === hooks.owner).map(([tag, image]) => args.includes('--format') ? tag : image.id).join('\n')
+    if (args.slice(0, 2).join(' ') === 'image rm') {
+      const refs = [...fake.images].filter(([tag, image]) => tag === args[2] || image.id === args[2])
+      if (refs.length > 1) throw new CommandFailure(1)
+      for (const [tag] of refs) fake.images.delete(tag)
+      return ''
+    }
     if (args[0] === 'exec') return args.at(-1).includes('alpine') ? 'false' : '/usr/local/bin:/usr/bin:/bin'
     return ''
   }
@@ -155,4 +163,70 @@ test('cancellation and daemon failures retain explicit failures and permit repea
   // Cancellation cleanup must not inherit the aborted command signal.
   await hooks.cleanup(); await hooks.cleanup()
   assert.equal(resources.size, 0); assert.ok(response.state.job)
+})
+
+test('shell-only job prepares the full pinned runner mount list without downloaded actions', async t => {
+  const { hooks, workspace, externalRoot, calls } = await fixture(t, ['docker-job-v1'])
+  await rm(`${workspace}/_actions`, { recursive: true })
+  const systemMountVolumes = [
+    { sourceVolumePath: '/var/run/docker.sock', targetVolumePath: '/var/run/docker.sock', readOnly: false },
+    ...[
+      [workspace, '/__w', false], [externalRoot, '/__e', true],
+      [`${workspace}/_temp`, '/__w/_temp', false], [`${workspace}/_actions`, '/__w/_actions', false],
+      [`${workspace}/_tool`, '/__t', false], [`${workspace}/_temp/_github_home`, '/github/home', false],
+      [`${workspace}/_temp/_github_workflow`, '/github/workflow', false],
+    ].map(([sourceVolumePath, targetVolumePath, readOnly]) => ({ sourceVolumePath, targetVolumePath, readOnly })),
+  ]
+  const response = await hooks.prepare({ container: { image, systemMountVolumes }, services: [] })
+  for (const mount of systemMountVolumes.slice(1)) assert.ok((await lstat(mount.sourceVolumePath)).isDirectory())
+  assert.ok(!calls.find(c => c.args[0] === 'create').args.join(' ').includes('docker.sock'))
+  assert.ok(response.state.job)
+  await hooks.cleanup()
+})
+test('directory preparation never creates user mounts, follows symlinks or replaces files', async t => {
+  const { hooks, workspace, calls } = await fixture(t, ['docker-job-v1'])
+  const systemMountVolumes = [{ sourceVolumePath: `${workspace}/_tool`, targetVolumePath: '/__t', readOnly: false }]
+  await symlink('/etc', `${workspace}/_tool`)
+  await assert.rejects(hooks.prepare({ container: { image, systemMountVolumes } }), /Symlink/)
+  await rm(`${workspace}/_tool`); await writeFile(`${workspace}/_tool`, 'regular file')
+  await assert.rejects(hooks.prepare({ container: { image, systemMountVolumes } }), /directory/i)
+  await assert.rejects(hooks.prepare({ container: { image, userMountVolumes: [{ sourceVolumePath: `${workspace}/missing`, targetVolumePath: '/data', readOnly: false }] } }), /ENOENT/)
+  await assert.rejects(lstat(`${workspace}/missing`), /ENOENT/)
+  assert.equal(calls.length, 0)
+})
+test('implicit and explicit Docker Hub references use the matching canonical login registry', async t => {
+  const { hooks, calls } = await fixture(t, ['docker-action-v1'])
+  for (const [name, serverUrl, loginHost] of [
+    ['ubuntu', '', 'docker.io'], ['library/ubuntu', '', 'docker.io'], ['example/image', '', 'docker.io'],
+    ['docker.io/library/ubuntu', 'docker.io', 'docker.io'], ['index.docker.io/library/ubuntu', 'index.docker.io', 'docker.io'],
+    ['example/image', 'index.docker.io', 'docker.io'], ['ghcr.io/example/image', 'ghcr.io', 'ghcr.io'],
+  ]) {
+    await hooks.pull({ image: `${name}@sha256:${'a'.repeat(64)}`, registry: { serverUrl, username: 'test', password: 'synthetic-password' } })
+    const login = calls.filter(c => c.args[0] === 'login').at(-1)
+    assert.equal(login.args.at(-1), loginHost)
+    await assert.rejects(lstat(login.settings.config), /ENOENT/)
+  }
+  for (const [name, serverUrl] of [['ghcr.io/example/image', ''], ['ghcr.io/example/image', 'docker.io'], ['example/image', 'ghcr.io']]) {
+    const before = calls.length
+    await assert.rejects(hooks.pull({ image: `${name}@sha256:${'a'.repeat(64)}`, registry: { serverUrl, username: 'test', password: 'synthetic-password' } }), /registry|Registry/)
+    assert.equal(calls.length, before, 'Mismatched credentials reached Docker')
+  }
+})
+test('main and post Dockerfile actions sharing an image remove only their allocation tags', async t => {
+  for (const topology of ['job', 'service']) await t.test(topology, async t => {
+    const { hooks, workspace, fake, resources, calls } = await fixture(t)
+    const prepared = await hooks.prepare(topology === 'job' ? { container: { image } } : { services: [{ image }] })
+    const dockerfile = `${workspace}/_actions/test/Dockerfile`
+    await writeFile(dockerfile, 'FROM scratch\n')
+    await hooks.action({ dockerfile, entryPoint: '/entrypoint.sh' }, prepared.state)
+    await hooks.action({ dockerfile, entryPoint: '/post.sh' }, prepared.state)
+    const tags = [...fake.images.keys()]
+    assert.equal(tags.length, 2)
+    assert.equal(new Set([...fake.images.values()].map(image => image.id)).size, 1, 'Fixture must model shared cached image contents')
+    fake.images.set('example/retained:reviewed', { ...fake.images.get(tags[0]) })
+    await hooks.cleanup(); await hooks.cleanup()
+    assert.equal(resources.size, 0)
+    assert.deepEqual([...fake.images.keys()], ['example/retained:reviewed'])
+    assert.deepEqual(calls.filter(c => c.args[0] === 'image' && c.args[1] === 'rm').map(c => c.args[2]).sort(), tags.sort())
+  })
 })

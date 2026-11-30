@@ -42,11 +42,14 @@ export class Hooks {
   async pull(c) {
     if (!c.registry) { await this.call(['pull', '--platform=linux/amd64', c.image]); return }
     const { username, password, serverUrl } = c.registry
-    const registry = text(serverUrl, 'registry', 255)
+    // Single-component and namespace/image references are implicit Docker Hub;
+    // their digest colon is not a registry port. The pinned runner sends "".
+    const first = c.image.split('/')[0]
+    const host = c.image.includes('/') && (first.includes('.') || first.includes(':') || first === 'localhost') ? first : 'docker.io'
+    const canonical = host => ['docker.io', 'index.docker.io'].includes(host) ? 'docker.io' : host
+    const registry = canonical(serverUrl === '' && canonical(host) === 'docker.io' ? 'docker.io' : text(serverUrl, 'registry', 255))
     requireThat(/^[a-z0-9][a-z0-9.:-]*$/.test(registry), 'Registry must be a hostname without a URL path')
-    const imageHost = c.image.split('/')[0]
-    const host = imageHost.includes('.') || imageHost.includes(':') || imageHost === 'localhost' ? imageHost : 'docker.io'
-    requireThat(registry === host || host === 'docker.io' && registry === 'index.docker.io', 'Registry credentials do not match the pinned image')
+    requireThat(registry === canonical(host), 'Registry credentials do not match the pinned image')
     text(username, 'registry username', 512); text(password, 'registry password', 16384)
     const config = await mkdtemp(path.join(os.tmpdir(), 'sw-registry-'))
     try {
@@ -68,7 +71,7 @@ export class Hooks {
     requireThat(c && typeof c === 'object', 'Missing container configuration')
     if (c.dockerfile) { requireThat(role === 'action' && !c.image, 'Dockerfiles are supported only for Docker actions'); await safePath(c.dockerfile, this.workspace) }
     else pinnedImage(c.image)
-    const mount = await mounts(c, this.workspace, this.externalRoot)
+    const mount = await mounts(c, this.workspace, this.externalRoot, { prepare: true })
     const plan = { c: { ...c }, mount, opts: options(c.createOptions || ''), ports: ports(c.portMappings || []), env: environment(c.environmentVariables || {}), args: runnerArguments(c.entryPointArgs || []) }
     if (c.entryPoint) text(c.entryPoint, 'entrypoint', 4096)
     if (c.workingDirectory) requireThat(path.isAbsolute(c.workingDirectory) && !c.workingDirectory.includes('\0'), 'Invalid container working directory')
@@ -195,8 +198,17 @@ export class Hooks {
     }
     const networks = (await this.call(['network', 'ls', '--quiet', '--no-trunc', '--filter', `label=${this.filter}`], settings)).split(/\s+/).filter(Boolean)
     for (const id of networks) { await this.inspect('network', id, settings); await this.call(['network', 'rm', id], settings) }
-    const images = (await this.call(['image', 'ls', '--quiet', '--no-trunc', '--filter', `label=${this.filter}`], settings)).split(/\s+/).filter(Boolean)
-    for (const image of new Set(images)) { requireThat(/^sha256:[a-f0-9]{64}$/.test(image), 'Invalid action image identity'); await this.call(['image', 'rm', image], settings) }
+    // Cached main/post builds can share an image ID under several tags. Untag
+    // only this allocation's generated references, without force-removing the
+    // shared image or any unrelated tag returned by the image-label filter.
+    const images = (await this.call(['image', 'ls', '--filter', `label=${this.filter}`, '--format', '{{.Repository}}:{{.Tag}}'], settings)).split(/\s+/).filter(Boolean)
+    const ownedTag = new RegExp(`^sw-action-${this.owner.slice(0, 16)}:[a-f0-9]{16}$`)
+    for (const tag of new Set(images)) {
+      if (!ownedTag.test(tag)) continue
+      const image = JSON.parse(await this.call(['image', 'inspect', tag], settings))[0]
+      requireThat(image.Config?.Labels?.[labelKey] === this.owner, 'Action image belongs to another allocation')
+      await this.call(['image', 'rm', tag], settings)
+    }
     return { state: {} }
   }
   async run(input) {
