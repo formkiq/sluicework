@@ -54,7 +54,23 @@ var ErrImageCooldown = errors.New("runner image is in startup cooldown")
 const ImageStartupCooldown = 5 * time.Minute
 
 var ErrUnavailable = errors.New("Spot runner could not become available")
+
+// ErrStartupFailed is also unavailable, but only reports a confirmed failure of
+// a launched VM before readiness. Pre-launch failures and Spot interruptions do
+// not consume the queue's startup retry budget.
+var ErrStartupFailed = fmt.Errorf("%w: confirmed VM startup failure", ErrUnavailable)
 var ErrNoCapacity = errors.New("requested Spot architecture has no capacity")
+
+func spotInterruption(reason string) bool {
+	return reason == "Server.SpotInstanceShutdown" || reason == "Server.SpotInstanceTermination"
+}
+
+func terminatedStartupError(a Allocation) error {
+	if a.InstanceID != "" && !a.LaunchUncertain && a.EndReason != "" && !spotInterruption(a.EndReason) {
+		return ErrStartupFailed
+	}
+	return ErrUnavailable
+}
 
 type Controller struct {
 	BackendID        string
@@ -333,7 +349,10 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			return a.Public(), false, e
 		}
 	}
-	if a.State == "rejected" || a.State == "terminating" || a.State == "terminated" {
+	if a.State == "terminated" {
+		return a.Public(), false, terminatedStartupError(a)
+	}
+	if a.State == "rejected" || a.State == "terminating" {
 		return a.Public(), false, ErrUnavailable
 	}
 	if a.InstanceID == "" {
@@ -349,11 +368,16 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 	if instance.State == "terminated" {
 		a.State = "terminated"
 		a.EndReason = instance.Reason
-		_ = c.update(ctx, a)
-		return a.Public(), false, ErrUnavailable
+		if e = c.update(ctx, a); e != nil {
+			return a.Public(), false, e
+		}
+		return a.Public(), false, terminatedStartupError(a)
 	}
 	if c.now().After(a.Created.Add(time.Duration(j.Policy.StartupMinutes)*time.Minute)) && a.State != "ready" {
-		return a.Public(), false, ErrUnavailable
+		if spotInterruption(instance.Reason) {
+			return a.Public(), false, ErrUnavailable
+		}
+		return a.Public(), false, ErrStartupFailed
 	}
 	if instance.State != "running" {
 		return a.Public(), false, nil
@@ -590,7 +614,7 @@ func (c *Controller) RecordStartupFailure(ctx context.Context, id string) error 
 			return err
 		}
 		allocation, found := state.Allocations[id]
-		if !found || allocation.InstanceID == "" || allocation.StartupFailed || allocation.State == "ready" || allocation.State == "busy" || allocation.EndReason == "Server.SpotInstanceShutdown" || allocation.EndReason == "Server.SpotInstanceTermination" {
+		if !found || allocation.InstanceID == "" || allocation.StartupFailed || allocation.State == "ready" || allocation.State == "busy" || spotInterruption(allocation.EndReason) {
 			return nil
 		}
 		now := c.now()

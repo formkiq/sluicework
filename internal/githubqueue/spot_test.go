@@ -10,15 +10,18 @@ import (
 )
 
 type fakeFleet struct {
-	startupFailure bool
-	imageCooldown  bool
-	retirePending  bool
-	alloc          map[string]spot.PublicAllocation
-	jobs           []spot.Job
-	ready          bool
-	disabled       bool
-	noCapacity     bool
-	retired        []string
+	startupFailure          bool
+	imageUnavailable        bool
+	bootInterruption        string
+	startupFailuresRecorded int
+	imageCooldown           bool
+	retirePending           bool
+	alloc                   map[string]spot.PublicAllocation
+	jobs                    []spot.Job
+	ready                   bool
+	disabled                bool
+	noCapacity              bool
+	retired                 []string
 }
 
 func (f *fakeFleet) Refresh(context.Context) error   { return nil }
@@ -36,14 +39,22 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 	if f.imageCooldown {
 		return spot.PublicAllocation{}, false, spot.ErrImageCooldown
 	}
+	if f.imageUnavailable {
+		return spot.PublicAllocation{}, false, spot.ErrUnavailable
+	}
 	if len(f.alloc) >= 3 {
 		return spot.PublicAllocation{}, false, spot.ErrCapacity
 	}
 	a := spot.PublicAllocation{ContainerModes: j.ContainerModes, Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
 	f.alloc[j.ID] = a
 	f.jobs = append(f.jobs, j)
-	if f.startupFailure {
+	if f.bootInterruption != "" {
+		a.State, a.EndReason = "terminated", f.bootInterruption
+		f.alloc[j.ID] = a
 		return a, false, spot.ErrUnavailable
+	}
+	if f.startupFailure {
+		return a, false, spot.ErrStartupFailed
 	}
 	if f.noCapacity {
 		a.State = "rejected"
@@ -52,6 +63,10 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 		return a, false, spot.ErrNoCapacity
 	}
 	return a, f.ready, nil
+}
+func (f *fakeFleet) RecordStartupFailure(context.Context, string) error {
+	f.startupFailuresRecorded++
+	return nil
 }
 func (f *fakeFleet) Allocation(_ context.Context, id string) (spot.PublicAllocation, bool, error) {
 	a, ok := f.alloc[id]

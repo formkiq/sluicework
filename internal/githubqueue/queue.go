@@ -679,18 +679,21 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, true, e.Store.Save(ctx, r)
 	}
 	if containerProfile && errors.Is(err, spot.ErrUnavailable) {
-		if recorder, ok := e.Fleet.(interface {
-			RecordStartupFailure(context.Context, string) error
-		}); ok && !interrupted(a.EndReason) {
-			if err := recorder.RecordStartupFailure(ctx, r.ID); err != nil {
-				return nil, true, err
+		r.State, r.Error = "waiting-spot", "Container provisioning unavailable; reconciling before retry within the accepted Spot window"
+		if errors.Is(err, spot.ErrStartupFailed) && a.InstanceID != "" && !interrupted(a.EndReason) {
+			if recorder, ok := e.Fleet.(interface {
+				RecordStartupFailure(context.Context, string) error
+			}); ok {
+				if err := recorder.RecordStartupFailure(ctx, r.ID); err != nil {
+					return nil, true, err
+				}
 			}
+			r.Spot.StartupFailures++
+			r.Error = "Container runner startup failed; reconciling before retry within the accepted Spot window"
 		}
-		r.Spot.StartupFailures++
-		// Failed readiness never starts a job. Reconcile the original VM and
-		// registration before retrying within the unchanged capacity window.
+		// Only confirmed VM startup failures consume the budget. All unavailable
+		// attempts still reconcile before retrying within the unchanged window.
 		r.Spot.CapacityRejected = true
-		r.State, r.Error = "waiting-spot", "Container runner startup failed; reconciling before retry within the accepted Spot window"
 		return nil, true, e.Store.Save(ctx, r)
 	}
 	if errors.Is(err, spot.ErrDisabled) || errors.Is(err, spot.ErrUnavailable) {

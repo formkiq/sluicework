@@ -53,10 +53,12 @@ retry within the original Spot window; fall back only after that window.
 A boot/readiness failure on a launched VM starts a persisted five-minute cooldown
 for that AMI across requests and controller/Lambda restarts. Already reserved
 allocations still reconcile normally; a replacement AMI has its own cooldown.
-Verified Spot interruptions do not quarantine the image. Each request permits at
-most two failed startup attempts, then waits without new launches until its
-original Spot deadline before hosted x86-64 fallback. Capacity rejection without
-a VM does not consume this startup budget. Once assigned,
+Only confirmed VM startup failures consume the per-request budget or quarantine
+the image. Pre-launch image/package unavailability, capacity rejection, verified
+boot-time Spot interruptions and unclassified termination do not consume it;
+they may retry after reconciliation within the original window. Each request
+permits at most two confirmed startup failures, then waits without new launches
+until its original Spot deadline before hosted x86-64 fallback. Once assigned,
 container-option, service-health or action failures fail the job without retrying
 it elsewhere. Existing source, artifact digest/target and deployment gates remain.
 

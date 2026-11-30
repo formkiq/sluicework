@@ -104,13 +104,80 @@ func TestBrokenContainerImageStopsReplacingWhileRetainingFullConfiguredWait(t *t
 			t.Fatal("broken image churned or bypassed original wait", minute, len(f.jobs))
 		}
 	}
-	if len(f.jobs) != 2 || len(f.retired) != 2 || s.rows["docker"].Spot.StartupFailures != 2 {
+	if len(f.jobs) != 2 || len(f.retired) != 2 || s.rows["docker"].Spot.StartupFailures != 2 || f.startupFailuresRecorded != 2 {
 		t.Fatal("retry budget or positive cleanup lost")
 	}
 	*n = deadline
 	tick(t, e)
 	if len(g.dispatches) != 1 || s.rows["docker"].Attempt.Target.Host != "cloud" || s.rows["docker"].Attempt.Target.Platform != "linux-x64" {
 		t.Fatal("budget caused early or wrong-architecture fallback")
+	}
+}
+
+func TestContainerTransientUnavailabilityDoesNotExhaustStartupBudget(t *testing.T) {
+	for _, reason := range []string{"image unavailable", "Server.SpotInstanceShutdown", "Server.SpotInstanceTermination"} {
+		t.Run(reason, func(t *testing.T) {
+			e, s, g, f, n := fleetFixture()
+			request := containerRequest(*n)
+			request.Policy.Execution.SpotQueueMinutes = 10
+			g.incoming = []Request{request}
+			if reason == "image unavailable" {
+				f.imageUnavailable = true
+			} else {
+				f.bootInterruption = reason
+			}
+			deadline := n.Add(10 * time.Minute)
+			for attempt := 0; attempt < MaxContainerStartupFailures; attempt++ {
+				tick(t, e)
+				r := s.rows[request.ID]
+				if r.Spot.StartupFailures != 0 || f.startupFailuresRecorded != 0 || len(g.dispatches) != 0 || !r.Spot.Deadline.Equal(deadline) {
+					t.Fatal("transient unavailability charged startup budget or changed wait", r.Spot)
+				}
+				*n = n.Add(time.Minute)
+			}
+			if f.imageUnavailable && len(f.jobs) != 0 {
+				t.Fatal("image unavailability launched a VM")
+			}
+			f.imageUnavailable, f.bootInterruption, f.ready = false, "", true
+			// Even a recoverable interruption must finish retiring the original
+			// allocation before replacement or fallback can be dispatched.
+			f.retirePending = true
+			before := len(f.jobs)
+			tick(t, e)
+			if len(f.jobs) != before || len(g.dispatches) != 0 {
+				t.Fatal("transient retry bypassed positive reconciliation")
+			}
+			f.retirePending = false
+			tick(t, e)
+			r := s.rows[request.ID]
+			if len(g.dispatches) != 1 || r.Attempt.Target.Host != "local" || r.Attempt.Target.Platform != "linux-x64" || r.Spot.StartupFailures != 0 || !r.Spot.Deadline.Equal(deadline) {
+				t.Fatal("recoverable request did not reach Spot before original deadline", r)
+			}
+			if f.startupFailuresRecorded != 0 {
+				t.Fatal("transient event quarantined the AMI")
+			}
+		})
+	}
+}
+
+func TestContainerTransientUnavailabilityStillFallsBackAtOriginalDeadline(t *testing.T) {
+	for _, reason := range []string{"image unavailable", "Server.SpotInstanceTermination"} {
+		t.Run(reason, func(t *testing.T) {
+			e, s, g, f, n := fleetFixture()
+			if reason == "image unavailable" {
+				f.imageUnavailable = true
+			} else {
+				f.bootInterruption = reason
+			}
+			g.incoming = []Request{containerRequest(*n)}
+			tick(t, e)
+			*n = s.rows["docker"].Spot.Deadline
+			tick(t, e)
+			r := s.rows["docker"]
+			if len(g.dispatches) != 1 || r.Attempt.Target.Host != "cloud" || r.Attempt.Target.Platform != "linux-x64" || r.Spot.StartupFailures != 0 || f.startupFailuresRecorded != 0 {
+				t.Fatal("transient event extended original window or changed fallback", r)
+			}
+		})
 	}
 }
 
