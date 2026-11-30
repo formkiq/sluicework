@@ -22,6 +22,9 @@ jobs:
           node-version: '22'
       - name: Verify native execution
         run: node scripts/sluicework/priority/execution.mjs "$EXECUTION_PLATFORM"
+      - name: Execute the shared rootless readiness regression
+        if: inputs.host == 'local'
+        run: python3 /usr/local/libexec/sluicework-docker/probe.py
       - name: Build and verify in the target AL2023 runtime
         run: bash examples/docker-spot/build.sh
       - name: Bundle verified output

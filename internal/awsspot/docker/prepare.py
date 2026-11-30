@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 
 ASSETS = Path('/usr/local/libexec/sluicework-docker')
@@ -27,16 +28,40 @@ def protected(file):
         raise ValueError('Docker image assets must be root-owned regular files')
 
 
-def decode_jit(value):
-    raw = json.loads(base64.b64decode(value, validate=True))
-    if set(raw) != {'.runner', '.credentials', '.credentials_rsaparams'}:
+def unique_json_fields(pairs):
+    result, seen = {}, set()
+    for key, value in pairs:
+        # The runner's settings reader is case-insensitive. Reject ambiguous
+        # duplicates before validating/overriding any protected setting.
+        if key.casefold() in seen:
+            raise ValueError('Ambiguous pinned runner JSON fields')
+        seen.add(key.casefold())
+        result[key] = value
+    return result
+
+
+def decode_jit(value, expected_name):
+    raw = json.loads(base64.b64decode(value, validate=True), object_pairs_hook=unique_json_fields)
+    if not isinstance(raw, dict) or set(raw) != {'.runner', '.credentials', '.credentials_rsaparams'} or any(not isinstance(content, str) for content in raw.values()):
         raise ValueError('Unsupported pinned runner JIT schema')
     decoded = {key: base64.b64decode(content, validate=True) for key, content in raw.items()}
-    settings = json.loads(decoded['.runner'])
-    if settings.get('ephemeral') is not True:
+    settings = json.loads(decoded['.runner'], object_pairs_hook=unique_json_fields)
+    if not isinstance(settings, dict):
+        raise ValueError('Unsupported pinned runner settings schema')
+    protected_names = {'Ephemeral', 'AgentName', 'DisableUpdate', 'WorkFolder'}
+    if any(key.casefold() in {name.casefold() for name in protected_names} and key not in protected_names for key in settings):
+        raise ValueError('Unsupported protected runner field casing')
+    # GitHub JIT grants encode the canonical Ephemeral field as the string
+    # "True". The pinned RunnerSettings also accepts its native JSON boolean.
+    # Do not use truthiness: "False", nonempty strings and numbers are unsafe.
+    ephemeral = settings.get('Ephemeral')
+    if not (ephemeral is True or (type(ephemeral) is str and ephemeral.casefold() == 'true')):
         raise ValueError('Docker runner must be ephemeral')
-    settings['disableUpdate'] = True
-    settings['workFolder'] = '/home/runner/work'
+    if type(expected_name) is not str or not expected_name or settings.get('AgentName') != expected_name:
+        raise ValueError('Listener JIT identity differs from its allocation')
+    settings['Ephemeral'] = True
+    settings['DisableUpdate'] = True
+    settings['WorkFolder'] = '/home/runner/work'
     decoded['.runner'] = json.dumps(settings).encode()
     return decoded
 
@@ -139,6 +164,96 @@ def validate_no_sudo(expected=None):
     return identity
 
 
+def daemon_config(data):
+    # The daemon is manually supervised, without a job-accessible user bus.
+    # Explicit cgroupfs selects Docker's rootless "none" cgroup driver instead
+    # of auto-selecting systemd and looking for an absent user slice. Container
+    # cgroup limits remain unsupported; VM sizing bounds host resources.
+    return {'hosts': ['unix:///run/sluicework-docker/docker.sock'], 'data-root': str(data),
+            'exec-opts': ['native.cgroupdriver=cgroupfs'], 'storage-driver': 'overlay2',
+            'features': {'containerd-snapshotter': False}, 'no-new-privileges': True,
+            'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'}}
+
+
+def diagnostic_excerpt(value, limit=4096, secrets=()):
+    if isinstance(value, bytes):
+        value = value.decode('utf-8', errors='replace')
+    value = str(value or '')
+    for secret in secrets:
+        if secret:
+            value = value.replace(secret, '[redacted]')
+    value = re.sub(r'[^\x20-\x7e\n\t]', '?', value)
+    lines = ['[redacted diagnostic line]' if re.search(
+        r'(?i)authorization|bearer|password|token|secret|credential|\bjit\b|private.?key', line)
+        else line for line in value.splitlines()]
+    return '\n'.join(lines)[-limit:]
+
+
+def wait_for_docker(command, timeout=90, *, clock=time.monotonic, sleep=time.sleep, execute=subprocess.run):
+    deadline = clock() + timeout
+    last_error = 'Docker info has not succeeded'
+    while (remaining := deadline - clock()) > 0:
+        try:
+            result = execute(command + ['/usr/bin/docker', 'info', '--format', '{{json .}}'],
+                             capture_output=True, text=True, timeout=min(5, remaining))
+            if result.returncode == 0 and clock() < deadline:
+                return
+            last_error = f'Docker info exited {result.returncode}: ' + diagnostic_excerpt(result.stderr or result.stdout)
+        except subprocess.TimeoutExpired as error:
+            last_error = 'Docker info call timed out: ' + diagnostic_excerpt(error.stderr or error.stdout)
+        remaining = deadline - clock()
+        if remaining > 0:
+            sleep(min(1, remaining))
+    raise RuntimeError('Rootless Docker readiness deadline expired; last probe: ' + last_error)
+
+
+def startup_failure(stage, error, secrets=(), *, path=Path('/var/log/sluicework-docker-startup-failure.json'), execute=subprocess.run):
+    # Retain a private report and emit only the bounded/redacted form into the
+    # private boot log before shutdown. Never include listener configuration,
+    # unfiltered journal output or any of this report in public queue receipts.
+    detail = str(error)
+    if isinstance(error, subprocess.CalledProcessError):
+        detail += '\n' + diagnostic_excerpt(error.stderr or error.stdout, secrets=secrets)
+    elif isinstance(error, subprocess.TimeoutExpired):
+        detail += '\n' + diagnostic_excerpt(error.stderr or error.stdout, secrets=secrets)
+    try:
+        journal = execute(['/usr/bin/journalctl', '--unit=sluicework-rootless-docker.service',
+                           '--no-pager', '--output=cat', '--lines=80'],
+                          capture_output=True, text=True, timeout=5)
+        logs = journal.stdout if journal.returncode == 0 else journal.stderr
+    except (OSError, subprocess.SubprocessError):
+        logs = 'Daemon journal unavailable'
+    report = {'stage': stage, 'probeError': diagnostic_excerpt(detail, secrets=secrets),
+              'daemonLog': diagnostic_excerpt(logs, limit=8192, secrets=secrets)}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as output:
+        json.dump(report, output, ensure_ascii=True)
+    print(json.dumps({'dockerStartupFailure': report}, ensure_ascii=True), file=sys.stderr, flush=True)
+
+
+def configure_workspace_access():
+    # The pinned listener enumerates every workspace parent, not just traverses
+    # it. Grant only this named identity read/execute on the job home. Do not
+    # grant home writes, recursive/default home access or shared group membership.
+    Path('/home/runner').chmod(0o711)
+    run('/usr/bin/setfacl', '-m', 'u:sluicework-agent:r-x', '/home/runner')
+    run('/usr/bin/setfacl', '-m', 'u:sluicework-agent:rwx,d:u:sluicework-agent:rwx', '/home/runner/work')
+    # Probe the effective permissions as the listener before it can connect.
+    # No output, secret paths, user services or privilege elevation are needed.
+    code = '''import os,sys
+from pathlib import Path
+directory=Path(sys.argv[1])
+while True:
+    with os.scandir(directory) as entries:
+        next(entries,None)
+    if directory.parent==directory:
+        break
+    directory=directory.parent
+'''
+    run('/usr/sbin/runuser', '-u', 'sluicework-agent', '--', '/usr/bin/setpriv', '--no-new-privs',
+        '--', '/usr/bin/python3', '-I', '-c', code, '/home/runner/work')
+
+
 def main():
     assert os.getuid() == 0
     c = json.loads(Path('/run/sluicework-spot/config.json').read_text())
@@ -181,9 +296,7 @@ def main():
             raise ValueError('Runner runtime must not contain symlinks')
         os.chown(path, 0, 0)
         os.chmod(path, 0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
-    decoded = decode_jit(c['jit'])
-    if json.loads(decoded['.runner']).get('agentName') != c['label']:
-        raise ValueError('Listener JIT identity differs from its allocation')
+    decoded = decode_jit(c['jit'], c['label'])
     for name, content in decoded.items():
         file = LISTENER/name
         file.write_bytes(content)
@@ -200,11 +313,7 @@ def main():
     for directory in (WORKER/'_diag', Path('/home/runner/tmp'), Path('/home/runner/work'), Path('/run/sluicework-docker')):
         directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         os.chown(directory, job.pw_uid, job.pw_gid)
-    # Listener may traverse and manage work, but its secrets never live there.
-    Path('/home/runner').chmod(0o711)
-    # Named ACLs share work without placing the job in the listener group or
-    # creating listener-group files through SGID directory inheritance.
-    run('/usr/bin/setfacl', '-m', 'u:sluicework-agent:rwx,d:u:sluicework-agent:rwx', '/home/runner/work')
+    configure_workspace_access()
     private = Path('/var/lib/sluicework-agent')
     private.mkdir(mode=0o700, exist_ok=True)
     os.chown(private, agent.pw_uid, agent.pw_gid)
@@ -231,23 +340,23 @@ def main():
     os.chown(data, job.pw_uid, job.pw_gid)
     data.chmod(0o700)
     config = Path('/etc/sluicework/docker-daemon.json')
-    config.write_text(json.dumps({'hosts': ['unix:///run/sluicework-docker/docker.sock'], 'data-root': str(data), 'storage-driver': 'overlay2', 'features': {'containerd-snapshotter': False}, 'no-new-privileges': True, 'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'}}))
+    config.write_text(json.dumps(daemon_config(data)))
     config.chmod(0o644)
     service = Path('/etc/systemd/system/sluicework-rootless-docker.service')
     service.write_text('[Unit]\nDescription=Sluicework private rootless Docker supervisor\n[Service]\nType=simple\nExecStart=/usr/local/libexec/sluicework-docker/daemon.sh\nRestart=no\nKillMode=control-group\nTimeoutStopSec=15\nLimitCORE=0\nUMask=0077\n')
     run('/usr/bin/systemctl', 'daemon-reload')
-    run('/usr/bin/systemctl', 'start', 'sluicework-rootless-docker.service')
     command = ['/usr/sbin/runuser', '-u', 'runner', '--', '/usr/bin/setpriv', '--no-new-privs', '--', '/usr/bin/env', '-i', 'HOME=/home/runner', 'PATH=/usr/local/bin:/usr/bin:/bin', 'DOCKER_HOST=unix:///run/sluicework-docker/docker.sock']
-    ready = False
-    for _ in range(30):
-        if subprocess.run(command+['/usr/bin/docker', 'info'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0:
-            ready = True
-            break
-        time.sleep(1)
-    if not ready:
-        raise ValueError('Rootless Docker did not become ready')
-    result = run(*command, '/usr/bin/python3', str(ASSETS/'probe.py'), capture_output=True, text=True, timeout=180)
-    report = json.loads(result.stdout)
+    stage = 'daemon-start'
+    try:
+        run('/usr/bin/systemctl', 'start', 'sluicework-rootless-docker.service')
+        stage = 'docker-info'
+        wait_for_docker(command)
+        stage = 'job-identity-container-probe'
+        result = run(*command, '/usr/bin/python3', str(ASSETS/'probe.py'), capture_output=True, text=True, timeout=180)
+        report = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as error:
+        startup_failure(stage, error, secrets=(c['jit'],))
+        raise RuntimeError('Rootless Docker startup failed; inspect root-only /var/log/sluicework-docker-startup-failure.json') from None
     report['imageVersion'] = c['imageVersion']
     report.update({key: manifest[key] for key in ('sudoVersion', 'sudoPackageVersion')})
     Path('/var/log/sluicework-docker-readiness.json').write_text(json.dumps(report))

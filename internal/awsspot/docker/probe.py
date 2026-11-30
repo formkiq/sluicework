@@ -20,6 +20,17 @@ def check_info(info, expected):
         raise ValueError('Expected the pinned rootless Docker server')
     if info.get('DockerRootDir') != '/var/lib/sluicework-docker/data':
         raise ValueError('Docker data is outside its disposable disk')
+    if info.get('CgroupDriver') != 'none' or str(info.get('CgroupVersion')) != '2':
+        raise ValueError('Expected manually supervised rootless Docker without cgroup enforcement on cgroup v2')
+    if info.get('Driver') != 'overlay2':
+        raise ValueError('Docker storage differs from the reviewed overlay2 profile')
+
+
+def write_probe_context(directory, binary):
+    # write_bytes creates a fresh non-executable file. Make the IMAGE mode
+    # explicit so readiness does not depend on the host's source mode/umask.
+    (directory/'probe').write_bytes(binary)
+    (directory/'Dockerfile').write_text('FROM scratch\nCOPY --chmod=0555 probe /probe\nENTRYPOINT ["/probe"]\n')
 
 
 def main():
@@ -43,8 +54,7 @@ def main():
     with tempfile.TemporaryDirectory(dir='/home/runner/tmp') as temp:
         directory = Path(temp)
         binary = Path('/usr/local/share/sluicework/docker-probe').read_bytes()
-        (directory/'probe').write_bytes(binary)
-        (directory/'Dockerfile').write_text('FROM scratch\nCOPY probe /probe\nENTRYPOINT ["/probe"]\n')
+        write_probe_context(directory, binary)
         image, container = 'sluicework-readiness:v1', 'sluicework-readiness'
         try:
             docker('build', '--network=none', '--tag', image, temp)
@@ -57,7 +67,7 @@ def main():
         finally:
             subprocess.run(['/usr/bin/docker', 'rm', '-f', container], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
             subprocess.run(['/usr/bin/docker', 'image', 'rm', '-f', image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-    print(json.dumps({'profile': 'x64-docker', 'capability': 'docker-shell-v1', 'dockerVersion': info['ServerVersion'], 'platform': 'linux-x64', 'credentialIsolation': 'separate-uid-v1', 'containerCredentialIsolation': True, 'containerMetadataBlocked': True}))
+    print(json.dumps({'profile': 'x64-docker', 'capability': 'docker-shell-v1', 'dockerVersion': info['ServerVersion'], 'cgroupDriver': info['CgroupDriver'], 'cgroupVersion': str(info['CgroupVersion']), 'storageDriver': info['Driver'], 'platform': 'linux-x64', 'credentialIsolation': 'separate-uid-v1', 'containerCredentialIsolation': True, 'containerMetadataBlocked': True}))
 
 
 if __name__ == '__main__':

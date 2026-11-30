@@ -80,7 +80,7 @@ jobs:
         timeout-minutes: 8
         env:
           SLUICEWORK_TEST_SPOT_BOOTSTRAP: '1'
-        run: go test -count=1 -buildvcs=false ./internal/awsspot -run 'TestUbuntuBootstrap(PrivilegesAndMetadataFirewall|WorkerCredentialIsolation|DockerIdentityPolicy)' -v
+        run: go test -count=1 -buildvcs=false ./internal/awsspot -run 'TestUbuntuBootstrap(PrivilegesAndMetadataFirewall|WorkerCredentialIsolation|DockerIdentityPolicy|DockerProbeExecutable)' -v
       - name: Validate isolated Open WebUI runtime and dependency advisories
         timeout-minutes: 12
         run: bash packaging/macos/tests/open_webui_runtime_test.sh

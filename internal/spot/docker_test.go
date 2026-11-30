@@ -30,7 +30,7 @@ func TestDockerProfileRequiresItsReviewedImageAndCapability(t *testing.T) {
 	}
 }
 func TestDockerImageRejectsWrongOwnerVersionOrUnboundedDisk(t *testing.T) {
-	for _, mode := range []string{"owner", "version", "disk"} {
+	for _, mode := range []string{"owner", "version", "previous image", "disk"} {
 		c, _, _, _, _ := fixture(t)
 		c.Infrastructure.DockerImage = &Image{ID: "ami-00000000000000003", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: DockerImageVersion}
 		switch mode {
@@ -38,6 +38,8 @@ func TestDockerImageRejectsWrongOwnerVersionOrUnboundedDisk(t *testing.T) {
 			c.Infrastructure.DockerImage.OwnerID = "099720109477"
 		case "version":
 			c.Infrastructure.DockerImage.Version = "unreviewed"
+		case "previous image":
+			c.Infrastructure.DockerImage.Version = "ubuntu24.04-docker29.10.1-v5"
 		case "disk":
 			c.Infrastructure.VolumeGiB = 16
 		}

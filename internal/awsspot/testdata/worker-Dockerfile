@@ -1,7 +1,8 @@
 FROM ubuntu:24.04
-RUN apt-get update -qq && apt-get install -y --no-install-recommends build-essential python3 passwd util-linux \
+RUN apt-get update -qq && apt-get install -y --no-install-recommends build-essential python3 passwd util-linux acl \
     && rm -rf /var/lib/apt/lists/*
 COPY worker-launch.c /fixture/worker-launch.c
 COPY worker-boundary-probe.py /fixture/worker-boundary-probe.py
+COPY prepare.py /fixture/prepare.py
 RUN cc -O2 -Wall -Wextra -Werror -D_FORTIFY_SOURCE=3 -fstack-protector-strong -fPIE -pie -Wl,-z,relro,-z,now -o /fixture/worker-launch /fixture/worker-launch.c
 ENTRYPOINT ["python3", "/fixture/worker-boundary-probe.py"]

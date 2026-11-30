@@ -4,7 +4,7 @@
 # elevate only during this separate startup, never in the job's NNP process.
 set -Eeuo pipefail
 exec /usr/sbin/runuser -u runner -- /usr/bin/env -i \
-  HOME=/home/runner PATH=/usr/local/bin:/usr/bin:/bin \
+  HOME=/home/runner PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   TMPDIR=/home/runner/tmp XDG_RUNTIME_DIR=/run/sluicework-docker \
   DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns \
   DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=true \
