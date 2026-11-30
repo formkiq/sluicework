@@ -1,0 +1,5 @@
+FROM ubuntu:24.04
+RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 sudo passwd \
+    && rm -rf /var/lib/apt/lists/*
+COPY prepare.py bake.sh identity-live.py /fixture/
+ENTRYPOINT ["python3", "/fixture/identity-live.py"]

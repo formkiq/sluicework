@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import shutil
 import stat
 import subprocess
@@ -40,6 +41,91 @@ def decode_jit(value):
     return decoded
 
 
+SUBORDINATE_START = 231072
+SUBORDINATE_COUNT = 65536
+SUDO_VERSION = '1.9.15p5'
+
+
+def subordinate_entries(content):
+    entries = []
+    for line in content.splitlines():
+        if not line or line.startswith('#'):
+            continue
+        fields = line.split(':')
+        if len(fields) != 3 or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\$?', fields[0]) or not all(re.fullmatch(r'[0-9]+', value) for value in fields[1:]):
+            raise ValueError('Malformed subordinate identity mapping')
+        owner, start, count = fields[0], int(fields[1]), int(fields[2])
+        if count <= 0 or start + count > 2**32 - 1:
+            raise ValueError('Invalid subordinate identity extent')
+        entries.append((owner, start, count))
+    return entries
+
+
+def overlaps_runner(start, count):
+    return max(start, SUBORDINATE_START) < min(start + count, SUBORDINATE_START + SUBORDINATE_COUNT)
+
+
+def subordinate_content(file, allow_missing=False):
+    if file.is_symlink():
+        raise ValueError('Subordinate identity files must not be symlinks')
+    try:
+        return file.read_text(encoding='ascii')
+    except FileNotFoundError:
+        if allow_missing:
+            return ''
+        raise ValueError('Missing subordinate identity mapping')
+
+
+def reserve_subordinate_ids(directory=Path('/etc')):
+    # Inspect BOTH files before changing either. Existing ownership, including
+    # a stale runner entry on a supposedly clean builder, must not be erased.
+    contents = {directory/name: subordinate_content(directory/name, allow_missing=True) for name in ('subuid', 'subgid')}
+    for content in contents.values():
+        for owner, start, count in subordinate_entries(content):
+            if owner == 'runner' or overlaps_runner(start, count):
+                raise ValueError('Subordinate identity range is already assigned')
+    for file, content in contents.items():
+        file.write_text(content.rstrip('\n') + ('\n' if content else '') + f'runner:{SUBORDINATE_START}:{SUBORDINATE_COUNT}\n', encoding='ascii')
+
+
+def validate_subordinate_ids(directory=Path('/etc')):
+    for name in ('subuid', 'subgid'):
+        entries = subordinate_entries(subordinate_content(directory/name))
+        if [entry for entry in entries if entry[0] == 'runner'] != [('runner', SUBORDINATE_START, SUBORDINATE_COUNT)]:
+            raise ValueError('Unexpected rootless UID/GID mapping')
+        if any(owner != 'runner' and overlaps_runner(start, count) for owner, start, count in entries):
+            raise ValueError('Another account overlaps the rootless UID/GID mapping')
+
+
+def policy_command(args):
+    # Never inherit locale, sudo configuration overrides or loader variables.
+    result = subprocess.run(args, capture_output=True, text=True, timeout=10,
+                            env={'LC_ALL': 'C', 'LANG': 'C', 'HOME': '/root', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'})
+    if result.returncode != 0 or result.stderr:
+        raise ValueError('Cannot verify local sudo policy')
+    return result.stdout
+
+
+def validate_no_sudo(expected=None):
+    version = policy_command(['/usr/bin/sudo', '--version']).splitlines()
+    package = policy_command(['/usr/bin/dpkg-query', '-W', '-f=${Version}', 'sudo'])
+    if not version or version[0] != 'Sudo version ' + SUDO_VERSION or not re.fullmatch(r'(?:[0-9]+:)?1\.9\.15p5-[A-Za-z0-9.+~]+', package):
+        raise ValueError('Unqualified sudo version or Ubuntu package revision')
+    identity = {'sudoVersion': SUDO_VERSION, 'sudoPackageVersion': package}
+    if expected is not None and any(expected.get(key) != value for key, value in identity.items()):
+        raise ValueError('Sudo package differs from the reviewed image manifest')
+    policy_command(['/usr/sbin/visudo', '-c'])
+    for account in ('runner', 'sluicework-agent'):
+        output = policy_command(['/usr/bin/sudo', '-n', '-l', '-U', account])
+        # A successful listing can explicitly deny access and return zero.
+        # Require that one complete C-locale line for the queried account;
+        # grants, mixed output, errors and unknown formats all fail closed.
+        denial = r'User ' + re.escape(account) + r' is not allowed to run sudo on [A-Za-z0-9][A-Za-z0-9_.-]{0,252}\.\n'
+        if not re.fullmatch(denial, output):
+            raise ValueError('Account lacks an explicit recognized sudo denial')
+    return identity
+
+
 def main():
     assert os.getuid() == 0
     c = json.loads(Path('/run/sluicework-spot/config.json').read_text())
@@ -61,17 +147,11 @@ def main():
     if hashlib.sha256(Path('/usr/local/share/sluicework/docker-probe').read_bytes()).hexdigest() != manifest.get('probeSHA256'):
         raise ValueError('Docker readiness probe differs from baked manifest')
     job, agent = pwd.getpwnam('runner'), pwd.getpwnam('sluicework-agent')
-    if not job.pw_uid or not agent.pw_uid or job.pw_uid == agent.pw_uid or not job.pw_gid or not agent.pw_gid or job.pw_gid == agent.pw_gid or 231072 <= agent.pw_uid < 296608 or 231072 <= agent.pw_gid < 296608 or helper.stat().st_gid != agent.pw_gid or stat.S_IMODE(helper.stat().st_mode) != 0o4750:
+    if not job.pw_uid or not agent.pw_uid or job.pw_uid == agent.pw_uid or not job.pw_gid or not agent.pw_gid or job.pw_gid == agent.pw_gid or any(SUBORDINATE_START <= value < SUBORDINATE_START + SUBORDINATE_COUNT for value in (job.pw_uid, job.pw_gid, agent.pw_uid, agent.pw_gid)) or helper.stat().st_gid != agent.pw_gid or stat.S_IMODE(helper.stat().st_mode) != 0o4750:
         raise ValueError('Invalid listener/job isolation identities or helper permissions')
     # No UID that can start processes outside NNP may have a sudo policy.
-    for user in ('runner', 'sluicework-agent'):
-        result = subprocess.run(['/usr/bin/sudo', '-n', '-l', '-U', user], capture_output=True, timeout=10)
-        if result.returncode == 0:
-            raise ValueError('Runner image retains a sudo policy')
-    for filename in ('/etc/subuid', '/etc/subgid'):
-        entries = [line.split(':') for line in Path(filename).read_text().splitlines() if line.startswith('runner:')]
-        if len(entries) != 1 or entries[0][1:] != ['231072', '65536']:
-            raise ValueError('Unexpected rootless UID/GID mapping')
+    validate_no_sudo(manifest)
+    validate_subordinate_ids()
     for service in ('docker.service', 'docker.socket', 'containerd.service'):
         run('/usr/bin/systemctl', 'mask', '--now', service)
     if Path('/run/docker.sock').exists():
@@ -156,6 +236,7 @@ def main():
     result = run(*command, '/usr/bin/python3', str(ASSETS/'probe.py'), capture_output=True, text=True, timeout=180)
     report = json.loads(result.stdout)
     report['imageVersion'] = c['imageVersion']
+    report.update({key: manifest[key] for key in ('sudoVersion', 'sudoPackageVersion')})
     Path('/var/log/sluicework-docker-readiness.json').write_text(json.dumps(report))
     print(json.dumps(report), flush=True)
     # The listener starts from private files; no JIT secret in argv/environment.

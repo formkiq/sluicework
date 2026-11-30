@@ -41,22 +41,17 @@ for service in docker.service docker.socket containerd.service; do systemctl mas
 [[ ! -S /run/docker.sock ]]
 for user in runner sluicework-agent; do
   if ! id "$user" >/dev/null 2>&1; then
-    if [[ $user == runner ]]; then useradd --create-home --shell /bin/bash "$user"
-    else useradd --create-home --home-dir /var/lib/sluicework-agent --shell /usr/sbin/nologin "$user"; fi
+    if [[ $user == runner ]]; then useradd --system --user-group --create-home --home-dir /home/runner --shell /bin/bash "$user"
+    else useradd --system --user-group --create-home --home-dir /var/lib/sluicework-agent --shell /usr/sbin/nologin "$user"; fi
   fi
   [[ $(id -u "$user") != 0 ]]
   usermod --gid "$user" --groups '' "$user"
   passwd --lock "$user"
 done
 # A fixed disjoint range, never root or the listener's host identity.
-python3 - <<'PY'
-from pathlib import Path
-for filename in ('/etc/subuid','/etc/subgid'):
- p=Path(filename); rows=[line for line in p.read_text().splitlines() if not line.startswith('runner:')]
- for line in rows:
-  _,start,count=line.split(':');start,count=int(start),int(count)
-  if max(start,231072)<min(start+count,296608):raise SystemExit('Subordinate identity range overlaps another account')
- p.write_text('\n'.join(rows+['runner:231072:65536'])+'\n')
+python3 - "$source_root/internal/awsspot/docker/prepare.py" <<'PY'
+import runpy,sys
+runpy.run_path(sys.argv[1])['reserve_subordinate_ids']()
 PY
 install -d -m 0755 "$asset_root" /usr/local/share/sluicework /etc/sluicework
 for file in prepare.py probe.py daemon.sh deny-containers.js worker-launch.c probe.c bootstrap.py listen.py; do
@@ -69,14 +64,15 @@ chown root:sluicework-agent "$asset_root/worker-launch"
 chmod 4750 "$asset_root/worker-launch"
 cc -static -O2 -Wall -Wextra -Werror -o /usr/local/share/sluicework/docker-probe "$asset_root/probe.c"
 chmod 0555 /usr/local/share/sluicework/docker-probe
-python3 - <<'PY'
-import hashlib,json
+python3 - "$source_root/internal/awsspot/docker/prepare.py" <<'PY'
+import hashlib,json,runpy,sys
 from pathlib import Path
 assets=Path('/usr/local/libexec/sluicework-docker')
-m={'version':'ubuntu24.04-docker29.10.1-v1','dockerVersion':'29.10.1','runnerVersion':'2.338.2','workerProtocol':'anonymous-pipe-spawnclient-v1','probeSHA256':hashlib.sha256(Path('/usr/local/share/sluicework/docker-probe').read_bytes()).hexdigest(),'workerLaunchSHA256':hashlib.sha256((assets/'worker-launch').read_bytes()).hexdigest()}
+m={'version':'ubuntu24.04-docker29.10.1-v2','dockerVersion':'29.10.1','runnerVersion':'2.338.2','workerProtocol':'anonymous-pipe-spawnclient-v1','probeSHA256':hashlib.sha256(Path('/usr/local/share/sluicework/docker-probe').read_bytes()).hexdigest(),'workerLaunchSHA256':hashlib.sha256((assets/'worker-launch').read_bytes()).hexdigest()}
+m.update(runpy.run_path(sys.argv[1])['validate_no_sudo']())
 p=Path('/etc/sluicework/docker-image.json');p.write_text(json.dumps(m)+'\n');p.chmod(0o644)
 PY
 systemctl daemon-reload
 # Package-supplied rootlesskit AppArmor policy is retained. No global AppArmor,
 # user-namespace, or host networking restriction is disabled by this recipe.
-printf 'Prepared reviewed image version ubuntu24.04-docker29.10.1-v1; bake and tag a private AMI before enabling its profile.\n'
+printf 'Prepared reviewed image version ubuntu24.04-docker29.10.1-v2; bake and tag a private AMI before enabling its profile.\n'
