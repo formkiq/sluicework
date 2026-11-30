@@ -88,3 +88,65 @@ func TestContainerStartupFailureReconcilesBeforeRetryAndRetainsOriginalWindow(t 
 		t.Fatal("startup failure did not fall back after original window", r)
 	}
 }
+
+func TestBrokenContainerImageStopsReplacingWhileRetainingFullConfiguredWait(t *testing.T) {
+	e, s, g, f, n := fleetFixture()
+	f.startupFailure = true
+	request := containerRequest(*n)
+	request.Policy.Execution.SpotQueueMinutes = 10
+	g.incoming = []Request{request}
+	tick(t, e)
+	deadline := s.rows["docker"].Spot.Deadline
+	for minute := 1; minute < 10; minute++ {
+		*n = n.Add(time.Minute)
+		tick(t, e)
+		if len(g.dispatches) != 0 || len(f.jobs) > MaxContainerStartupFailures || !s.rows["docker"].Spot.Deadline.Equal(deadline) {
+			t.Fatal("broken image churned or bypassed original wait", minute, len(f.jobs))
+		}
+	}
+	if len(f.jobs) != 2 || len(f.retired) != 2 || s.rows["docker"].Spot.StartupFailures != 2 {
+		t.Fatal("retry budget or positive cleanup lost")
+	}
+	*n = deadline
+	tick(t, e)
+	if len(g.dispatches) != 1 || s.rows["docker"].Attempt.Target.Host != "cloud" || s.rows["docker"].Attempt.Target.Platform != "linux-x64" {
+		t.Fatal("budget caused early or wrong-architecture fallback")
+	}
+}
+
+func TestImageCooldownPreservesDeadlineWithoutAllocatingAndCleanupRemainsRequired(t *testing.T) {
+	t.Run("cooldown", func(t *testing.T) {
+		e, s, g, f, n := fleetFixture()
+		f.imageCooldown = true
+		g.incoming = []Request{containerRequest(*n)}
+		tick(t, e)
+		deadline := s.rows["docker"].Spot.Deadline
+		*n = n.Add(time.Minute)
+		tick(t, e)
+		if len(f.jobs) != 0 || len(g.dispatches) != 0 || !s.rows["docker"].Spot.Deadline.Equal(deadline) {
+			t.Fatal("cooldown launched or changed wait")
+		}
+		*n = deadline
+		tick(t, e)
+		if len(g.dispatches) != 1 || s.rows["docker"].Attempt.Target.Platform != "linux-x64" {
+			t.Fatal("cooldown lost same-architecture fallback")
+		}
+	})
+	t.Run("unconfirmed retirement", func(t *testing.T) {
+		e, _, g, f, n := fleetFixture()
+		f.startupFailure = true
+		g.incoming = []Request{containerRequest(*n)}
+		tick(t, e)
+		f.retirePending = true
+		*n = n.Add(10 * time.Minute)
+		tick(t, e)
+		if len(g.dispatches) != 0 || len(f.jobs) != 1 {
+			t.Fatal("startup fallback bypassed original cleanup")
+		}
+		f.retirePending = false
+		tick(t, e)
+		if len(g.dispatches) != 1 {
+			t.Fatal("verified retirement did not allow expired-window fallback")
+		}
+	})
+}

@@ -49,6 +49,10 @@ type Registrations interface {
 // always requires idempotent reconciliation with the original launch spec.
 var ErrLaunchRejected = errors.New("Spot capacity request was rejected")
 var ErrRegistrationRejected = errors.New("Spot runner registration was rejected before creation")
+var ErrImageCooldown = errors.New("runner image is in startup cooldown")
+
+const ImageStartupCooldown = 5 * time.Minute
+
 var ErrUnavailable = errors.New("Spot runner could not become available")
 var ErrNoCapacity = errors.New("requested Spot architecture has no capacity")
 
@@ -137,6 +141,9 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		image, e := c.Infrastructure.ImageForProfile(profile)
 		if e != nil {
 			return Allocation{}, ErrUnavailable
+		}
+		if c.now().Before(state.ImageCooldowns[image.ID]) {
+			return Allocation{}, ErrImageCooldown
 		}
 		identity := c.BackendID + ":" + j.ID
 		if j.CapacityAttempt > 0 {
@@ -569,4 +576,47 @@ func (c *Controller) Observe(ctx context.Context, id string) (PublicAllocation, 
 	}
 
 	return a.Public(), true, nil
+}
+
+// RecordStartupFailure persists an AMI-wide cooldown before its failed allocation
+// is retired. Existing allocations remain observable; only new launches wait.
+// The key comes from the original immutable spec, never current configuration.
+func (c *Controller) RecordStartupFailure(ctx context.Context, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for tries := 0; tries < 8; tries++ {
+		state, err := c.Store.Load(ctx)
+		if err != nil {
+			return err
+		}
+		allocation, found := state.Allocations[id]
+		if !found || allocation.InstanceID == "" || allocation.StartupFailed || allocation.State == "ready" || allocation.State == "busy" || allocation.EndReason == "Server.SpotInstanceShutdown" || allocation.EndReason == "Server.SpotInstanceTermination" {
+			return nil
+		}
+		now := c.now()
+		for image, until := range state.ImageCooldowns {
+			if !now.Before(until) {
+				delete(state.ImageCooldowns, image)
+			}
+		}
+		if state.ImageCooldowns == nil {
+			state.ImageCooldowns = map[string]time.Time{}
+		}
+		image := allocation.Spec.ImageID
+		if len(state.ImageCooldowns) >= 64 && state.ImageCooldowns[image].IsZero() {
+			return errors.New("runner image cooldown inventory exceeds its bound")
+		}
+		until := now.Add(ImageStartupCooldown)
+		if until.After(state.ImageCooldowns[image]) {
+			state.ImageCooldowns[image] = until
+		}
+		allocation.StartupFailed = true
+		state.Allocations[id] = allocation
+		if err = c.Store.Save(ctx, &state); errors.Is(err, ErrConflict) {
+			continue
+		} else {
+			return err
+		}
+	}
+	return ErrConflict
 }

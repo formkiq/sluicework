@@ -194,3 +194,7 @@ func (f *Fleet) Heartbeat(ctx context.Context) error {
 	}
 	return f.Publish(ctx, f.HeartbeatSHA, f.AppID)
 }
+
+func (f *Fleet) RecordStartupFailure(ctx context.Context, id string) error {
+	return f.Controller.RecordStartupFailure(ctx, id)
+}

@@ -49,7 +49,14 @@ capacity, the Mac, or another architecture cannot satisfy these requests. Spot
 uses its configured capacity window; full/unavailable capacity falls back to
 hosted `ubuntu-24.04` x86-64 when policy permits. All profiles share the configurable
 fleet cap. A failed image/daemon preflight is startup failure: reconcile it before any
-retry within the original Spot window; fall back only after that window. Once assigned,
+retry within the original Spot window; fall back only after that window.
+A boot/readiness failure on a launched VM starts a persisted five-minute cooldown
+for that AMI across requests and controller/Lambda restarts. Already reserved
+allocations still reconcile normally; a replacement AMI has its own cooldown.
+Verified Spot interruptions do not quarantine the image. Each request permits at
+most two failed startup attempts, then waits without new launches until its
+original Spot deadline before hosted x86-64 fallback. Capacity rejection without
+a VM does not consume this startup budget. Once assigned,
 container-option, service-health or action failures fail the job without retrying
 it elsewhere. Existing source, artifact digest/target and deployment gates remain.
 

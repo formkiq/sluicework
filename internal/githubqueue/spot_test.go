@@ -11,6 +11,8 @@ import (
 
 type fakeFleet struct {
 	startupFailure bool
+	imageCooldown  bool
+	retirePending  bool
 	alloc          map[string]spot.PublicAllocation
 	jobs           []spot.Job
 	ready          bool
@@ -30,6 +32,9 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 	}
 	if a, ok := f.alloc[j.ID]; ok {
 		return a, f.ready, nil
+	}
+	if f.imageCooldown {
+		return spot.PublicAllocation{}, false, spot.ErrImageCooldown
 	}
 	if len(f.alloc) >= 3 {
 		return spot.PublicAllocation{}, false, spot.ErrCapacity
@@ -54,6 +59,9 @@ func (f *fakeFleet) Allocation(_ context.Context, id string) (spot.PublicAllocat
 }
 func (f *fakeFleet) Retire(_ context.Context, id string) (bool, error) {
 	f.retired = append(f.retired, id)
+	if f.retirePending {
+		return false, nil
+	}
 	delete(f.alloc, id)
 	return true, nil
 }

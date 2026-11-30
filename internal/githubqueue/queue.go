@@ -120,7 +120,10 @@ type Attempt struct {
 	CancelAt        time.Time `json:"cancelAt,omitempty"`
 }
 
+const MaxContainerStartupFailures = 2
+
 type SpotClaim struct {
+	StartupFailures  int                    `json:"startupFailures,omitempty"`
 	Deadline         time.Time              `json:"deadline,omitempty"`
 	CapacityAttempt  int                    `json:"capacityAttempt,omitempty"`
 	CapacityRejected bool                   `json:"capacityRejected,omitempty"`
@@ -638,6 +641,10 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 	}
 	// A persisted queue deadline applies only before a VM has been reserved.
 	containerProfile := r.Policy.Spot.Profile == spot.ContainerProfile
+	if r.Spot.Allocation == nil && containerProfile && r.Spot.StartupFailures >= MaxContainerStartupFailures && now.Before(capacityDeadline) {
+		r.State, r.Error = "waiting-spot", "Container startup retry limit reached; retaining the accepted Spot wait before hosted fallback"
+		return nil, true, e.Store.Save(ctx, r)
+	}
 	if r.Spot.Allocation == nil && containerProfile && fleetErr != nil && now.Before(capacityDeadline) {
 		r.State, r.Error = "waiting-spot", "Container runner provisioning is unavailable; retaining the accepted Spot window"
 		return nil, true, e.Store.Save(ctx, r)
@@ -662,12 +669,24 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		r.State, r.Error = "waiting-spot", "Waiting for Spot capacity on the requested architecture"
 		return nil, true, e.Store.Save(ctx, r)
 	}
+	if errors.Is(err, spot.ErrImageCooldown) {
+		r.State, r.Error = "waiting-spot", "Runner image startup cooldown; retaining the accepted Spot wait before hosted fallback"
+		return nil, true, e.Store.Save(ctx, r)
+	}
 	if errors.Is(err, spot.ErrCapacity) {
 		r.State = "waiting-spot"
 		r.Error = "Waiting for a shared Spot runner slot within the configured fleet limit"
 		return nil, true, e.Store.Save(ctx, r)
 	}
 	if containerProfile && errors.Is(err, spot.ErrUnavailable) {
+		if recorder, ok := e.Fleet.(interface {
+			RecordStartupFailure(context.Context, string) error
+		}); ok && !interrupted(a.EndReason) {
+			if err := recorder.RecordStartupFailure(ctx, r.ID); err != nil {
+				return nil, true, err
+			}
+		}
+		r.Spot.StartupFailures++
 		// Failed readiness never starts a job. Reconcile the original VM and
 		// registration before retrying within the unchanged capacity window.
 		r.Spot.CapacityRejected = true

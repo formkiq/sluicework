@@ -59,6 +59,7 @@ type LaunchSpec struct {
 	JIT               string    `json:"jit"`
 }
 type Allocation struct {
+	StartupFailed   bool       `json:"startupFailed,omitempty"`
 	Spec            LaunchSpec `json:"spec"`
 	State           string     `json:"state"`
 	Created         time.Time  `json:"created"`
@@ -68,8 +69,9 @@ type Allocation struct {
 	EndReason       string     `json:"endReason,omitempty"`
 }
 type State struct {
-	Version     int64                 `json:"version"`
-	Allocations map[string]Allocation `json:"allocations"`
+	ImageCooldowns map[string]time.Time  `json:"imageCooldowns,omitempty"`
+	Version        int64                 `json:"version"`
+	Allocations    map[string]Allocation `json:"allocations"`
 }
 
 // Store atomically saves the whole bounded fleet, so concurrent admissions
