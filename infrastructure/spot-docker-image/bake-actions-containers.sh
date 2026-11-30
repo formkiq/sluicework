@@ -1,5 +1,5 @@
 #!/bin/bash
-# Separate overlay image, built from the reviewed shared v3 shell recipe.
+# Separate overlay image, built from the reviewed shared v4 shell recipe.
 # Execute only on a clean disposable Ubuntu 24.04 x64 builder.
 set -Eeuo pipefail
 source_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -16,9 +16,9 @@ python3 - <<'PY'
 import hashlib,json
 from pathlib import Path
 p=Path('/etc/sluicework/docker-image.json');m=json.loads(p.read_text())
-m['version']='ubuntu24.04-docker29.10.1-actions-v3'
+m['version']='ubuntu24.04-docker29.10.1-actions-v4'
 m['workerLaunchSHA256']=hashlib.sha256(Path('/usr/local/libexec/sluicework-docker/worker-launch').read_bytes()).hexdigest()
 m['containerProbeSHA256']=hashlib.sha256(Path('/usr/local/share/sluicework/container-busybox').read_bytes()).hexdigest()
 p.write_text(json.dumps(m)+'\n')
 PY
-printf 'Prepared experimental actions-v3 image; real Spot qualification is required before activation.\n'
+printf 'Prepared experimental actions-v4 image; real Spot qualification is required before activation.\n'
