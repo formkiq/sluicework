@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
 
 ASSETS = Path('/usr/local/libexec/sluicework-docker')
@@ -139,6 +140,73 @@ def validate_no_sudo(expected=None):
     return identity
 
 
+def daemon_config(data):
+    # The daemon is manually supervised, without a job-accessible user bus.
+    # Explicit cgroupfs selects Docker's rootless "none" cgroup driver instead
+    # of auto-selecting systemd and looking for an absent user slice. Container
+    # cgroup limits remain unsupported; VM sizing bounds host resources.
+    return {'hosts': ['unix:///run/sluicework-docker/docker.sock'], 'data-root': str(data),
+            'exec-opts': ['native.cgroupdriver=cgroupfs'], 'storage-driver': 'overlay2',
+            'features': {'containerd-snapshotter': False}, 'no-new-privileges': True,
+            'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'}}
+
+
+def diagnostic_excerpt(value, limit=4096, secrets=()):
+    if isinstance(value, bytes):
+        value = value.decode('utf-8', errors='replace')
+    value = str(value or '')
+    for secret in secrets:
+        if secret:
+            value = value.replace(secret, '[redacted]')
+    value = re.sub(r'[^\x20-\x7e\n\t]', '?', value)
+    lines = ['[redacted diagnostic line]' if re.search(
+        r'(?i)authorization|bearer|password|token|secret|credential|\bjit\b|private.?key', line)
+        else line for line in value.splitlines()]
+    return '\n'.join(lines)[-limit:]
+
+
+def wait_for_docker(command, timeout=90, *, clock=time.monotonic, sleep=time.sleep, execute=subprocess.run):
+    deadline = clock() + timeout
+    last_error = 'Docker info has not succeeded'
+    while (remaining := deadline - clock()) > 0:
+        try:
+            result = execute(command + ['/usr/bin/docker', 'info', '--format', '{{json .}}'],
+                             capture_output=True, text=True, timeout=min(5, remaining))
+            if result.returncode == 0 and clock() < deadline:
+                return
+            last_error = f'Docker info exited {result.returncode}: ' + diagnostic_excerpt(result.stderr or result.stdout)
+        except subprocess.TimeoutExpired as error:
+            last_error = 'Docker info call timed out: ' + diagnostic_excerpt(error.stderr or error.stdout)
+        remaining = deadline - clock()
+        if remaining > 0:
+            sleep(min(1, remaining))
+    raise RuntimeError('Rootless Docker readiness deadline expired; last probe: ' + last_error)
+
+
+def startup_failure(stage, error, secrets=(), *, path=Path('/var/log/sluicework-docker-startup-failure.json'), execute=subprocess.run):
+    # Retain a private report and emit only the bounded/redacted form into the
+    # private boot log before shutdown. Never include listener configuration,
+    # unfiltered journal output or any of this report in public queue receipts.
+    detail = str(error)
+    if isinstance(error, subprocess.CalledProcessError):
+        detail += '\n' + diagnostic_excerpt(error.stderr or error.stdout, secrets=secrets)
+    elif isinstance(error, subprocess.TimeoutExpired):
+        detail += '\n' + diagnostic_excerpt(error.stderr or error.stdout, secrets=secrets)
+    try:
+        journal = execute(['/usr/bin/journalctl', '--unit=sluicework-rootless-docker.service',
+                           '--no-pager', '--output=cat', '--lines=80'],
+                          capture_output=True, text=True, timeout=5)
+        logs = journal.stdout if journal.returncode == 0 else journal.stderr
+    except (OSError, subprocess.SubprocessError):
+        logs = 'Daemon journal unavailable'
+    report = {'stage': stage, 'probeError': diagnostic_excerpt(detail, secrets=secrets),
+              'daemonLog': diagnostic_excerpt(logs, limit=8192, secrets=secrets)}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as output:
+        json.dump(report, output, ensure_ascii=True)
+    print(json.dumps({'dockerStartupFailure': report}, ensure_ascii=True), file=sys.stderr, flush=True)
+
+
 def main():
     assert os.getuid() == 0
     c = json.loads(Path('/run/sluicework-spot/config.json').read_text())
@@ -231,23 +299,23 @@ def main():
     os.chown(data, job.pw_uid, job.pw_gid)
     data.chmod(0o700)
     config = Path('/etc/sluicework/docker-daemon.json')
-    config.write_text(json.dumps({'hosts': ['unix:///run/sluicework-docker/docker.sock'], 'data-root': str(data), 'storage-driver': 'overlay2', 'features': {'containerd-snapshotter': False}, 'no-new-privileges': True, 'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'}}))
+    config.write_text(json.dumps(daemon_config(data)))
     config.chmod(0o644)
     service = Path('/etc/systemd/system/sluicework-rootless-docker.service')
     service.write_text('[Unit]\nDescription=Sluicework private rootless Docker supervisor\n[Service]\nType=simple\nExecStart=/usr/local/libexec/sluicework-docker/daemon.sh\nRestart=no\nKillMode=control-group\nTimeoutStopSec=15\nLimitCORE=0\nUMask=0077\n')
     run('/usr/bin/systemctl', 'daemon-reload')
-    run('/usr/bin/systemctl', 'start', 'sluicework-rootless-docker.service')
     command = ['/usr/sbin/runuser', '-u', 'runner', '--', '/usr/bin/setpriv', '--no-new-privs', '--', '/usr/bin/env', '-i', 'HOME=/home/runner', 'PATH=/usr/local/bin:/usr/bin:/bin', 'DOCKER_HOST=unix:///run/sluicework-docker/docker.sock']
-    ready = False
-    for _ in range(30):
-        if subprocess.run(command+['/usr/bin/docker', 'info'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0:
-            ready = True
-            break
-        time.sleep(1)
-    if not ready:
-        raise ValueError('Rootless Docker did not become ready')
-    result = run(*command, '/usr/bin/python3', str(ASSETS/'probe.py'), capture_output=True, text=True, timeout=180)
-    report = json.loads(result.stdout)
+    stage = 'daemon-start'
+    try:
+        run('/usr/bin/systemctl', 'start', 'sluicework-rootless-docker.service')
+        stage = 'docker-info'
+        wait_for_docker(command)
+        stage = 'job-identity-container-probe'
+        result = run(*command, '/usr/bin/python3', str(ASSETS/'probe.py'), capture_output=True, text=True, timeout=180)
+        report = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as error:
+        startup_failure(stage, error, secrets=(c['jit'],))
+        raise RuntimeError('Rootless Docker startup failed; inspect root-only /var/log/sluicework-docker-startup-failure.json') from None
     report['imageVersion'] = c['imageVersion']
     report.update({key: manifest[key] for key in ('sudoVersion', 'sudoPackageVersion')})
     Path('/var/log/sluicework-docker-readiness.json').write_text(json.dumps(report))

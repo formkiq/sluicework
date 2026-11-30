@@ -22,7 +22,7 @@ trap 'rm -f /usr/sbin/policy-rc.d' EXIT
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d
 chmod 0755 /usr/sbin/policy-rc.d
 apt-get update -qq
-apt-get install -y --no-install-recommends ca-certificates curl gnupg uidmap slirp4netns fuse-overlayfs build-essential e2fsprogs util-linux iptables python3 sudo apparmor acl
+apt-get install -y --no-install-recommends ca-certificates curl gnupg uidmap slirp4netns fuse-overlayfs build-essential e2fsprogs util-linux procps iptables python3 sudo apparmor acl
 install -d -m 0755 /etc/apt/keyrings
 curl --fail --silent --show-error --proto '=https' --tlsv1.2 https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
 fingerprint=$(gpg --batch --show-keys --with-colons /etc/apt/keyrings/docker.asc | awk -F: '$1=="fpr" {print $10; exit}')
@@ -68,11 +68,11 @@ python3 - "$source_root/internal/awsspot/docker/prepare.py" <<'PY'
 import hashlib,json,runpy,sys
 from pathlib import Path
 assets=Path('/usr/local/libexec/sluicework-docker')
-m={'version':'ubuntu24.04-docker29.10.1-v2','dockerVersion':'29.10.1','runnerVersion':'2.338.2','workerProtocol':'anonymous-pipe-spawnclient-v1','probeSHA256':hashlib.sha256(Path('/usr/local/share/sluicework/docker-probe').read_bytes()).hexdigest(),'workerLaunchSHA256':hashlib.sha256((assets/'worker-launch').read_bytes()).hexdigest()}
+m={'version':'ubuntu24.04-docker29.10.1-v3','dockerVersion':'29.10.1','runnerVersion':'2.338.2','workerProtocol':'anonymous-pipe-spawnclient-v1','probeSHA256':hashlib.sha256(Path('/usr/local/share/sluicework/docker-probe').read_bytes()).hexdigest(),'workerLaunchSHA256':hashlib.sha256((assets/'worker-launch').read_bytes()).hexdigest()}
 m.update(runpy.run_path(sys.argv[1])['validate_no_sudo']())
 p=Path('/etc/sluicework/docker-image.json');p.write_text(json.dumps(m)+'\n');p.chmod(0o644)
 PY
 systemctl daemon-reload
 # Package-supplied rootlesskit AppArmor policy is retained. No global AppArmor,
 # user-namespace, or host networking restriction is disabled by this recipe.
-printf 'Prepared reviewed image version ubuntu24.04-docker29.10.1-v2; bake and tag a private AMI before enabling its profile.\n'
+printf 'Prepared reviewed image version ubuntu24.04-docker29.10.1-v3; bake and tag a private AMI before enabling its profile.\n'

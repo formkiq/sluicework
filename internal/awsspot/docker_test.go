@@ -89,9 +89,9 @@ func TestRootlessProbeRejectsWrongDaemonAndJITSchemaWithoutLinuxPrivileges(t *te
 	}
 	code := `import runpy,sys,copy,base64,json
 check=runpy.run_path(sys.argv[1])['check_info'];decode=runpy.run_path(sys.argv[2])['decode_jit']
-good={'OSType':'linux','Architecture':'x86_64','ServerVersion':'29.10.1','SecurityOptions':['name=rootless'],'DockerRootDir':'/var/lib/sluicework-docker/data'}
+good={'OSType':'linux','Architecture':'x86_64','ServerVersion':'29.10.1','SecurityOptions':['name=rootless'],'DockerRootDir':'/var/lib/sluicework-docker/data','CgroupDriver':'none','CgroupVersion':'2','Driver':'overlay2'}
 check(good,'29.10.1')
-for field,value in [('OSType','windows'),('Architecture','aarch64'),('ServerVersion','unreviewed'),('SecurityOptions',[]),('DockerRootDir','/var/lib/docker')]:
+for field,value in [('OSType','windows'),('Architecture','aarch64'),('ServerVersion','unreviewed'),('SecurityOptions',[]),('DockerRootDir','/var/lib/docker'),('CgroupDriver','systemd'),('CgroupDriver','cgroupfs'),('CgroupVersion','1'),('Driver','vfs')]:
  bad=copy.deepcopy(good);bad[field]=value
  try:check(bad,'29.10.1')
  except ValueError:pass
@@ -145,5 +145,15 @@ func TestDockerIdentityPolicyWithoutHostPrivileges(t *testing.T) {
 	}
 	if out, err := exec.Command(python, "-B", "testdata/docker-identity-policy.py", "docker/prepare.py").CombinedOutput(); err != nil {
 		t.Fatal("shipped identity policy regression tests: ", string(out), err)
+	}
+}
+
+func TestDockerReadinessPolicyWithoutHostPrivileges(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	if out, err := exec.Command(python, "-B", "testdata/docker-readiness-policy.py", "docker/prepare.py").CombinedOutput(); err != nil {
+		t.Fatal("shipped readiness policy regression tests: ", string(out), err)
 	}
 }
