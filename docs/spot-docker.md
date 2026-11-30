@@ -44,7 +44,7 @@ when changing the runner, Docker, bootstrap assets or isolation helper.
 
 The recipe installs assets and an image manifest; it does not create AWS resources
 or publish an AMI. Bake an account-owned, single-EBS-root AMI, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-v1`, and retain its exact ID and
+`sluicework:image-version=ubuntu24.04-docker29.10.1-v2`, and retain its exact ID and
 build record privately. The manifest records compiled helper/probe hashes. Add
 that image to the reviewed Spot template's optional `DockerImageId` parameter and
 private dispatcher configuration:
@@ -55,7 +55,7 @@ private dispatcher configuration:
     "id": "ami-00000000000000003",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-v1"
+    "version": "ubuntu24.04-docker29.10.1-v2"
   },
   "volumeGiB": 32
 }
@@ -176,3 +176,56 @@ A real baked-AMI rootless daemon, native AL2023 Spot build, hosted artifact hand
 and live cancellation/interruption cleanup are still unverified for this Docker
 profile. Do not treat the identity fixture as a real GitHub job or Docker runtime
 qualification. Follow the trial checklist before activation.
+
+
+## Shared identity-policy image revision (v2)
+
+The v2 image creates locked system accounts with explicit private primary groups,
+`/home/runner` + `/bin/bash` and `/var/lib/sluicework-agent` + `/usr/sbin/nologin`.
+System-account creation does not auto-allocate subordinate identities. Bake checks
+both mapping files before writing either, refuses existing ownership/overlap, then
+assigns `231072:65536` exclusively to `runner` in each. Startup rechecks the exact
+mapping and every other owner's ranges, including numeric owner aliases.
+
+The reviewed sudo output family is Ubuntu's `1.9.15p5`; bake records the installed
+Ubuntu package revision and startup requires that exact revision and upstream
+version, and reports it in readiness diagnostics. This records distribution security backports rather than freezing an
+unpatched upstream tarball. Rebuild/requalify when the package changes. Both bake
+and startup require `visudo -c` to succeed, then query each account with
+`LC_ALL=C sudo -n -l -U ACCOUNT`. Only exit 0, empty stderr and the single explicit
+account-specific denial are accepted. Grants, command-specific checks, malformed
+output, policy errors and timeouts cannot establish absence of sudo access.
+
+The shared recipe and startup code apply to shell Docker and any container overlay.
+Publish the rebuilt image and matching dispatcher together: runtime asset hashes
+change, so an older AMI is incompatible with the new dispatcher. Update the private
+AMI ID/version and reviewed launch permission as a coordinated change. Pause new
+admission and positively reconcile unstarted v1 Docker allocations before upgrading;
+do not discard uncertain registrations or VM reservations. Keep the previous matched
+release/image/configuration together for rollback. Ordinary non-Docker profiles do
+not change. Do not retrofit new credentials or hashes into an already used VM.
+
+Qualification must bake from stock Ubuntu 24.04 without account/sudo workarounds.
+Use an account-owned AMI with one encrypted, delete-on-termination EBS root at
+`/dev/sda1`. Run shell-only and Actions-container trials separately; prove actual
+EC2 Spot assignment and native architecture, authenticated artifact/source/target
+verification and the hosted completion handoff. On success, failure, cancellation
+and interruption, positively confirm VM termination, attached-volume deletion and
+GitHub registration removal. Local policy fixtures do not qualify live Spot.
+
+Portable policy regressions run without invoking host sudo or changing accounts:
+
+```sh
+python3 -B internal/awsspot/testdata/docker-identity-policy.py internal/awsspot/docker/prepare.py
+go test -race ./internal/awsspot ./internal/spot ./internal/githubqueue ./internal/githubapp
+```
+
+On a disposable Linux Docker host, the native fixture executes the actual bake
+account commands and sudo policy queries against Ubuntu 24.04:
+
+```sh
+SLUICEWORK_TEST_SPOT_BOOTSTRAP=1 go test ./internal/awsspot -run TestUbuntuBootstrapDockerIdentityPolicy -v
+```
+
+This fixture installs no Docker daemon inside the test container and makes no
+GitHub/AWS calls. The existing hosted Linux integration workflow includes it.

@@ -110,3 +110,37 @@ func TestUbuntuBootstrapWorkerCredentialIsolation(t *testing.T) {
 		t.Log(string(out))
 	}
 }
+
+// The shared bake/startup identity checks use real Ubuntu tools in a disposable
+// container. No Docker daemon, runner registration or AWS resources inside it.
+func TestUbuntuBootstrapDockerIdentityPolicy(t *testing.T) {
+	if os.Getenv("SLUICEWORK_TEST_SPOT_BOOTSTRAP") != "1" {
+		t.Skip("requires disposable Linux Docker host")
+	}
+	if runtime.GOOS != "linux" {
+		t.Fatal("identity fixture requires Linux")
+	}
+	dir := t.TempDir()
+	for source, dest := range map[string]string{
+		"testdata/identity-Dockerfile": "Dockerfile", "testdata/identity-live.py": "identity-live.py",
+		"docker/prepare.py": "prepare.py", "../../infrastructure/spot-docker-image/bake.sh": "bake.sh",
+	} {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(dir, dest), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := "sluicework-identity-policy-test:" + strconv.Itoa(os.Getpid())
+	if out, err := exec.Command("docker", "build", "--tag", image, dir).CombinedOutput(); err != nil {
+		t.Fatalf("build identity fixture: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", image).Run() })
+	if out, err := exec.Command("docker", "run", "--rm", "--network", "none", image).CombinedOutput(); err != nil {
+		t.Fatalf("real Ubuntu identity policy: %v\n%s", err, out)
+	} else {
+		t.Log(string(out))
+	}
+}

@@ -13,7 +13,7 @@ import (
 const DefaultMaxConcurrent = 3
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
-const DockerImageVersion = "ubuntu24.04-docker29.10.1-v1"
+const DockerImageVersion = "ubuntu24.04-docker29.10.1-v2"
 const DockerVersion = "29.10.1"
 
 var namePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$`)

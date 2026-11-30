@@ -137,3 +137,13 @@ func TestImageBakeRefusesExistingRunnerBeforeAnyHostChanges(t *testing.T) {
 		t.Fatal("image recipe did not refuse an existing host before installing tools", string(out), err)
 	}
 }
+
+func TestDockerIdentityPolicyWithoutHostPrivileges(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	if out, err := exec.Command(python, "-B", "testdata/docker-identity-policy.py", "docker/prepare.py").CombinedOutput(); err != nil {
+		t.Fatal("shipped identity policy regression tests: ", string(out), err)
+	}
+}
