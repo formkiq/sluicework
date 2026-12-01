@@ -67,9 +67,9 @@ try {
     const systemMountVolumes = [{ sourceVolumePath: work, targetVolumePath: '/github/workspace', readOnly: false }]
     const name = directory.slice(work.length)
     await hooks.action({ image: digest, environmentVariables: inputProbe, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf image > /github/workspace${name}/image-result`]), systemMountVolumes }, response?.state)
-    await hooks.action({ dockerfile: `${directory}/Dockerfile`, environmentVariables: inputProbe, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf dockerfile > /github/workspace${name}/dockerfile-result`]), systemMountVolumes }, response?.state)
+    await hooks.action({ dockerfile: `${directory}/./Dockerfile`, environmentVariables: inputProbe, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf dockerfile > /github/workspace${name}/dockerfile-result`]), systemMountVolumes }, response?.state)
     // Rebuild the same Dockerfile for a post action while the job/services remain.
-    await hooks.action({ dockerfile: `${directory}/Dockerfile`, environmentVariables: inputProbe, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf post > /github/workspace${name}/post-result`]), systemMountVolumes }, response?.state)
+    await hooks.action({ dockerfile: `${directory}/./Dockerfile`, environmentVariables: inputProbe, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf post > /github/workspace${name}/post-result`]), systemMountVolumes }, response?.state)
     requireThat(await readFile(`${directory}/image-result`, 'utf8') === 'image' && await readFile(`${directory}/dockerfile-result`, 'utf8') === 'dockerfile' && await readFile(`${directory}/post-result`, 'utf8') === 'post', 'Container action workspace writes failed')
   }
   console.log('\n' + JSON.stringify({ containerProfile: 'x64-actions-containers', containerModes: selected, hookProtocol: 'runner-2.338.2', ready: true }))

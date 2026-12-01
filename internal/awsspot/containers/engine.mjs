@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { contract, environment, externals, mounts, options, pinnedImage, ports, requireThat, runnerArguments, safePath, strings, text, translate, work } from './policy.mjs'
+import { contract, dockerfilePath, environment, externals, mounts, options, pinnedImage, ports, requireThat, runnerArguments, safePath, strings, text, translate, work } from './policy.mjs'
 
 const labelKey = 'io.sluicework.container-job'
 export class CommandFailure extends Error {
@@ -59,17 +59,17 @@ export class Hooks {
   }
   async image(c) {
     if (c.dockerfile) {
-      await safePath(c.dockerfile, this.workspace)
+      const dockerfile = await dockerfilePath(c.dockerfile, this.workspace)
       requireThat(!c.registry, 'Registry credentials for Dockerfile builds are unsupported; use a pinned image')
       c.image = `sw-action-${this.owner.slice(0, 16)}:${randomBytes(8).toString('hex')}`
-      await this.call(['build', '--platform=linux/amd64', '--network=default', '--label', this.filter, '--file', c.dockerfile, '--tag', c.image, path.dirname(c.dockerfile)], { stream: true, timeout: 1800000 })
+      await this.call(['build', '--platform=linux/amd64', '--network=default', '--label', this.filter, '--file', dockerfile, '--tag', c.image, path.dirname(dockerfile)], { stream: true, timeout: 1800000 })
     } else await this.pull(c)
     const data = JSON.parse(await this.call(['image', 'inspect', c.image]))[0]
     requireThat(data.Os === 'linux' && data.Architecture === 'amd64', 'Container image must be native Linux x86-64')
   }
   async validate(c, role) {
     requireThat(c && typeof c === 'object', 'Missing container configuration')
-    if (c.dockerfile) { requireThat(role === 'action' && !c.image, 'Dockerfiles are supported only for Docker actions'); await safePath(c.dockerfile, this.workspace) }
+    if (c.dockerfile) { requireThat(role === 'action' && !c.image, 'Dockerfiles are supported only for Docker actions'); c = { ...c, dockerfile: await dockerfilePath(c.dockerfile, this.workspace) } }
     else pinnedImage(c.image)
     const mount = await mounts(c, this.workspace, this.externalRoot, { prepare: true })
     const plan = { c: { ...c }, mount, opts: options(c.createOptions || ''), ports: ports(c.portMappings || []), env: environment(c.environmentVariables || {}), args: runnerArguments(c.entryPointArgs || []) }

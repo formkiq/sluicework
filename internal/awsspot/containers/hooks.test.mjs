@@ -267,10 +267,19 @@ test('main and post Dockerfile actions sharing an image remove only their alloca
   for (const topology of ['job', 'service']) await t.test(topology, async t => {
     const { hooks, workspace, fake, resources, calls } = await fixture(t)
     const prepared = await hooks.prepare(topology === 'job' ? { container: { image } } : { services: [{ image }] })
-    const dockerfile = `${workspace}/_actions/test/Dockerfile`
-    await writeFile(dockerfile, 'FROM scratch\n')
+    const context = `${workspace}/repo/repo/.github/actions/example`
+    await mkdir(context, { recursive: true })
+    const canonical = `${context}/Dockerfile`
+    const dockerfile = `${workspace}/repo/repo/./.github/actions/example/Dockerfile`
+    await writeFile(canonical, 'FROM scratch\n')
     await hooks.action({ dockerfile, entryPoint: '/entrypoint.sh' }, prepared.state)
     await hooks.action({ dockerfile, entryPoint: '/post.sh' }, prepared.state)
+    const builds = calls.filter(c => c.args[0] === 'build')
+    assert.equal(builds.length, 2, 'Main and post must both build')
+    for (const { args } of builds) {
+      assert.equal(args[args.indexOf('--file') + 1], canonical)
+      assert.equal(args.at(-1), context)
+    }
     const tags = [...fake.images.keys()]
     assert.equal(tags.length, 2)
     assert.equal(new Set([...fake.images.values()].map(image => image.id)).size, 1, 'Fixture must model shared cached image contents')
@@ -279,5 +288,27 @@ test('main and post Dockerfile actions sharing an image remove only their alloca
     assert.equal(resources.size, 0)
     assert.deepEqual([...fake.images.keys()], ['example/retained:reviewed'])
     assert.deepEqual(calls.filter(c => c.args[0] === 'image' && c.args[1] === 'rm').map(c => c.args[2]).sort(), tags.sort())
+  })
+})
+
+test('local Dockerfile actions reject parent traversal, symlinks and paths outside the workspace in both phases', async t => {
+  for (const entryPoint of ['/entrypoint.sh', '/post.sh']) await t.test(entryPoint, async t => {
+    const { hooks, workspace, calls } = await fixture(t, ['docker-action-v1'])
+    const context = `${workspace}/repo/repo/.github/actions/example`
+    const outside = `${path.dirname(workspace)}/outside`
+    await mkdir(context, { recursive: true }); await mkdir(outside)
+    await writeFile(`${context}/Dockerfile`, 'FROM scratch\n')
+    await writeFile(`${outside}/Dockerfile`, 'FROM scratch\n')
+    await symlink(outside, `${workspace}/outside-link`)
+    await symlink(context, `${workspace}/inside-link`)
+    await symlink(`${context}/Dockerfile`, `${context}/linked-Dockerfile`)
+    for (const dockerfile of [
+      `${workspace}/repo/repo/../repo/.github/actions/example/Dockerfile`,
+      `${workspace}/repo/repo/./../repo/.github/actions/example/Dockerfile`,
+      `${workspace}/outside-link/./Dockerfile`, `${workspace}/inside-link/./Dockerfile`,
+      `${context}/./linked-Dockerfile`, `${outside}/./Dockerfile`,
+      `${workspace}-sibling/./Dockerfile`, './.github/actions/example/Dockerfile',
+    ]) await assert.rejects(hooks.action({ dockerfile, entryPoint }), /workspace|Symlink|parent traversal/)
+    assert.equal(calls.length, 0, 'Invalid Dockerfile paths must not reach Docker')
   })
 })

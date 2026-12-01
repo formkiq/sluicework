@@ -73,6 +73,16 @@ export async function safePath(value, root, mustExist = true) {
   if (mustExist) requireThat(!(await lstat(value)).isSymbolicLink(), 'Symlink paths are unsupported')
   return value
 }
+// Path.Combine in the pinned runner preserves the './' in local action refs.
+// Remove only standalone dots: never resolve '..' or weaken safePath for mounts.
+export async function dockerfilePath(value, root = work) {
+  text(value, 'Dockerfile path', 4096)
+  requireThat(path.isAbsolute(value) && !value.split('/').includes('..'), 'Dockerfile path must be absolute without parent traversal')
+  const canonical = value.split('/').filter(component => component !== '.').join('/')
+  await safePath(canonical, root)
+  requireThat((await lstat(canonical)).isFile(), 'Dockerfile must be a regular file')
+  return canonical
+}
 // Create only the runner's fixed workspace directories. Validate each existing
 // parent before mkdir; never create externals, arbitrary binds or follow links.
 async function prepareSystemDirectory(source, workspace) {

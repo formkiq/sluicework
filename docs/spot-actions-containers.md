@@ -3,7 +3,7 @@
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
 `codex/docker-image-identity-fix`. The shell profile retains its reviewed v6
-image; this Actions overlay requires v8. The original shell-only trial branch remains unchanged.
+image; this Actions overlay requires v9. The original shell-only trial branch remains unchanged.
 The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
 that GitHub's three container modes have passed real Spot workflows. Record
 independent results for each mode before enabling it for production.
@@ -139,11 +139,34 @@ punctuation-bearing values, malformed names and NUL values. Startup runs `env`
 directly inside the job container and verifies synthetic hyphenated input values
 without printing the environment. Action probes also carry those inputs.
 
-Rebuild Actions v8 with its matching dispatcher, then retest checkout, job-network
-services, artifact handoff and both Docker action modes on Spot. The already-passing
-shell v6 image does not need this overlay-only change. These are reported external
-trial results; source publication neither performs live trials nor changes private
-fleet configuration.
+### Reported v8 progress and v9 local Dockerfile paths
+
+The v8 AMD64 Spot report passed checkout, the native build, PostgreSQL over the
+job network and container-isolation checks. The local Dockerfile action failed in
+both main and post with a workspace-path error. The pinned runner's
+[local-action path handling](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/ActionManager.cs#L650-L656)
+preserves `./` from the local action reference in the absolute Dockerfile path.
+These reported results are not new live trials performed by this source update.
+
+The v9 Dockerfile path handler removes **only standalone `.` components** from
+an absolute path, rejects every `..` component, then applies existing workspace
+containment and symlink checks and requires a regular file. It passes the validated
+path to Docker's `--file` and uses its parent as build context. Main and post share
+this handler; mount/state paths keep their strict canonical-spelling requirement.
+Regression tests exercise the runner's `/repo/repo/./.github/actions/example/Dockerfile`
+form in both phases and reject symlinked, relative, traversal and outside paths.
+The actual rootless startup main/post probes also use `./` Dockerfile paths.
+
+The separate ARM64 CI metadata-firewall fixture failed twice when Ubuntu Ports
+returned package 404s. Its build now clears prior indexes, disables cached index
+responses and fails on any index-update error before installing packages. Linux CI
+must rerun the actual fixture; production bake/assets and isolation assertions
+are not changed by this test-only refresh.
+
+Rebuild Actions v9 with its matching dispatcher and retest Dockerfile main/post,
+the digest-pinned image action, nonzero exits and verified artifact handoff on
+native AMD64 Spot before merge. The shell v6 image remains unchanged. Source
+publication neither bakes an AMI nor changes private fleet configuration.
 
 The v4 shared probe uses `COPY --chmod=0555 probe /probe` because writing the
 binary into a new build context does not preserve its executable mode. The
@@ -164,20 +187,21 @@ PATH, explicit manually supervised rootless mode (`CgroupDriver=none` on v2
 cgroups), bounded readiness retry and private/redacted startup diagnostics.
 It does not enable a user service manager or change credential/metadata isolation.
 
-Bake a fresh stock Ubuntu AMD64 Actions v8 image with its matching dispatcher,
+Bake a fresh stock Ubuntu AMD64 Actions v9 image with its matching dispatcher,
 retaining the unchanged shell v6 recipe/image. With the shell trial reported
 passing, retest job containers, job-network services and Docker actions; recheck
 host services for regression. The actual job-identity scratch container and
-nested tool-cache and hyphenated-input probes must succeed before the listener connects. Record
+tool-cache, hyphenated-input and local Dockerfile main/post probes must succeed
+before the listener connects. Record
 cgroup/storage diagnostics, selected worker, source/digest/target handoff and
 positive VM/volume/registration cleanup. Hosted fallback does not qualify Spot.
-Do not retrofit v8 overlay files into an existing allocation. Rebuild the AMI and
+Do not retrofit v9 overlay files into an existing allocation. Rebuild the AMI and
 deploy its matching dispatcher/configuration together; pause Actions admission
 and positively reconcile unstarted older Actions allocations first. Ordinary
 and shell-only image requirements remain unchanged.
 
 Bake an account-owned AMI with only its disposable EBS root, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v8`, and configure
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v9`, and configure
 `ContainerImageId` in the reviewed optional Spot template. This scopes launch
 permission to that exact additional image and the existing `c6i.large` type.
 Keep AMI/network/account values in private deployment configuration. Add the
@@ -189,7 +213,7 @@ following infrastructure fragment there, retaining existing native/shell images:
     "id": "ami-00000000000000004",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-actions-v8"
+    "version": "ubuntu24.04-docker29.10.1-actions-v9"
   },
   "volumeGiB": 32
 }
@@ -215,7 +239,9 @@ duplicate job fields fail. Response service contexts use the runner's ordered li
 - Images must contain `@sha256:` followed by a full digest and inspect as Linux
   `amd64`. No emulation or substitution. Dockerfile actions use a real regular
   Dockerfile inside the checked-out workspace/actions directory and that file's
-  directory as build context. Pin base images in reviewed Dockerfiles too.
+  directory as build context. Only standalone `.` components in an absolute
+  Dockerfile path are removed before validation; `..` and symlinked/outside paths
+  are rejected. This exception does not apply to mounts. Pin reviewed base images.
 - Job images need `/bin/sh`, `sleep`, and the libraries required by the runner's
   bundled JavaScript runtime. Alpine detection is returned, but Alpine/musl and
   ARM64 are **not qualified**. Nested Docker inside a job/action is unsupported;

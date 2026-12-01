@@ -16,9 +16,9 @@ python3 - <<'PY'
 import hashlib,json
 from pathlib import Path
 p=Path('/etc/sluicework/docker-image.json');m=json.loads(p.read_text())
-m['version']='ubuntu24.04-docker29.10.1-actions-v8'
+m['version']='ubuntu24.04-docker29.10.1-actions-v9'
 m['workerLaunchSHA256']=hashlib.sha256(Path('/usr/local/libexec/sluicework-docker/worker-launch').read_bytes()).hexdigest()
 m['containerProbeSHA256']=hashlib.sha256(Path('/usr/local/share/sluicework/container-busybox').read_bytes()).hexdigest()
 p.write_text(json.dumps(m)+'\n')
 PY
-printf 'Prepared experimental actions-v8 image; real Spot qualification is required before activation.\n'
+printf 'Prepared experimental actions-v9 image; real Spot qualification is required before activation.\n'
