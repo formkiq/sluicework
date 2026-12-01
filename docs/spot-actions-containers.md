@@ -2,7 +2,7 @@
 
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
-`codex/docker-image-identity-fix`; both profiles now require their reviewed v5
+`codex/docker-image-identity-fix`; both profiles now require their reviewed v6
 images. The original shell-only trial branch remains unchanged.
 The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
 that GitHub's three container modes have passed real Spot workflows. Record
@@ -72,7 +72,7 @@ it elsewhere. Existing source, artifact digest/target and deployment gates remai
 
 On a **clean disposable Ubuntu 24.04 x86-64 builder**, run
 `infrastructure/spot-docker-image/bake-actions-containers.sh`. Never run it on a
-workstation or existing runner. It executes the reviewed shared v5 shell-image recipe,
+workstation or existing runner. It executes the reviewed shared v6 shell-image recipe,
 then installs a separate hook overlay and static readiness fixture. Docker
 29.10.1 and official checksummed runner 2.338.2 remain pinned, with runner updates
 disabled. Changing assets/versions requires a new reviewed image and qualification.
@@ -80,7 +80,7 @@ disabled. Changing assets/versions requires a new reviewed image and qualificati
 The shared recipe reserves subordinate IDs exclusively for the system job
 account and requires verified sudo denials for both runtime identities. It records
 the qualified Ubuntu sudo package revision and startup requires that exact build.
-See the [shared v5 bootstrap fix and rollout procedure](spot-docker.md#canonical-one-job-grant-image-revision-v5).
+See the [shared v6 bootstrap fix and rollout procedure](spot-docker.md#listener-parent-directory-acl-image-revision-v6).
 
 The v5 shared parser accepts GitHub's canonical `AgentName` and explicit
 `Ephemeral: "True"` grant fields, validates the exact allocation name and one-job
@@ -88,12 +88,22 @@ mode, and writes canonical settings without lowercase aliases. Credential bytes
 are preserved. Synthetic wire fixtures cover false values, conflicting fields,
 wrong names and unsupported files without including any real grant.
 
-The reported v4 readiness probe passed on a disposable instance, but the live
-shell worker rejected the authentic grant before listener connection. Hosted
-fallback/handoff and cleanup success do not qualify native Spot. Both already
-baked v4 images require matched v5 rebuilds; the hashed parser is shared by shell
-and Actions profiles. Source publication does not enable the disabled fleet.
-Keep Actions qualification gated on a successful v5 shell trial.
+The v6 bootstrap grants only `sluicework-agent` named `r-x` access on
+`/home/runner`. The pinned runner enumerates workspace parents; traversal-only
+`0711` fails that check. The listener probes enumeration of every parent under
+its actual identity before connection. This is not a recursive/default home ACL,
+shared-group grant or permission to write the job home or read private job files.
+Existing workspace/default ACLs still permit workspace management. Linux CI
+reproduces the old failure, then exercises the shipped ACL helper, successful
+parent enumeration, denied home writes/private-temp access and denied job access
+to listener credentials under both profiles.
+
+A reported disposable Spot diagnostic reached “Listening for Jobs” with this
+named ACL while preserving credential isolation. The full shell build and
+artifact handoff still require qualification on a fresh v6 Spot image. Hosted
+fallback success does not qualify either Spot profile. Rebuild both images with
+the matching dispatcher; Actions qualification remains gated on the shell trial.
+Source publication does not change private fleet configuration.
 
 The v4 shared probe uses `COPY --chmod=0555 probe /probe` because writing the
 binary into a new build context does not preserve its executable mode. The
@@ -108,24 +118,24 @@ The reported v2 AMD64 Spot trial stopped in the shared bootstrap before any
 container hooks ran: the clean daemon PATH omitted `sysctl`, then a diagnostic
 VM exposed implicit systemd cgroup selection without a user slice. Hosted
 fallback/handoff and cleanup passed in that report; native Spot Docker and all
-three hook modes remain unqualified. The v5 image retains the system `sbin`
+three hook modes remain unqualified. The v6 image retains the system `sbin`
 PATH, explicit manually supervised rootless mode (`CgroupDriver=none` on v2
 cgroups), bounded readiness retry and private/redacted startup diagnostics.
 It does not enable a user service manager or change credential/metadata isolation.
 
-Bake fresh stock Ubuntu AMD64 shell and Actions v5 images with their matching
+Bake fresh stock Ubuntu AMD64 shell and Actions v6 images with their matching
 dispatcher. First qualify shell build/run/copy and isolation on actual Spot;
 then run the job-container, both service-topology and Docker-action fixtures.
 The actual job-identity scratch container must start successfully before the
 listener connects. Record the cgroup/storage diagnostics, selected worker,
 source/digest/target handoff and positive VM/volume/registration cleanup. A
 successful hosted fallback does not qualify the Spot runtime. Do not reuse the
-disposable diagnostic VM or retrofit v5 files into an existing allocation.
+disposable diagnostic VM or retrofit v6 files into an existing allocation.
 Rebuild the AMI and deploy its matching dispatcher/configuration together; pause
-admission and positively reconcile unstarted v1/v2/v3/v4 Docker allocations first.
+admission and positively reconcile unstarted v1/v2/v3/v4/v5 Docker allocations first.
 
 Bake an account-owned AMI with only its disposable EBS root, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v5`, and configure
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v6`, and configure
 `ContainerImageId` in the reviewed optional Spot template. This scopes launch
 permission to that exact additional image and the existing `c6i.large` type.
 Keep AMI/network/account values in private deployment configuration. Add the
@@ -137,7 +147,7 @@ following infrastructure fragment there, retaining existing native/shell images:
     "id": "ami-00000000000000004",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-actions-v5"
+    "version": "ubuntu24.04-docker29.10.1-actions-v6"
   },
   "volumeGiB": 32
 }
