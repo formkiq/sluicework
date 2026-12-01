@@ -9,6 +9,8 @@ const expected = JSON.parse(await readFile('/opt/sluicework-worker/expected-job.
 expected.job.requestId = 'readiness-' + createHash('sha256').update(expected.job.requestId).digest('hex')
 if (expected.job.containerModes.split(',').includes('docker-service-v1')) expected.job.serviceNames = 'database'
 const directory = await mkdtemp(`${work}/container-readiness-`)
+const toolProofName = `${directory.slice(work.length + 1)}-tool-proof`
+const toolProof = `${work}/_tool/${toolProofName}`
 const fixture = `sluicework-hook-readiness:${process.pid}`
 const digest = `example.invalid/readiness@sha256:${'0'.repeat(64)}`
 let hooks
@@ -32,13 +34,19 @@ try {
         ...[
           [work, '/__w', false], [externals, '/__e', true],
           [`${work}/_temp`, '/__w/_temp', false], [`${work}/_actions`, '/__w/_actions', false],
-          [`${work}/_tool`, '/__t', false], [`${work}/_temp/_github_home`, '/github/home', false],
+          [`${work}/_tool`, '/__w/_tool', false], [`${work}/_temp/_github_home`, '/github/home', false],
           [`${work}/_temp/_github_workflow`, '/github/workflow', false],
         ].map(([sourceVolumePath, targetVolumePath, readOnly]) => ({ sourceVolumePath, targetVolumePath, readOnly })),
       ] } : null,
       services: hasService ? [{ image: digest, entryPoint: '/bin/busybox', entryPointArgs: ['httpd', '-f', '-p', '8080', '-h', '/health'], portMappings: hasJob ? [] : ['8080'], createOptions: '--health-cmd "/bin/busybox wget -qO- http://127.0.0.1:8080" --health-interval 1s --health-timeout 1s --health-retries 5' }] : [],
     })
     if (hasJob) {
+      // Exercise the real runner's nested tool-cache mount and translated env,
+      // not only Docker create. A host-written file must be visible in the job.
+      await writeFile(toolProof, 'tool-cache-ready\n')
+      await hooks.script({ entryPoint: '/bin/sh', environmentVariables: { RUNNER_TOOL_CACHE: `${work}/_tool` },
+        entryPointArgs: encodedArgs(['-c', `test "$RUNNER_TOOL_CACHE" = /__w/_tool && /bin/busybox grep -qx tool-cache-ready "$RUNNER_TOOL_CACHE/${toolProofName}"`]) }, response.state)
+      requireThat(await readFile(toolProof, 'utf8') === 'tool-cache-ready\n', 'Tool-cache workspace proof changed')
       await hooks.script({ entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', hasService ? '/bin/busybox wget -qO- http://database:8080' : 'printf ready']) }, response.state)
     } else if (hasService) {
       const port = response.context.services[0].ports['8080']
@@ -59,5 +67,6 @@ try {
 } finally {
   if (hooks) await hooks.cleanup()
   await dockerCommand(['image', 'rm', '--force', fixture]).catch(() => {})
+  await rm(toolProof, { force: true })
   await rm(directory, { recursive: true, force: true })
 }

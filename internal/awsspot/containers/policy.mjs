@@ -98,7 +98,10 @@ export async function mounts(container, workspace = work, externalRoot = externa
       text(target, 'mount target', 4096)
       requireThat(typeof readOnly === 'boolean' && path.isAbsolute(target) && path.normalize(target) === target && !/[,:\n\r]/.test(target) && !targets.has(target), 'Invalid or duplicate mount target')
       requireThat(target !== '/' && !['/proc', '/sys', '/dev', '/run', '/var/run', '/opt/sluicework-worker', '/etc'].some(root => inside(target, root)), 'Forbidden mount target')
-      let validSystem = allowed.get(source) === target || source === `${workspace}/_temp` && target === '/github/runner_temp'
+      // Runner 2.338.2 translates work before tools when the cache is inside
+      // the workspace. Permit this exact pair alongside the legacy /__t alias.
+      const workspaceTools = source === `${workspace}/_tool` && target === '/__w/_tool'
+      let validSystem = allowed.get(source) === target || workspaceTools || source === `${workspace}/_temp` && target === '/github/runner_temp'
       if (system && target === '/github/workspace') validSystem = inside(source || '', workspace) && !inside(source, `${workspace}/_temp`) && !inside(source, `${workspace}/_actions`)
       requireThat(!system || validSystem, 'Unsupported GitHub system mount')
       requireThat(system || inside(source || '', workspace) && !['/__w', '/__e', '/__t', '/github'].some(root => inside(target, root)), 'User mounts must be workspace binds outside reserved container paths')

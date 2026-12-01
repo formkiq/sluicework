@@ -2,8 +2,8 @@
 
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
-`codex/docker-image-identity-fix`; both profiles now require their reviewed v6
-images. The original shell-only trial branch remains unchanged.
+`codex/docker-image-identity-fix`. The shell profile retains its reviewed v6
+image; this Actions overlay requires v7. The original shell-only trial branch remains unchanged.
 The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
 that GitHub's three container modes have passed real Spot workflows. Record
 independent results for each mode before enabling it for production.
@@ -15,7 +15,7 @@ The profile supports explicit opt-ins, in this canonical order:
 | Capability | Experimental implementation | Qualification still required |
 | --- | --- | --- |
 | `docker-job-v1` | Digest-pinned job image; shell, runner-bundled JavaScript and composite steps; workspace, environment and output files | Checkout, dependency validation, artifact upload and downstream verification on Spot |
-| `docker-service-v1` | Service DNS on the job network; host-job loopback ports and `job.services` context; bounded health checks | Database integration in both topologies; unhealthy-service failure |
+| `docker-service-v1` | Service DNS on the job network; host-job loopback ports and `job.services` context; bounded health checks | Host-job loopback/database and handoff reported passing on v6; job-network topology and unhealthy-service failure still pending |
 | `docker-action-v1` | Digest-pinned image actions and repository Dockerfiles; inputs, arguments, output files, attached logs and exit status | Both action types, cancellation, post actions and teardown |
 
 All also require the existing `docker-shell-v1` isolation capability. Enable only
@@ -98,11 +98,30 @@ reproduces the old failure, then exercises the shipped ACL helper, successful
 parent enumeration, denied home writes/private-temp access and denied job access
 to listener credentials under both profiles.
 
-A reported disposable Spot diagnostic reached “Listening for Jobs” with this
-named ACL while preserving credential isolation. The full shell build and
-artifact handoff still require qualification on a fresh v6 Spot image. Hosted
-fallback success does not qualify either Spot profile. Rebuild both images with
-the matching dispatcher; Actions qualification remains gated on the shell trial.
+### Reported v6 results and v7 tool-cache fix
+
+The v6 shell Docker trial was reported passing on native AMD64 Spot: rootless
+build, uploaded-artifact verification and execution of the uploaded binary.
+The v6 host-job service trial also passed on retry: PostgreSQL over loopback and
+artifact handoff. GitHub canceled the first service attempt during the query;
+its cause remains undetermined. These are reported external results, not new
+live tests run by this source update, and do not qualify every lifecycle case.
+
+The v6 job container failed before steps because the pinned runner translated
+`/home/runner/work/_tool` to `/__w/_tool`. Its
+[path translation](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/Container/ContainerInfo.cs#L152-L176)
+checks workspace mappings first. The v7 overlay permits that **exact** system
+mount pair while retaining the existing `/__t` alias. It does not allow other
+tool-cache sources/targets, user mounts onto reserved paths or symlink escapes.
+Tests exercise preparation with the full runner mount list, tool-cache environment
+and PATH translation, invalid pairs and duplicate targets. The actual rootless
+preflight mounts `/__w/_tool` and checks a host-written tool-cache file from inside
+the job container before the listener connects.
+
+Docker action steps were skipped after the failed job initialization. The mount
+fix needs a rebuilt Actions v7 image and matching dispatcher followed by a real
+Spot job-container, job-network service and image/Dockerfile-action retest.
+The already-passing shell v6 image does not need this overlay-only change.
 Source publication does not change private fleet configuration.
 
 The v4 shared probe uses `COPY --chmod=0555 probe /probe` because writing the
@@ -117,25 +136,27 @@ does not replace full ephemeral Spot qualification of each profile.
 The reported v2 AMD64 Spot trial stopped in the shared bootstrap before any
 container hooks ran: the clean daemon PATH omitted `sysctl`, then a diagnostic
 VM exposed implicit systemd cgroup selection without a user slice. Hosted
-fallback/handoff and cleanup passed in that report; native Spot Docker and all
-three hook modes remain unqualified. The v6 image retains the system `sbin`
+fallback/handoff and cleanup passed in that earlier report. The later v6 results
+above supersede its shell/host-service blockers; remaining modes still need tests.
+The v6 image retains the system `sbin`
 PATH, explicit manually supervised rootless mode (`CgroupDriver=none` on v2
 cgroups), bounded readiness retry and private/redacted startup diagnostics.
 It does not enable a user service manager or change credential/metadata isolation.
 
-Bake fresh stock Ubuntu AMD64 shell and Actions v6 images with their matching
-dispatcher. First qualify shell build/run/copy and isolation on actual Spot;
-then run the job-container, both service-topology and Docker-action fixtures.
-The actual job-identity scratch container must start successfully before the
-listener connects. Record the cgroup/storage diagnostics, selected worker,
-source/digest/target handoff and positive VM/volume/registration cleanup. A
-successful hosted fallback does not qualify the Spot runtime. Do not reuse the
-disposable diagnostic VM or retrofit v6 files into an existing allocation.
-Rebuild the AMI and deploy its matching dispatcher/configuration together; pause
-admission and positively reconcile unstarted v1/v2/v3/v4/v5 Docker allocations first.
+Bake a fresh stock Ubuntu AMD64 Actions v7 image with its matching dispatcher,
+retaining the unchanged shell v6 recipe/image. With the shell trial reported
+passing, retest job containers, job-network services and Docker actions; recheck
+host services for regression. The actual job-identity scratch container and
+nested tool-cache probe must succeed before the listener connects. Record
+cgroup/storage diagnostics, selected worker, source/digest/target handoff and
+positive VM/volume/registration cleanup. Hosted fallback does not qualify Spot.
+Do not retrofit v7 overlay files into an existing allocation. Rebuild the AMI and
+deploy its matching dispatcher/configuration together; pause Actions admission
+and positively reconcile unstarted older Actions allocations first. Ordinary
+and shell-only image requirements remain unchanged.
 
 Bake an account-owned AMI with only its disposable EBS root, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v6`, and configure
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v7`, and configure
 `ContainerImageId` in the reviewed optional Spot template. This scopes launch
 permission to that exact additional image and the existing `c6i.large` type.
 Keep AMI/network/account values in private deployment configuration. Add the
@@ -147,7 +168,7 @@ following infrastructure fragment there, retaining existing native/shell images:
     "id": "ami-00000000000000004",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-actions-v6"
+    "version": "ubuntu24.04-docker29.10.1-actions-v7"
   },
   "volumeGiB": 32
 }
@@ -180,6 +201,8 @@ duplicate job fields fail. Response service contexts use the runner's ordered li
   neither Docker socket is mounted into these containers.
 - Required runner mounts include workspace/actions/temp/tool directories,
   read-only externals, GitHub home/workflow/file-command state and action temp.
+  Tool cache accepts only the fixed workspace `_tool` source at `/__w/_tool`
+  (the pinned runner mapping) or the retained `/__t` alias.
   Missing allowlisted runner directories (including `_actions` for shell-only
   jobs) are created under the verified workspace; arbitrary user paths and
   externals are never created, and symlinks/files are rejected there.

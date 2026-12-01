@@ -165,27 +165,48 @@ test('cancellation and daemon failures retain explicit failures and permit repea
   assert.equal(resources.size, 0); assert.ok(response.state.job)
 })
 
-test('shell-only job prepares the full pinned runner mount list without downloaded actions', async t => {
-  const { hooks, workspace, externalRoot, calls } = await fixture(t, ['docker-job-v1'])
-  await rm(`${workspace}/_actions`, { recursive: true })
-  const systemMountVolumes = [
-    { sourceVolumePath: '/var/run/docker.sock', targetVolumePath: '/var/run/docker.sock', readOnly: false },
-    ...[
-      [workspace, '/__w', false], [externalRoot, '/__e', true],
-      [`${workspace}/_temp`, '/__w/_temp', false], [`${workspace}/_actions`, '/__w/_actions', false],
-      [`${workspace}/_tool`, '/__t', false], [`${workspace}/_temp/_github_home`, '/github/home', false],
-      [`${workspace}/_temp/_github_workflow`, '/github/workflow', false],
-    ].map(([sourceVolumePath, targetVolumePath, readOnly]) => ({ sourceVolumePath, targetVolumePath, readOnly })),
-  ]
-  const response = await hooks.prepare({ container: { image, systemMountVolumes }, services: [] })
-  for (const mount of systemMountVolumes.slice(1)) assert.ok((await lstat(mount.sourceVolumePath)).isDirectory())
-  assert.ok(!calls.find(c => c.args[0] === 'create').args.join(' ').includes('docker.sock'))
-  assert.ok(response.state.job)
-  await hooks.cleanup()
+test('job preparation and script paths match the pinned runner tool-cache mount and legacy alias', async t => {
+  for (const target of ['/__w/_tool', '/__t']) await t.test(target, async t => {
+    const { hooks, workspace, externalRoot, calls } = await fixture(t, ['docker-job-v1'])
+    await rm(`${workspace}/_actions`, { recursive: true })
+    const systemMountVolumes = [
+      { sourceVolumePath: '/var/run/docker.sock', targetVolumePath: '/var/run/docker.sock', readOnly: false },
+      ...[
+        [workspace, '/__w', false], [externalRoot, '/__e', true],
+        [`${workspace}/_temp`, '/__w/_temp', false], [`${workspace}/_actions`, '/__w/_actions', false],
+        [`${workspace}/_tool`, target, false], [`${workspace}/_temp/_github_home`, '/github/home', false],
+        [`${workspace}/_temp/_github_workflow`, '/github/workflow', false],
+      ].map(([sourceVolumePath, targetVolumePath, readOnly]) => ({ sourceVolumePath, targetVolumePath, readOnly })),
+    ]
+    const response = await hooks.prepare({ container: { image, systemMountVolumes }, services: [] })
+    for (const mount of systemMountVolumes.slice(1)) assert.ok((await lstat(mount.sourceVolumePath)).isDirectory())
+    const create = calls.find(c => c.args[0] === 'create').args
+    assert.ok(!create.join(' ').includes('docker.sock'))
+    assert.ok(create.includes(`type=bind,src=${workspace}/_tool,dst=${target}`))
+    await hooks.script({ entryPoint: '/bin/sh', entryPointArgs: ['-e', `${workspace}/_temp/script.sh`],
+      prependPath: [`${workspace}/_tool/bin`], environmentVariables: { RUNNER_TOOL_CACHE: `${workspace}/_tool` } }, response.state)
+    const exec = calls.filter(c => c.args[0] === 'exec').at(-1).args
+    assert.ok(exec.includes(`RUNNER_TOOL_CACHE=${target}`))
+    assert.ok(exec.includes(`PATH=${target}/bin:/usr/local/bin:/usr/bin:/bin`))
+    assert.ok(exec.includes('/__w/_temp/script.sh'))
+    await hooks.cleanup()
+  })
+})
+test('tool-cache exception rejects other system pairs, user aliases and duplicate targets before Docker calls', async t => {
+  const { hooks, workspace, calls } = await fixture(t, ['docker-job-v1'])
+  for (const [source, target] of [
+    [`${workspace}/_tool`, '/__w/_tool/child'], [`${workspace}/_tool`, '/__w/_tools'],
+    [`${workspace}/_tool/child`, '/__w/_tool'], [`${workspace}/project`, '/__w/_tool'],
+    ['/opt/sluicework-runner', '/__w/_tool'], ['/var/lib/sluicework-agent', '/__w/_tool'],
+  ]) await assert.rejects(hooks.prepare({ container: { image, systemMountVolumes: [{ sourceVolumePath: source, targetVolumePath: target, readOnly: false }] } }), /Unsupported GitHub system mount/)
+  const tool = { sourceVolumePath: `${workspace}/_tool`, targetVolumePath: '/__w/_tool', readOnly: false }
+  await assert.rejects(hooks.prepare({ container: { image, userMountVolumes: [tool] } }), /workspace binds/)
+  await assert.rejects(hooks.prepare({ container: { image, systemMountVolumes: [tool, tool] } }), /duplicate mount/)
+  assert.equal(calls.length, 0)
 })
 test('directory preparation never creates user mounts, follows symlinks or replaces files', async t => {
   const { hooks, workspace, calls } = await fixture(t, ['docker-job-v1'])
-  const systemMountVolumes = [{ sourceVolumePath: `${workspace}/_tool`, targetVolumePath: '/__t', readOnly: false }]
+  const systemMountVolumes = [{ sourceVolumePath: `${workspace}/_tool`, targetVolumePath: '/__w/_tool', readOnly: false }]
   await symlink('/etc', `${workspace}/_tool`)
   await assert.rejects(hooks.prepare({ container: { image, systemMountVolumes } }), /Symlink/)
   await rm(`${workspace}/_tool`); await writeFile(`${workspace}/_tool`, 'regular file')
