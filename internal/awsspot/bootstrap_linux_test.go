@@ -171,7 +171,7 @@ func TestUbuntuBootstrapWorkerCredentialIsolation(t *testing.T) {
 		t.Skip("requires disposable Linux Docker host")
 	}
 	dir := t.TempDir()
-	for source, dest := range map[string]string{"testdata/worker-Dockerfile": "Dockerfile", "testdata/worker-boundary-probe.py": "worker-boundary-probe.py", "docker/worker-launch.c": "worker-launch.c"} {
+	for source, dest := range map[string]string{"testdata/worker-Dockerfile": "Dockerfile", "testdata/worker-boundary-probe.py": "worker-boundary-probe.py", "docker/worker-launch.c": "worker-launch.c", "docker/prepare.py": "prepare.py"} {
 		data, err := os.ReadFile(source)
 		if err != nil {
 			t.Fatal(err)

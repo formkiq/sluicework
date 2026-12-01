@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import pwd
+import runpy
 import subprocess
 
 for user in ('runner', 'sluicework-agent'):
@@ -14,10 +15,60 @@ secret = private/'credential'
 secret.write_text('synthetic-listener-private-credential')
 os.chown(secret, agent.pw_uid, agent.pw_gid)
 secret.chmod(0o600)
+listener = Path('/opt/sluicework-runner')
+listener.mkdir(mode=0o700)
+os.chown(listener, agent.pw_uid, agent.pw_gid)
+credential = listener/'.credentials'
+credential.write_text('synthetic-runtime-authentication')
+os.chown(credential, agent.pw_uid, agent.pw_gid)
+credential.chmod(0o600)
 worker = Path('/opt/sluicework-worker/bin')
 worker.mkdir(parents=True)
-Path('/home/runner/tmp').mkdir()
+Path('/home/runner/tmp').mkdir(mode=0o700)
 os.chown('/home/runner/tmp', job.pw_uid, job.pw_gid)
+job_private = Path('/home/runner/tmp/job-private')
+job_private.write_text('synthetic-job-private-file')
+os.chown(job_private, job.pw_uid, job.pw_gid)
+job_private.chmod(0o600)
+workspace = Path('/home/runner/work')
+workspace.mkdir(mode=0o700)
+os.chown(workspace, job.pw_uid, job.pw_gid)
+# Reproduce the old setup: workspace access, but only traversal on its parent.
+Path('/home/runner').chmod(0o711)
+subprocess.run(['/usr/bin/setfacl', '-m', 'u:sluicework-agent:rwx,d:u:sluicework-agent:rwx', str(workspace)], check=True)
+before = '''import os
+with os.scandir('/home/runner/work') as entries:next(entries,None)
+try:
+ with os.scandir('/home/runner') as entries:next(entries,None)
+except PermissionError:pass
+else:raise AssertionError('Negative control unexpectedly listed a traversal-only parent')
+'''
+subprocess.run(['/usr/sbin/runuser', '-u', 'sluicework-agent', '--', '/usr/bin/python3', '-I', '-c', before], check=True)
+# Invoke the shipped bootstrap helper, not a copy of its ACL implementation.
+runpy.run_path('/fixture/prepare.py')['configure_workspace_access']()
+home_acl = subprocess.check_output(['/usr/bin/getfacl', '-cp', '/home/runner'], text=True).splitlines()
+assert 'group::--x' in home_acl and 'other::--x' in home_acl
+assert not any(line.startswith('default:') for line in home_acl), 'Parent ACL must not propagate to job-private children'
+after = '''import os
+from pathlib import Path
+directory=Path('/home/runner/work')
+while True:
+ with os.scandir(directory) as entries:next(entries,None)
+ if directory.parent==directory:break
+ directory=directory.parent
+for path,operation in [('/home/runner/must-not-write',lambda p:Path(p).write_text('unexpected')),
+                       ('/home/runner/tmp',lambda p:list(Path(p).iterdir())),
+                       ('/home/runner/tmp/job-private',lambda p:Path(p).read_bytes())]:
+ try:operation(path)
+ except PermissionError:pass
+ else:raise AssertionError('Listener received access beyond parent listing/workspace management')
+Path('/home/runner/work/listener-work-proof').write_text('workspace management allowed')
+'''
+subprocess.run(['/usr/sbin/runuser', '-u', 'sluicework-agent', '--', '/usr/bin/python3', '-I', '-c', after], check=True)
+outsider = "import os; os.listdir('/home/runner')"
+if subprocess.run(['/usr/sbin/runuser', '-u', 'nobody', '--', '/usr/bin/python3', '-I', '-c', outsider], stderr=subprocess.DEVNULL).returncode == 0:
+    raise AssertionError('Home listing was granted to an unrelated account')
+print('PASS traversal-only negative control; named listener parent enumeration without home writes or private-temp access')
 helper = Path('/fixture/worker-launch')
 os.chown(helper, 0, agent.pw_gid)
 helper.chmod(0o4750)
@@ -29,7 +80,7 @@ assert 'NoNewPrivs:\\t1' in pathlib.Path('/proc/self/status').read_text()
 assert int(dict(line.split(':',1) for line in pathlib.Path('/proc/self/status').read_text().splitlines() if ':' in line)['CapEff'],16)==0
 assert 'LISTENER_ONLY_CANARY' not in os.environ and 'LD_PRELOAD' not in os.environ
 assert os.environ['DOCKER_HOST']=='unix:///run/sluicework-docker/docker.sock'
-for file in ('/var/lib/sluicework-agent/credential','/proc/'+pathlib.Path('/fixture/listener-pid').read_text()+'/environ'):
+for file in ('/var/lib/sluicework-agent/credential','/opt/sluicework-runner/.credentials','/proc/'+pathlib.Path('/fixture/listener-pid').read_text()+'/environ'):
  try:pathlib.Path(file).read_bytes()
  except PermissionError:pass
  else:raise AssertionError('Job could read listener credentials/environment')

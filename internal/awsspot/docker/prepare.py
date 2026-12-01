@@ -231,6 +231,29 @@ def startup_failure(stage, error, secrets=(), *, path=Path('/var/log/sluicework-
     print(json.dumps({'dockerStartupFailure': report}, ensure_ascii=True), file=sys.stderr, flush=True)
 
 
+def configure_workspace_access():
+    # The pinned listener enumerates every workspace parent, not just traverses
+    # it. Grant only this named identity read/execute on the job home. Do not
+    # grant home writes, recursive/default home access or shared group membership.
+    Path('/home/runner').chmod(0o711)
+    run('/usr/bin/setfacl', '-m', 'u:sluicework-agent:r-x', '/home/runner')
+    run('/usr/bin/setfacl', '-m', 'u:sluicework-agent:rwx,d:u:sluicework-agent:rwx', '/home/runner/work')
+    # Probe the effective permissions as the listener before it can connect.
+    # No output, secret paths, user services or privilege elevation are needed.
+    code = '''import os,sys
+from pathlib import Path
+directory=Path(sys.argv[1])
+while True:
+    with os.scandir(directory) as entries:
+        next(entries,None)
+    if directory.parent==directory:
+        break
+    directory=directory.parent
+'''
+    run('/usr/sbin/runuser', '-u', 'sluicework-agent', '--', '/usr/bin/setpriv', '--no-new-privs',
+        '--', '/usr/bin/python3', '-I', '-c', code, '/home/runner/work')
+
+
 def main():
     assert os.getuid() == 0
     c = json.loads(Path('/run/sluicework-spot/config.json').read_text())
@@ -290,11 +313,7 @@ def main():
     for directory in (WORKER/'_diag', Path('/home/runner/tmp'), Path('/home/runner/work'), Path('/run/sluicework-docker')):
         directory.mkdir(mode=0o700, parents=True, exist_ok=False)
         os.chown(directory, job.pw_uid, job.pw_gid)
-    # Listener may traverse and manage work, but its secrets never live there.
-    Path('/home/runner').chmod(0o711)
-    # Named ACLs share work without placing the job in the listener group or
-    # creating listener-group files through SGID directory inheritance.
-    run('/usr/bin/setfacl', '-m', 'u:sluicework-agent:rwx,d:u:sluicework-agent:rwx', '/home/runner/work')
+    configure_workspace_access()
     private = Path('/var/lib/sluicework-agent')
     private.mkdir(mode=0o700, exist_ok=True)
     os.chown(private, agent.pw_uid, agent.pw_gid)

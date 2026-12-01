@@ -44,7 +44,7 @@ when changing the runner, Docker, bootstrap assets or isolation helper.
 
 The recipe installs assets and an image manifest; it does not create AWS resources
 or publish an AMI. Bake an account-owned, single-EBS-root AMI, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-v5`, and retain its exact ID and
+`sluicework:image-version=ubuntu24.04-docker29.10.1-v6`, and retain its exact ID and
 build record privately. The manifest records compiled helper/probe hashes. Add
 that image to the reviewed Spot template's optional `DockerImageId` parameter and
 private dispatcher configuration:
@@ -55,7 +55,7 @@ private dispatcher configuration:
     "id": "ami-00000000000000003",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-v5"
+    "version": "ubuntu24.04-docker29.10.1-v6"
   },
   "volumeGiB": 32
 }
@@ -84,7 +84,10 @@ The listener runs as `sluicework-agent` with a private home, temporary directory
 logs and runtime authentication. The workflow worker and rootless daemon run as
 `runner`, a distinct UID with no listener-group membership. Their runtime copy
 contains no listener credential files. Named workspace ACLs allow the listener
-to manage work without making the job a member of its group.
+to manage work without making the job a member of its group. A separate named
+`r-x` ACL on `/home/runner` lets the listener enumerate workspace parents, as the
+pinned runner requires; it grants neither home writes nor recursive/default home
+access. Listener credential directories retain their private ownership and modes.
 
 A small root-owned setuid trampoline is executable only by the listener group.
 It accepts only the pinned worker's two inherited anonymous pipe descriptors;
@@ -178,7 +181,33 @@ profile. Do not treat the identity fixture as a real GitHub job or Docker runtim
 qualification. Follow the trial checklist before activation.
 
 
-## Canonical one-job grant image revision (v5)
+## Listener parent-directory ACL image revision (v6)
+
+The pinned runner's
+[permission check](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Sdk/Util/IOUtil.cs#L397-L423)
+enumerates the workspace and every parent. Traversal-only mode `0711` on
+`/home/runner` is insufficient. The v6 bootstrap applies
+`setfacl -m u:sluicework-agent:r-x /home/runner` before the existing workspace
+management ACL, then tests parent enumeration as the listener UID with
+`no_new_privs` before listener connection. It does not grant home write access,
+change group membership, recursively expose children or alter credential ACLs.
+POSIX ACL mask bits can change the mode shown by `stat`; unrelated users still
+cannot list the home, and the owning-group ACL retains traversal-only access.
+
+The Linux kernel fixture invokes the shipped helper. Its negative control proves
+that the old setup can list the workspace but cannot list the home. After setup,
+the listener can enumerate every parent and manage work, but cannot write the
+home or read/list the job's private temp directory. The job still cannot read
+listener credentials or environment, invoke the privileged helper, or gain
+listener groups. These checks run separately for both profiles in the stack.
+
+The reported diagnostic reached “Listening for Jobs” after the ACL change while
+job credential reads remained denied. That is not the full native Spot build
+and handoff qualification. Rebuild matched v6 shell and Actions images, qualify
+the shell first, then the Actions image. The reported trial configuration was
+restored; this source change does not activate a fleet or modify private config.
+
+### Retained v5 canonical one-job grant fix
 
 The v5 parser accepts GitHub's canonical `Ephemeral: "True"` and `AgentName`
 fields. Boolean strings are compared case-insensitively, and native JSON
@@ -200,10 +229,10 @@ The reported v4 diagnostic passed the full shell readiness probe, but the live
 worker stopped before listener connection because its authentic JIT settings
 were rejected. Hosted Docker/handoff success and verified cleanup do not qualify
 native Spot execution. The fleet was reported disabled after the trial; these
-source changes do not activate it. Rebuild fresh v5 shell and Actions images with
+source changes do not activate it. Rebuild fresh v6 shell and Actions images with
 matching dispatchers because the parser is a hashed baked asset. Qualify the
 shell on actual AMD64 Spot first, then the separate Actions image. Do not reuse
-the already-baked v4 AMIs with a v5 dispatcher or patch a running allocation.
+older AMIs with a v6 dispatcher or patch a running allocation.
 
 ### Retained v4 executable scratch probe fix
 
@@ -221,7 +250,7 @@ full baked probe as the actual rootless job identity, including build/run,
 workspace mounts, `docker cp`, credential and metadata checks. Hosted fallback
 does not run or qualify this rootless regression.
 
-Bake fresh v5 shell and Actions images with their matching dispatchers. Asset
+Bake fresh v6 shell and Actions images with their matching dispatchers. Asset
 hashes change, including #6's copied `shell-probe.py`. Run the shell fixture on
 actual AMD64 Spot first, verify source/artifact handoff and positive VM, volume
 and registration cleanup, then qualify the separate Actions image. Readiness
@@ -274,10 +303,10 @@ account-specific denial are accepted. Grants, command-specific checks, malformed
 output, policy errors and timeouts cannot establish absence of sudo access.
 
 The shared recipe and startup code apply to shell Docker and any container overlay.
-Publish the rebuilt v5 image and matching dispatcher together: runtime asset hashes
+Publish the rebuilt v6 image and matching dispatcher together: runtime asset hashes
 change, so an older AMI is incompatible with the new dispatcher. Update the private
 AMI ID/version and reviewed launch permission as a coordinated change. Pause new
-admission and positively reconcile unstarted v1/v2/v3/v4 Docker allocations before upgrading;
+admission and positively reconcile unstarted v1/v2/v3/v4/v5 Docker allocations before upgrading;
 do not discard uncertain registrations or VM reservations. Keep the previous matched
 release/image/configuration together for rollback. Ordinary non-Docker profiles do
 not change. Do not retrofit new credentials or hashes into an already used VM.
@@ -346,7 +375,7 @@ for Spot, not just an Ubuntu container. Keep its output and the selected AMI ID,
 region, instance identity and source commit in private trial records. Neither this
 script nor passing Linux CI qualifies the complete Docker/Spot path.
 
-Once shared Linux CI is green, qualify the rebuilt v5 **shell** image on live Spot
+Once shared Linux CI is green, qualify the rebuilt v6 **shell** image on live Spot
 first, including native artifact/handoff verification and cleanup. Only then run
 the stacked job/service/action-container trial. Report sanitized pass/fail and
 commit/profile versions; do not publish raw AMI diagnostics or infrastructure IDs.
