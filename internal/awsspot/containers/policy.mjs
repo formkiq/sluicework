@@ -21,8 +21,9 @@ export function environment(value = {}) {
     // travel as Docker argv entries, not shell assignments; never rename them.
     const ordinary = /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)
     const input = /^INPUT_[A-Z_][A-Z0-9_-]*$/.test(k)
-    // JavaScript '$' also matches before a final line break. Reject it explicitly.
-    requireThat((ordinary || input) && !/[\0=\r\n]/.test(k), 'Invalid environment key')
+    // Keep both accepted forms within the ASCII name alphabet, rejecting
+    // controls, line separators and '=' without rewriting the key.
+    requireThat((ordinary || input) && !/[^A-Za-z0-9_-]/.test(k), 'Invalid environment key')
     return ['--env', `${k}=${text(v, 'environment value')}`]
   })
 }

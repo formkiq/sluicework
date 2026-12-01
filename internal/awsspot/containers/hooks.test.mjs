@@ -71,7 +71,7 @@ test('environment preserves GitHub hyphenated input names and opaque values whil
     'INPUT_EXAMPLE-VALUE': 'spaces = punctuation $(no-shell) --privileged', GITHUB_WORKSPACE: '/__w/project', _ordinary: '' }
   assert.deepEqual(environment(inputs), Object.entries(inputs).flatMap(([key, value]) => ['--env', `${key}=${value}`]))
   for (const key of ['', '=VALUE', 'INPUT_BAD=VALUE', 'INPUT_BAD\0KEY', 'INPUT_BAD\nKEY', 'INPUT_BAD\rKEY',
-    'INPUT_TRAILING\n', 'INPUT_TRAILING\r', 'INPUT_BAD KEY', 'INPUT_BAD.KEY', '--env', 'OTHER-NAME', 'INPUT_lower-case']) {
+    'INPUT_TRAILING\n', 'INPUT_TRAILING\r', 'INPUT_TRAILING\u2028', 'INPUT_TRAILING\u2029', 'INPUT_BAD KEY', 'INPUT_BAD.KEY', '--env', 'OTHER-NAME', 'INPUT_lower-case']) {
     assert.throws(() => environment({ [key]: 'test' }), /Invalid environment key/)
   }
   assert.throws(() => environment({ 'INPUT_EXAMPLE-VALUE': 'bad\0value' }), /environment value/)
