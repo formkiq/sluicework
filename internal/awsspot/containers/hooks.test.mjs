@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, symlink, rm, realpath, lstat } fro
 import os from 'node:os'
 import path from 'node:path'
 import { Hooks, CommandFailure, writeResponse } from './engine.mjs'
-import { contract, modes, options, ports, pinnedImage, mounts, runnerArguments } from './policy.mjs'
+import { contract, modes, options, ports, pinnedImage, mounts, runnerArguments, environment } from './policy.mjs'
 const image = `example/image@sha256:${'a'.repeat(64)}`
 const expected = (selected = modes) => ({ platform: 'linux-x64', job: { capability: 'docker-shell-v1', policy: { profile: 'x64-actions-containers' }, containerModes: selected.join(','), serviceNames: selected.includes('docker-service-v1') ? 'database' : '', requestId: 'example-request' } })
 async function fixture(t, selected = modes) {
@@ -66,6 +66,35 @@ test('mounts allow workspace/state and read-only externals, omit automatic socke
   await assert.rejects(mounts({ userMountVolumes: [{ sourceVolumePath: `${workspace}/escape`, targetVolumePath: '/data', readOnly: true }] }, workspace, externalRoot), /Symlink/)
   await assert.rejects(mounts({ systemMountVolumes: [{ ...systemMountVolumes[1], readOnly: false }] }, workspace, externalRoot), /read-only/)
 })
+test('environment preserves GitHub hyphenated input names and opaque values while rejecting malformed keys', () => {
+  const inputs = { 'INPUT_PERSIST-CREDENTIALS': 'false', 'INPUT_FETCH-DEPTH': '1', 'INPUT_SPARSE-CHECKOUT': 'src\nassets',
+    'INPUT_EXAMPLE-VALUE': 'spaces = punctuation $(no-shell) --privileged', GITHUB_WORKSPACE: '/__w/project', _ordinary: '' }
+  assert.deepEqual(environment(inputs), Object.entries(inputs).flatMap(([key, value]) => ['--env', `${key}=${value}`]))
+  for (const key of ['', '=VALUE', 'INPUT_BAD=VALUE', 'INPUT_BAD\0KEY', 'INPUT_BAD\nKEY', 'INPUT_BAD\rKEY',
+    'INPUT_TRAILING\n', 'INPUT_TRAILING\r', 'INPUT_BAD KEY', 'INPUT_BAD.KEY', '--env', 'OTHER-NAME', 'INPUT_lower-case']) {
+    assert.throws(() => environment({ [key]: 'test' }), /Invalid environment key/)
+  }
+  assert.throws(() => environment({ 'INPUT_EXAMPLE-VALUE': 'bad\0value' }), /environment value/)
+  assert.throws(() => environment({ 'INPUT_EXAMPLE-VALUE': 1 }), /environment value/)
+})
+test('checkout-style JavaScript steps preserve hyphenated inputs through Docker exec', async t => {
+  const { hooks, calls, workspace, externalRoot } = await fixture(t, ['docker-job-v1'])
+  const response = await hooks.prepare({ container: { image, systemMountVolumes: [
+    { sourceVolumePath: workspace, targetVolumePath: '/__w', readOnly: false },
+    { sourceVolumePath: externalRoot, targetVolumePath: '/__e', readOnly: true },
+  ] } })
+  const inputs = { 'INPUT_PERSIST-CREDENTIALS': 'false', 'INPUT_FETCH-DEPTH': '1', 'INPUT_SPARSE-CHECKOUT': 'src\nassets' }
+  await hooks.script({ entryPoint: `${externalRoot}/node24/bin/node`, entryPointArgs: [`${workspace}/_actions/test/dist/index.js`],
+    environmentVariables: inputs, workingDirectory: `${workspace}/project` }, response.state)
+  const exec = calls.filter(c => c.args[0] === 'exec').at(-1)
+  assert.ok(exec.args.includes('/__e/node24/bin/node') && exec.args.includes('/__w/_actions/test/dist/index.js'))
+  for (const [key, value] of Object.entries(inputs)) assert.ok(exec.args.includes(`${key}=${value}`))
+  assert.equal(exec.settings.stream, true)
+  const before = calls.filter(c => c.args[0] === 'exec').length
+  await assert.rejects(hooks.script({ entryPoint: '/bin/sh', environmentVariables: { 'INPUT_BAD=VALUE': 'test' } }, response.state), /Invalid environment key/)
+  assert.equal(calls.filter(c => c.args[0] === 'exec').length, before)
+  await hooks.cleanup()
+})
 test('prepare uses pinned-runner container/services protocol and ordered service context, preserves outputs and PATH', async t => {
   const { hooks, calls, workspace } = await fixture(t)
   const response = await hooks.run({ command: 'prepare_job', args: { container: { image, workingDirectory: '/__w/project', systemMountVolumes: [{ sourceVolumePath: workspace, targetVolumePath: '/__w', readOnly: false }] }, services: [{ image, portMappings: ['5432'] }] } })
@@ -103,10 +132,10 @@ test('native-image mismatch fails before a container starts and removes partial 
 })
 test('Docker actions preserve input args, logs attachment and nonzero exits; action-only jobs clean their network', async t => {
   const { hooks, calls, fake, resources, workspace } = await fixture(t, ['docker-action-v1'])
-  const args = { image, entryPoint: '/entrypoint', entryPointArgs: ['"a', 'value', 'with', 'spaces"'], environmentVariables: { INPUT_NAME: 'test' } }
+  const args = { image, entryPoint: '/entrypoint', entryPointArgs: ['"a', 'value', 'with', 'spaces"'], environmentVariables: { INPUT_NAME: 'test', 'INPUT_PERSIST-CREDENTIALS': 'false' } }
   await hooks.action(args)
   const create = calls.find(c => c.args[0] === 'create').args
-  assert.ok(create.includes('a value with spaces') && create.includes('INPUT_NAME=test'))
+  assert.ok(create.includes('a value with spaces') && create.includes('INPUT_NAME=test') && create.includes('INPUT_PERSIST-CREDENTIALS=false'))
   assert.ok(calls.some(c => c.args[0] === 'start' && c.args.includes('--attach') && c.settings.stream))
   assert.equal(resources.size, 0)
   fake.exitCode = 7
@@ -114,7 +143,8 @@ test('Docker actions preserve input args, logs attachment and nonzero exits; act
   assert.equal(resources.size, 0)
   fake.exitCode = 0
   await writeFile(`${workspace}/_actions/test/Dockerfile`, 'FROM scratch\n')
-  await hooks.action({ dockerfile: `${workspace}/_actions/test/Dockerfile`, entryPointArgs: ['test'] })
+  await hooks.action({ dockerfile: `${workspace}/_actions/test/Dockerfile`, entryPointArgs: ['test'], environmentVariables: args.environmentVariables })
+  assert.ok(calls.filter(c => c.args[0] === 'create').at(-1).args.includes('INPUT_PERSIST-CREDENTIALS=false'))
   assert.ok(calls.some(c => c.args[0] === 'build' && c.args.at(-1) === `${workspace}/_actions/test`))
 })
 test('pull credentials are scoped to registry and temporary config; never passed in argv or kept for a later command', async t => {

@@ -13,6 +13,7 @@ const toolProofName = `${directory.slice(work.length + 1)}-tool-proof`
 const toolProof = `${work}/_tool/${toolProofName}`
 const fixture = `sluicework-hook-readiness:${process.pid}`
 const digest = `example.invalid/readiness@sha256:${'0'.repeat(64)}`
+const inputProbe = { 'INPUT_PERSIST-CREDENTIALS': 'false', 'INPUT_FETCH-DEPTH': '1' }
 let hooks
 try {
   await copyFile('/usr/local/share/sluicework/container-busybox', `${directory}/busybox`)
@@ -21,7 +22,14 @@ try {
   await dockerCommand(['build', '--network=none', '--tag', fixture, directory])
   const docker = async (args, settings) => {
     if (args[0] === 'pull' && args.at(-1) === digest) return ''
-    return await dockerCommand(args.map(arg => arg === digest ? fixture : arg), settings)
+    const command = args.map(arg => arg === digest ? fixture : arg)
+    if (args[0] === 'exec' && args.at(-2) === '/bin/busybox' && args.at(-1) === 'env') {
+      // Invoke env directly: a shell may discard non-shell-identifier keys.
+      const output = await dockerCommand(command, { ...settings, stream: false })
+      requireThat(Object.entries(inputProbe).every(([key, value]) => output.split('\n').includes(`${key}=${value}`)), 'Hyphenated action inputs did not reach the job container')
+      return ''
+    }
+    return await dockerCommand(command, settings)
   }
   hooks = new Hooks(expected, { docker })
   const selected = hooks.accepted.capabilities
@@ -41,6 +49,7 @@ try {
       services: hasService ? [{ image: digest, entryPoint: '/bin/busybox', entryPointArgs: ['httpd', '-f', '-p', '8080', '-h', '/health'], portMappings: hasJob ? [] : ['8080'], createOptions: '--health-cmd "/bin/busybox wget -qO- http://127.0.0.1:8080" --health-interval 1s --health-timeout 1s --health-retries 5' }] : [],
     })
     if (hasJob) {
+      await hooks.script({ entryPoint: '/bin/busybox', entryPointArgs: ['env'], environmentVariables: inputProbe }, response.state)
       // Exercise the real runner's nested tool-cache mount and translated env,
       // not only Docker create. A host-written file must be visible in the job.
       await writeFile(toolProof, 'tool-cache-ready\n')
@@ -57,10 +66,10 @@ try {
   if (selected.includes('docker-action-v1')) {
     const systemMountVolumes = [{ sourceVolumePath: work, targetVolumePath: '/github/workspace', readOnly: false }]
     const name = directory.slice(work.length)
-    await hooks.action({ image: digest, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf image > /github/workspace${name}/image-result`]), systemMountVolumes }, response?.state)
-    await hooks.action({ dockerfile: `${directory}/Dockerfile`, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf dockerfile > /github/workspace${name}/dockerfile-result`]), systemMountVolumes }, response?.state)
+    await hooks.action({ image: digest, environmentVariables: inputProbe, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf image > /github/workspace${name}/image-result`]), systemMountVolumes }, response?.state)
+    await hooks.action({ dockerfile: `${directory}/Dockerfile`, environmentVariables: inputProbe, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf dockerfile > /github/workspace${name}/dockerfile-result`]), systemMountVolumes }, response?.state)
     // Rebuild the same Dockerfile for a post action while the job/services remain.
-    await hooks.action({ dockerfile: `${directory}/Dockerfile`, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf post > /github/workspace${name}/post-result`]), systemMountVolumes }, response?.state)
+    await hooks.action({ dockerfile: `${directory}/Dockerfile`, environmentVariables: inputProbe, entryPoint: '/bin/sh', entryPointArgs: encodedArgs(['-c', `printf post > /github/workspace${name}/post-result`]), systemMountVolumes }, response?.state)
     requireThat(await readFile(`${directory}/image-result`, 'utf8') === 'image' && await readFile(`${directory}/dockerfile-result`, 'utf8') === 'dockerfile' && await readFile(`${directory}/post-result`, 'utf8') === 'post', 'Container action workspace writes failed')
   }
   console.log('\n' + JSON.stringify({ containerProfile: 'x64-actions-containers', containerModes: selected, hookProtocol: 'runner-2.338.2', ready: true }))

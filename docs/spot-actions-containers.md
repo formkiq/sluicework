@@ -3,7 +3,7 @@
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
 `codex/docker-image-identity-fix`. The shell profile retains its reviewed v6
-image; this Actions overlay requires v7. The original shell-only trial branch remains unchanged.
+image; this Actions overlay requires v8. The original shell-only trial branch remains unchanged.
 The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
 that GitHub's three container modes have passed real Spot workflows. Record
 independent results for each mode before enabling it for production.
@@ -15,7 +15,7 @@ The profile supports explicit opt-ins, in this canonical order:
 | Capability | Experimental implementation | Qualification still required |
 | --- | --- | --- |
 | `docker-job-v1` | Digest-pinned job image; shell, runner-bundled JavaScript and composite steps; workspace, environment and output files | Checkout, dependency validation, artifact upload and downstream verification on Spot |
-| `docker-service-v1` | Service DNS on the job network; host-job loopback ports and `job.services` context; bounded health checks | Host-job loopback/database and handoff reported passing on v6; job-network topology and unhealthy-service failure still pending |
+| `docker-service-v1` | Service DNS on the job network; host-job loopback ports and `job.services` context; bounded health checks | Host-job loopback/database and handoff reported passing on v6/v7; job-network topology and unhealthy-service failure still pending |
 | `docker-action-v1` | Digest-pinned image actions and repository Dockerfiles; inputs, arguments, output files, attached logs and exit status | Both action types, cancellation, post actions and teardown |
 
 All also require the existing `docker-shell-v1` isolation capability. Enable only
@@ -118,11 +118,32 @@ and PATH translation, invalid pairs and duplicate targets. The actual rootless
 preflight mounts `/__w/_tool` and checks a host-written tool-cache file from inside
 the job container before the listener connects.
 
-Docker action steps were skipped after the failed job initialization. The mount
-fix needs a rebuilt Actions v7 image and matching dispatcher followed by a real
-Spot job-container, job-network service and image/Dockerfile-action retest.
-The already-passing shell v6 image does not need this overlay-only change.
-Source publication does not change private fleet configuration.
+### Reported v7 progress and v8 action-input fix
+
+The v7 tool-cache mapping passed on native AMD64 Spot: job-container initialization
+and dependency installation succeeded. Checkout then failed because the hook
+required shell-identifier environment names, rejecting `INPUT_PERSIST-CREDENTIALS`.
+The pinned runner's
+[input conversion](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/Handlers/Handler.cs#L164-L175)
+uppercases input IDs and replaces spaces, retaining hyphens. Docker action steps
+were skipped after checkout failed, so they remain unqualified. The v7 host-job
+service retry passed the PostgreSQL query and artifact handoff on Spot. Its first
+attempt was canceled during `go env`; the cause remains undetermined.
+
+The v8 overlay accepts hyphens only in uppercased `INPUT_*` keys matching documented
+action input IDs. Other keys keep their existing shell-identifier restrictions;
+`=`, NUL and line breaks in names are rejected. Input names/values are preserved
+as separate Docker arguments without shell evaluation. Regression tests cover
+checkout-style JavaScript exec, image/Dockerfile action creation, multiline and
+punctuation-bearing values, malformed names and NUL values. Startup runs `env`
+directly inside the job container and verifies synthetic hyphenated input values
+without printing the environment. Action probes also carry those inputs.
+
+Rebuild Actions v8 with its matching dispatcher, then retest checkout, job-network
+services, artifact handoff and both Docker action modes on Spot. The already-passing
+shell v6 image does not need this overlay-only change. These are reported external
+trial results; source publication neither performs live trials nor changes private
+fleet configuration.
 
 The v4 shared probe uses `COPY --chmod=0555 probe /probe` because writing the
 binary into a new build context does not preserve its executable mode. The
@@ -143,20 +164,20 @@ PATH, explicit manually supervised rootless mode (`CgroupDriver=none` on v2
 cgroups), bounded readiness retry and private/redacted startup diagnostics.
 It does not enable a user service manager or change credential/metadata isolation.
 
-Bake a fresh stock Ubuntu AMD64 Actions v7 image with its matching dispatcher,
+Bake a fresh stock Ubuntu AMD64 Actions v8 image with its matching dispatcher,
 retaining the unchanged shell v6 recipe/image. With the shell trial reported
 passing, retest job containers, job-network services and Docker actions; recheck
 host services for regression. The actual job-identity scratch container and
-nested tool-cache probe must succeed before the listener connects. Record
+nested tool-cache and hyphenated-input probes must succeed before the listener connects. Record
 cgroup/storage diagnostics, selected worker, source/digest/target handoff and
 positive VM/volume/registration cleanup. Hosted fallback does not qualify Spot.
-Do not retrofit v7 overlay files into an existing allocation. Rebuild the AMI and
+Do not retrofit v8 overlay files into an existing allocation. Rebuild the AMI and
 deploy its matching dispatcher/configuration together; pause Actions admission
 and positively reconcile unstarted older Actions allocations first. Ordinary
 and shell-only image requirements remain unchanged.
 
 Bake an account-owned AMI with only its disposable EBS root, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v7`, and configure
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v8`, and configure
 `ContainerImageId` in the reviewed optional Spot template. This scopes launch
 permission to that exact additional image and the existing `c6i.large` type.
 Keep AMI/network/account values in private deployment configuration. Add the
@@ -168,7 +189,7 @@ following infrastructure fragment there, retaining existing native/shell images:
     "id": "ami-00000000000000004",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-actions-v7"
+    "version": "ubuntu24.04-docker29.10.1-actions-v8"
   },
   "volumeGiB": 32
 }
@@ -228,6 +249,11 @@ duplicate job fields fail. Response service contexts use the runner's ordered li
   removed after
   that pull on success/failure/cancellation. No login command secrets are logged.
   Private-registry credentials for Dockerfile builds are not supported.
+- Ordinary environment names use shell-identifier syntax. Generated action input
+  keys additionally accept uppercase `INPUT_*` names with hyphenated input IDs,
+  such as `INPUT_PERSIST-CREDENTIALS`. Names containing `=`, NUL or line breaks
+  are rejected. Names and opaque string values are passed directly to Docker;
+  action code should read hyphenated inputs through its environment API.
 - The pinned runner splits entrypoint command strings before delivering them.
   The hook reconstructs quoted/empty arguments without host-shell evaluation,
   but repeated literal spaces are already lost in Docker-action arguments.

@@ -17,7 +17,12 @@ export function strings(value = []) {
 export function environment(value = {}) {
   requireThat(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length <= 1024, 'Invalid environment')
   return Object.entries(value).flatMap(([k, v]) => {
-    requireThat(/^[A-Za-z_][A-Za-z0-9_]*$/.test(k), 'Invalid environment key')
+    // The pinned runner preserves '-' in uppercased action input IDs. These
+    // travel as Docker argv entries, not shell assignments; never rename them.
+    const ordinary = /^[A-Za-z_][A-Za-z0-9_]*$/.test(k)
+    const input = /^INPUT_[A-Z_][A-Z0-9_-]*$/.test(k)
+    // JavaScript '$' also matches before a final line break. Reject it explicitly.
+    requireThat((ordinary || input) && !/[\0=\r\n]/.test(k), 'Invalid environment key')
     return ['--env', `${k}=${text(v, 'environment value')}`]
   })
 }
