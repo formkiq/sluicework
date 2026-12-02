@@ -98,8 +98,10 @@ credential expiry or network loss. No teardown or artifact result depends on ACK
 Bake fresh Actions v15 assets and deploy their matching reviewed dispatcher in
 the private trial. Drain older experimental allocations before changing the
 image pin. Preserve the existing shell v6 image and ordinary profiles. The
-worker-run-ID recovery change is independently available in PR #7; include that
-change in the reviewed dispatcher as well. Coordinator recovery additionally
+reviewed dispatcher now includes PR #7's run-ID persistence, strict recovery
+pagination and monitoring-before-discovery fixes. PR #7 remains independently
+reviewable; integrating its commits here does not merge either PR into main.
+This queue-only follow-up leaves the reviewed Actions v15 VM assets unchanged. Coordinator recovery additionally
 checks at most three recent unfiltered pages and five direct candidate reads
 per repository per tick, retaining all normal request/check/artifact validation.
 

@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"sluicework/internal/githubapp"
 )
 
 var ErrNotFound = errors.New("queue request not found")
@@ -200,7 +202,7 @@ type GitHub interface {
 	Discover(context.Context) ([]Request, error) // authenticated, allowlisted parent artifacts
 	Observe(context.Context, Request) (Observation, error)
 	Available(context.Context, Request, Target) (int, error)
-	Dispatch(context.Context, Request) error
+	Dispatch(context.Context, Request) (int64, error)
 	Cancel(context.Context, Request) error
 	Publish(context.Context, Request) error  // App-owned receipt, not the required build check
 	Complete(context.Context, Request) error // trusted default-branch completion workflow
@@ -248,32 +250,6 @@ func (e *Engine) Tick(ctx context.Context) error {
 			fleetErr = errors.Join(fleetErr, h.Heartbeat(ctx))
 		}
 	}
-	incoming, err := e.GitHub.Discover(ctx)
-	if err != nil {
-		return errors.Join(err, fleetErr)
-	}
-	for i := range incoming {
-		candidate := incoming[i]
-		candidate.Version = 0
-		if e.Fleet != nil && candidate.Placement != "local-only" {
-			candidate.Policy.Spot = e.Fleet.Policy(candidate.Repository)
-		}
-		if err = snapshotExecution(&candidate); err != nil {
-			return err
-		}
-		candidate.QueueDeadline = candidate.Created.Add(candidate.Policy.Wait())
-		if err = candidate.Policy.Validate(); err != nil {
-			return err
-		}
-		if err = e.Store.Save(ctx, &candidate); err != nil && !errors.Is(err, ErrExists) {
-			return err
-		}
-		if err == nil {
-			if err = e.GitHub.Publish(ctx, candidate); err != nil {
-				return err
-			}
-		}
-	}
 	requests, err := e.Store.Active(ctx)
 	if err != nil {
 		return err
@@ -292,6 +268,11 @@ func (e *Engine) Tick(ctx context.Context) error {
 			r.Error = "Worker could not be authenticated; reservation retained without another dispatch"
 			if err = e.Store.Save(ctx, r); err != nil {
 				return err
+			}
+			// Keep provider-requested backoff intact after moving monitoring ahead
+			// of discovery. Do not follow a quota rejection with more API calls.
+			if !githubapp.RetryAt(observeErr).IsZero() {
+				return errors.Join(observeErr, fleetErr)
 			}
 			if err = e.GitHub.Publish(ctx, *r); err != nil {
 				return err
@@ -392,6 +373,42 @@ func (e *Engine) Tick(ctx context.Context) error {
 			return err
 		}
 	}
+	// Finish accepted work before discovery: a listing outage or a slow new
+	// request scan must not prevent successful workers reaching completion.
+	for i := range requests {
+		if requests[i].Terminal() {
+			if err := e.finish(ctx, &requests[i]); err != nil {
+				return err
+			}
+		}
+	}
+	incoming, err := e.GitHub.Discover(ctx)
+	if err != nil {
+		return errors.Join(append(observationErrors, fleetErr, err)...)
+	}
+	for i := range incoming {
+		candidate := incoming[i]
+		candidate.Version = 0
+		if e.Fleet != nil && candidate.Placement != "local-only" {
+			candidate.Policy.Spot = e.Fleet.Policy(candidate.Repository)
+		}
+		if err = snapshotExecution(&candidate); err != nil {
+			return err
+		}
+		candidate.QueueDeadline = candidate.Created.Add(candidate.Policy.Wait())
+		if err = candidate.Policy.Validate(); err != nil {
+			return err
+		}
+		if err = e.Store.Save(ctx, &candidate); err != nil && !errors.Is(err, ErrExists) {
+			return err
+		}
+		if err == nil {
+			requests = append(requests, candidate)
+			if err = e.GitHub.Publish(ctx, candidate); err != nil {
+				return err
+			}
+		}
+	}
 	sort.SliceStable(requests, func(i, j int) bool {
 		if requests[i].Policy.Priority != requests[j].Policy.Priority {
 			return requests[i].Policy.Priority == High
@@ -412,28 +429,6 @@ func (e *Engine) Tick(ctx context.Context) error {
 	for i := range requests {
 		r := &requests[i]
 		if r.Terminal() {
-			if r.Spot != nil && r.Spot.Allocation != nil && !r.Spot.Released {
-				if e.Fleet == nil {
-					return errors.New("Spot cleanup requires the configured fleet")
-				}
-				done, err := e.Fleet.Retire(ctx, r.ID)
-				if err != nil {
-					return err
-				}
-				r.Spot.Released = done
-				if err = e.Store.Save(ctx, r); err != nil {
-					return err
-				}
-			}
-			if !r.CallbackSent {
-				if err = e.GitHub.Complete(ctx, *r); err != nil {
-					return err
-				}
-				r.CallbackSent = true
-				if err = e.Store.Save(ctx, r); err != nil {
-					return err
-				}
-			}
 			continue
 		}
 		if r.Attempt != nil {
@@ -564,13 +559,21 @@ func (e *Engine) Tick(ctx context.Context) error {
 		if target.Host == "local" {
 			occupied[target.Key()]++
 		}
-		if err = e.GitHub.Dispatch(ctx, *r); err != nil {
-			if !errors.Is(err, ErrSuperseded) {
-				return err
+		runID, dispatchErr := e.GitHub.Dispatch(ctx, *r)
+		if dispatchErr != nil {
+			if !errors.Is(dispatchErr, ErrSuperseded) {
+				return dispatchErr
 			}
 			// The adapter proves it has not made a dispatch POST.
 			r.Attempt = nil
 			fail(r, "Source or parent attempt changed before dispatch")
+			if err = e.Store.Save(ctx, r); err != nil {
+				return err
+			}
+		} else if runID > 0 {
+			// Save the returned ID before publishing the receipt. Subsequent ticks
+			// authenticate this exact run, independent of listing consistency.
+			r.Attempt.RunID = runID
 			if err = e.Store.Save(ctx, r); err != nil {
 				return err
 			}
@@ -581,6 +584,32 @@ func (e *Engine) Tick(ctx context.Context) error {
 	}
 	return errors.Join(append(observationErrors, fleetErr)...)
 }
+func (e *Engine) finish(ctx context.Context, r *Request) error {
+	if r.Spot != nil && r.Spot.Allocation != nil && !r.Spot.Released {
+		if e.Fleet == nil {
+			return errors.New("Spot cleanup requires the configured fleet")
+		}
+		done, err := e.Fleet.Retire(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		r.Spot.Released = done
+		if err := e.Store.Save(ctx, r); err != nil {
+			return err
+		}
+	}
+	if !r.CallbackSent {
+		if err := e.GitHub.Complete(ctx, *r); err != nil {
+			return err
+		}
+		r.CallbackSent = true
+		if err := e.Store.Save(ctx, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func deadline(r Request, now time.Time) time.Time {
 	if r.Attempt.Tier == 0 {
 		return r.PrimaryDeadline()

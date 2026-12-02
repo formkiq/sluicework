@@ -135,7 +135,8 @@ The reported v14 trial passed native execution, actions, posts, artifacts and
 cleanup, but retained zero records/reports from 32 console snapshots. That does
 not locate the loss stage. Use the administrator-controlled acknowledged path
 in [Actions v15](../../../docs/hook-delivery-proposal.md), its matching AMI and
-dispatcher, and the independently reviewed worker-ID recovery from PR #7.
+dispatcher, which now includes the worker-ID and strict pagination recovery
+from PR #7.
 Configure a runtime of at most 55 minutes and retrieve the two complete records
 from that allocation's existing private CloudWatch stream after termination.
 Console reports alone do not qualify. Keep #6 draft until the same-run gate passes.
