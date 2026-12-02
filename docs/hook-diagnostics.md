@@ -64,7 +64,11 @@ Retirement and lifetime reconciliation persist a bounded capture request; they
 never fetch console output. Optional capture persistence has a combined load/save
 deadline of at most 100 ms and one tenth of the caller's remaining deadline.
 Canceled calls skip it; failed/timed-out saves are best-effort and can lose a
-capture. Required lifecycle writes keep the original context. VM termination,
+capture. SQLite applies the remaining operation deadline to its connection-local
+busy timeout for both reads and writes; Go cancellation alone does not bound
+SQLite lock waits. Every operation sets its own timeout, retaining the normal
+five-second policy for calls without a deadline. Required lifecycle writes keep
+the original context. VM termination,
 runner cleanup and slot release do not wait for console availability. For serverless installations, the default-off
 service parameter adds a separate collector Lambda to the existing minute clock.
 It has its own concurrency reservation and 15-second invocation timeout, shares
@@ -109,7 +113,8 @@ Local suites exercise real child exit/signal/timeout/abort, original-failure
 preservation despite diagnostic storage failures, strict bounded file validation,
 unknown-field/credential exclusion,
 console ownership, default-off snapshots, buffered retries, blocked-console
-independence, slow capture persistence, cancellation and slot release.
+independence, slow capture persistence, real SQLite write locks, timeout isolation,
+cancellation and slot release.
 Run the normal Node/Go suites and `go test ./internal/awsspot` for the portable
 Python collector policy test. These tests require no live AWS or Docker daemon.
 
