@@ -13,8 +13,9 @@ On an approved native AMD64 builder, select a reviewed AL2023 **digest** as
 `BASE_IMAGE` and an explicitly approved registry destination as `IMAGE_TAG`. Build from this
 folder using `image.Dockerfile`; its one-time package installation is outside the
 smoke job. The image contains gcc/binutils, git, Node 22, curl, tar/gzip, plus the
-synthetic action main/post entrypoints. Validate the architecture and tools in a
-network-disabled fresh container before the operator publishes the image. Record
+synthetic action main/post entrypoints. The package list retains AL2023's
+`coreutils-single` and uses `curl-minimal`, avoiding replacement-package conflicts.
+Validate the architecture and tools in a network-disabled fresh container before the operator publishes the image. Record
 its registry digest, package inventory and source privately. Only an explicitly
 approved registry publication should execute `docker push`.
 
@@ -25,8 +26,8 @@ Example approved-builder commands (run manually, not during smoke):
 [[ $(uname -m) == x86_64 ]]
 docker build --platform=linux/amd64 --build-arg BASE_IMAGE="$BASE_IMAGE" \
   --file image.Dockerfile --tag "$IMAGE_TAG" .
-docker run --rm --network=none --entrypoint /bin/sh "$IMAGE_TAG" -c \
-  'test "$(uname -m)" = x86_64; for x in gcc readelf git node curl tar gzip grep ldd uname sh; do command -v "$x" || exit 1; done'
+docker run --platform=linux/amd64 --rm --network=none --entrypoint /bin/sh "$IMAGE_TAG" -ec \
+  'test "$(uname -m)" = x86_64; uname -m; node --version; for x in gcc readelf git node curl tar gzip grep ldd uname sh; do command -v "$x" || exit 1; done'
 ```
 
 Use four separately reviewed native AMD64 digest references:
