@@ -40,26 +40,29 @@ type Package struct {
 // especially ClientToken and SubnetID: EC2 idempotency is scoped to its AZ.
 // JIT is a one-job secret and must never be included in receipts or admin output.
 type LaunchSpec struct {
-	HookDiagnosticsConsole bool      `json:"hookDiagnosticsConsole,omitempty"`
-	ImageVersion           string    `json:"imageVersion,omitempty"`
-	ImageOwnerID           string    `json:"imageOwnerId,omitempty"`
-	RegistrationScope      string    `json:"registrationScope,omitempty"`
-	RootDeviceName         string    `json:"rootDeviceName"`
-	ClientToken            string    `json:"clientToken"`
-	Name                   string    `json:"name"`
-	Label                  string    `json:"label"`
-	BackendID              string    `json:"backendId"`
-	Job                    Job       `json:"job"`
-	Profile                Profile   `json:"profile"`
-	ImageID                string    `json:"imageId"`
-	SubnetID               string    `json:"subnetId"`
-	SecurityGroupID        string    `json:"securityGroupId"`
-	VolumeGiB              int       `json:"volumeGiB"`
-	Expires                time.Time `json:"expires"`
-	Package                Package   `json:"package"`
-	JIT                    string    `json:"jit"`
+	HookDelivery           *HookDeliveryConfig `json:"hookDelivery,omitempty"`
+	HookGrant              *HookGrant          `json:"hookGrant,omitempty"`
+	HookDiagnosticsConsole bool                `json:"hookDiagnosticsConsole,omitempty"`
+	ImageVersion           string              `json:"imageVersion,omitempty"`
+	ImageOwnerID           string              `json:"imageOwnerId,omitempty"`
+	RegistrationScope      string              `json:"registrationScope,omitempty"`
+	RootDeviceName         string              `json:"rootDeviceName"`
+	ClientToken            string              `json:"clientToken"`
+	Name                   string              `json:"name"`
+	Label                  string              `json:"label"`
+	BackendID              string              `json:"backendId"`
+	Job                    Job                 `json:"job"`
+	Profile                Profile             `json:"profile"`
+	ImageID                string              `json:"imageId"`
+	SubnetID               string              `json:"subnetId"`
+	SecurityGroupID        string              `json:"securityGroupId"`
+	VolumeGiB              int                 `json:"volumeGiB"`
+	Expires                time.Time           `json:"expires"`
+	Package                Package             `json:"package"`
+	JIT                    string              `json:"jit"`
 }
 type Allocation struct {
+	HookGrantPrepared    bool `json:"hookGrantPrepared,omitempty"`
 	DiagnosticsScheduled bool `json:"diagnosticsScheduled,omitempty"`
 	// StartupFailureConfirmed is private evidence from an authenticated EC2
 	// observation while booting, separate from whether cooldown was recorded.
@@ -125,6 +128,16 @@ func cloneState(s State) State {
 
 // Validate rejects mutated persisted bootstrap inputs before an EC2 call.
 func (s LaunchSpec) Validate() error {
+	if s.HookDelivery != nil {
+		parts := strings.Split(s.HookDelivery.LogGroupARN, ":")
+		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || s.Profile.ID != ContainerProfile || s.Job.Policy.RuntimeMinutes > 55 {
+			return errors.New("invalid acknowledged hook delivery allocation")
+		}
+	}
+	if s.HookGrant != nil && (s.HookDelivery == nil || !s.HookGrant.Valid(s)) {
+		return errors.New("invalid private hook delivery grant")
+	}
+
 	if s.HookDiagnosticsConsole && s.Profile.ID != ContainerProfile {
 		return errors.New("hook console diagnostics require the Actions container profile")
 	}

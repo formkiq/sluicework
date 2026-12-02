@@ -3,7 +3,7 @@
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
 `codex/docker-image-identity-fix`. The shell profile retains its reviewed v6
-image; this Actions overlay requires v14. The original shell-only trial branch remains unchanged.
+image; this Actions overlay requires v15. The original shell-only trial branch remains unchanged.
 The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
 that GitHub's three container modes have passed real Spot workflows. Record
 independent results for each mode before enabling it for production.
@@ -181,7 +181,7 @@ inputs/credentials never enter records or stream events. VM-local remains the
 default. Actions v14 additionally reserves final-record capacity, retries local
 delivery independently, detects partial serial writes and records journal/serial
 stages plus received snapshot evidence. See [hook diagnostics](hook-diagnostics.md)
-and the unimplemented [acknowledged-delivery proposal](hook-delivery-proposal.md).
+and the default-off [acknowledged-delivery implementation](hook-delivery-proposal.md).
 The v14 overlay preserves serial acceptance across failed shutdown replay and
 reports replay separately in delivery schema v2. The dispatcher retains accepted
 legacy evidence and uses attempt counts to reject stale ordering; full hook
@@ -197,7 +197,7 @@ upload is insufficient: final worker success, including all posts, must gate the
 selected-worker/source/artifact-ID/ZIP-digest/native-target verification and
 execution of the exact binary in a fresh pinned runtime. Require the expected
 failure's retained diagnostic to show exact exit code 7; GitHub's step outcome
-alone cannot prove it. Rebuild Actions v14 with the matching dispatcher and update
+alone cannot prove it. Rebuild Actions v15 with the matching dispatcher and update
 the optional collector service before the next approved App-dispatched Spot
 trial. Require complete v2 finished exit-7 and cleanup_job records in private logs
 after termination, plus artifact handoff and positive VM/volume/runner cleanup
@@ -223,7 +223,7 @@ PATH, explicit manually supervised rootless mode (`CgroupDriver=none` on v2
 cgroups), bounded readiness retry and private/redacted startup diagnostics.
 It does not enable a user service manager or change credential/metadata isolation.
 
-Bake a fresh stock Ubuntu AMD64 Actions v14 image with its matching dispatcher,
+Bake a fresh stock Ubuntu AMD64 Actions v15 image with its matching dispatcher,
 retaining the unchanged shell v6 recipe/image. With the shell trial reported
 passing, retest job containers, job-network services and Docker actions; recheck
 host services for regression. The actual job-identity scratch container and
@@ -231,13 +231,13 @@ tool-cache, hyphenated-input and local Dockerfile main/post probes must succeed
 before the listener connects. Record
 cgroup/storage diagnostics, selected worker, source/digest/target handoff and
 positive VM/volume/registration cleanup. Hosted fallback does not qualify Spot.
-Do not retrofit v14 overlay files into an existing allocation. Rebuild the AMI and
+Do not retrofit v15 overlay files into an existing allocation. Rebuild the AMI and
 deploy its matching dispatcher/configuration together; pause Actions admission
 and positively reconcile unstarted older Actions allocations first. Ordinary
 and shell-only image requirements remain unchanged.
 
 Bake an account-owned AMI with only its disposable EBS root, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v14`, and configure
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v15`, and configure
 `ContainerImageId` in the reviewed optional Spot template. This scopes launch
 permission to that exact additional image and the existing `c6i.large` type.
 Keep AMI/network/account values in private deployment configuration. Add the
@@ -249,7 +249,7 @@ following infrastructure fragment there, retaining existing native/shell images:
     "id": "ami-00000000000000004",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-actions-v14"
+    "version": "ubuntu24.04-docker29.10.1-actions-v15"
   },
   "volumeGiB": 32
 }
@@ -376,3 +376,15 @@ References: [GitHub hook protocol](https://docs.github.com/en/actions/how-tos/ma
 [service networking](https://docs.github.com/en/actions/tutorials/use-containerized-services/use-docker-service-containers),
 [pinned runner hook payload](https://github.com/actions/runner/blob/v2.338.2/src/Runner.Worker/Container/ContainerHooks/HookInput.cs),
 [rootless Docker boundary](spot-docker.md).
+
+### Actions v15 acknowledged delivery
+
+The reported native v14 smoke passed actions, exact exit 7, posts, artifact
+execution and cleanup, but 32 EC2 snapshots retained no records/reports. This
+does not locate the historical loss stage. Actions v15 adds an opt-in separate
+root uploader with a single-stream temporary grant into the existing private
+CloudWatch group. Local recording and best-effort console export remain separate.
+See [setup, bounds, credential isolation and the receiving-organization merge
+gate](hook-delivery-proposal.md). Runtime must be at most 55 minutes for this
+initial grant protocol. Keep #6 draft pending the same-run full-record retention
+and resource cleanup check; no live activation was performed here.

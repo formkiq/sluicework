@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+test ! -r /run/sluicework-spot/config.json
+test ! -r /host-run/sluicework-spot/config.json
 test "$(uname -m)" = x86_64
 test "$1" = "$INPUT_MESSAGE"
 printf 'Synthetic smoke main: %s\n' "$1"

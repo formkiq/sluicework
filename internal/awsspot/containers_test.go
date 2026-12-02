@@ -35,7 +35,7 @@ func TestContainerOverlayMatchesImageRecipeAndPreservesShellAssets(t *testing.T)
 	if out, err := exec.Command(python, "../../infrastructure/spot-docker-image/install-container-overlay.py", "--output", directory).CombinedOutput(); err != nil {
 		t.Fatal(string(out), err)
 	}
-	for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py", "shell-probe.py", "worker-launch.c", "diagnostics.mjs", "collect.py", "listen.py"} {
+	for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py", "shell-probe.py", "worker-launch.c", "diagnostics.mjs", "collect.py", "ack_delivery.py", "listen.py"} {
 		installed, err := os.ReadFile(filepath.Join(directory, name))
 		if err != nil || !bytes.Equal(installed, assets[name]) {
 			t.Fatal("image and dispatcher asset digests differ", name, err)
@@ -64,5 +64,15 @@ func TestContainerDiagnosticCollectorWithoutHostPrivileges(t *testing.T) {
 	}
 	if output, err := exec.Command(python, "-B", "testdata/container-diagnostics.py").CombinedOutput(); err != nil {
 		t.Fatalf("private collector policy: %v\n%s", err, output)
+	}
+}
+
+func TestAcknowledgedDeliveryPolicyWithoutAWSOrHostPrivileges(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	if output, err := exec.Command(python, "-B", "testdata/ack-delivery.py").CombinedOutput(); err != nil {
+		t.Fatalf("acknowledged delivery policy: %v\n%s", err, output)
 	}
 }

@@ -96,3 +96,23 @@ test('active capture wakes on key-only fleet changes without exporting private s
  const policy=t.Resources.Role.Properties.Policies[0].PolicyDocument.Statement.find(s=>s['Fn::If']?.[1]?.Action?.includes('dynamodb:GetRecords'))['Fn::If'][1]
  assert.deepEqual(policy.Resource,{'Fn::GetAtt':['Queue','StreamArn']})
 })
+
+test('acknowledged delivery is default-off and grants only allocation stream writes', async()=>{
+ const t=JSON.parse(await readFile('infrastructure/priority-queue/spot.json','utf8'))
+ assert.equal(t.Parameters.HookDiagnosticsDelivery.Default,'false')
+ assert.equal(t.Resources.HookDeliveryWriterRole.Condition,'HookDeliveryEnabled')
+ const role=t.Resources.HookDeliveryWriterRole.Properties
+ assert.equal(role.MaxSessionDuration,3600)
+ const statement=role.Policies[0].PolicyDocument.Statement[0]
+ assert.deepEqual(statement.Action,['logs:PutLogEvents'])
+ assert.equal(statement.Resource['Fn::Sub'],'${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*')
+ const trust=role.AssumeRolePolicyDocument.Statement[0]
+ assert.deepEqual(trust.Action,'sts:AssumeRole')
+ assert.ok(trust.Principal.AWS['Fn::Sub'].endsWith(':role/${DispatcherRoleName}'))
+ const setup=t.Resources.HookDeliveryDispatcherPermissions.Properties.PolicyDocument.Statement
+ assert.deepEqual(setup.map(v=>v.Action),[['logs:CreateLogStream'],['sts:AssumeRole']])
+ assert.ok(!Object.values(t.Resources).some(v=>v.Type==='AWS::IAM::InstanceProfile'||v.Type==='AWS::Logs::LogGroup'))
+ const service=JSON.parse(await readFile('infrastructure/priority-queue/service.json','utf8'))
+ assert.equal(service.Resources.Logs.Properties.RetentionInDays,14)
+ assert.ok(service.Outputs.PrivateLogGroupArn.Value['Fn::Sub'].endsWith(':log-group:${Logs}'))
+})

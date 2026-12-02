@@ -8,6 +8,14 @@ import subprocess
 for user in ('runner', 'sluicework-agent'):
     subprocess.run(['useradd', '--create-home', user], check=True)
 job, agent = pwd.getpwnam('runner'), pwd.getpwnam('sluicework-agent')
+bootstrap = Path('/run/sluicework-spot')
+bootstrap.mkdir(mode=0o700)
+(bootstrap/'config.json').write_text('{"hookGrant":{"sessionToken":"synthetic-root-only-grant"}}')
+(bootstrap/'config.json').chmod(0o600)
+# The listener identity must not inherit the root uploader's credentials either.
+check = "from pathlib import Path\ntry:Path('/run/sluicework-spot/config.json').read_bytes()\nexcept PermissionError:pass\nelse:raise AssertionError('Listener could read root-only upload grant')"
+subprocess.run(['runuser','-u','sluicework-agent','--','python3','-I','-c',check],check=True)
+
 private = Path('/var/lib/sluicework-agent')
 private.mkdir(mode=0o700)
 os.chown(private, agent.pw_uid, agent.pw_gid)
@@ -80,7 +88,7 @@ assert 'NoNewPrivs:\\t1' in pathlib.Path('/proc/self/status').read_text()
 assert int(dict(line.split(':',1) for line in pathlib.Path('/proc/self/status').read_text().splitlines() if ':' in line)['CapEff'],16)==0
 assert 'LISTENER_ONLY_CANARY' not in os.environ and 'LD_PRELOAD' not in os.environ
 assert os.environ['DOCKER_HOST']=='unix:///run/sluicework-docker/docker.sock'
-for file in ('/var/lib/sluicework-agent/credential','/opt/sluicework-runner/.credentials','/proc/'+pathlib.Path('/fixture/listener-pid').read_text()+'/environ'):
+for file in ('/run/sluicework-spot/config.json','/var/lib/sluicework-agent/credential','/opt/sluicework-runner/.credentials','/proc/'+pathlib.Path('/fixture/listener-pid').read_text()+'/environ'):
  try:pathlib.Path(file).read_bytes()
  except PermissionError:pass
  else:raise AssertionError('Job could read listener credentials/environment')

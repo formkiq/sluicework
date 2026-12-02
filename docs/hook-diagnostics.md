@@ -1,6 +1,6 @@
 # Private Actions hook lifecycle diagnostics
 
-Actions overlay v14 adds diagnostics and the preinstalled-tools
+Actions overlay v15 adds diagnostics and the preinstalled-tools
 [GitHub-dispatched smoke fixture](../examples/actions-container-spot/smoke/README.md).
 The shell-only v6 image, ordinary runners, capability grants and deployment
 handoff remain unchanged. Bake a fresh Actions image and use its matching
@@ -37,6 +37,14 @@ The root reader and dispatcher validate independently. Invalid/unknown versions,
 fields, enum values, types, ranges and ambiguous keys are discarded. The records
 are observability evidence from the job identity, not tamper-proof authentication
 or a substitute for the source/artifact/deployment checks.
+
+## Optional acknowledged delivery
+
+Actions v15 adds a separate administrator-controlled, default-off root uploader
+into the existing private CloudWatch log group. See the implemented
+[delivery design, credential boundary and receiving-organization trial gate](hook-delivery-proposal.md).
+Console export remains independent and best-effort. A successful v14 execution
+trial with zero retained records did not establish the loss stage.
 
 ## VM-local default and optional console export
 
@@ -154,7 +162,7 @@ Active reads do not consume the post-termination budget. Retirement requests a
 prompt final read and a separate three-minute window with at most five reads,
 30-second spacing and at most 64 pending captures. Each API call has a two-second
 timeout and a pass has a five-second budget. Pending capture survives slot release.
-Deploy the updated queue service, matching dispatcher and fresh Actions v14 image
+Deploy the updated queue service, matching dispatcher and fresh Actions v15 image
 for this trial; keep all opt-ins off in deployments that do not request export.
 
 [AWS console output is buffered](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-unreachable-instance.html#instance-console-console-output),
@@ -203,20 +211,21 @@ loss cannot be localized without VM-stage evidence. Current source fixes possibl
 loss paths (early quota exhaustion, marking discovery as delivery, ignored short
 writes and no independent retries); it does not prove the cause of that trial.
 
-Require a fresh Actions v14 image and matching dispatcher for the next approved
+Require a fresh Actions v15 image and matching dispatcher for the next approved
 App-dispatched AMD64 Spot smoke. Correlate each target finished record through
 journal entry, delivery report and EC2 snapshot. After termination, query the
 existing private logs for the complete v2 `run_container_step` record with
 `state: finished` and `exitCode: 7`, and a complete finished `cleanup_job` record.
-Require the `Sluicework private hook diagnostic` envelope's `record` fields;
-a delivery envelope's `report.version` is not the hook record version.
+For acknowledged streams require `kind: hook` and the complete nested `record`;
+a delivery envelope's `report.version` is not the hook record version. The separate
+console collector retains its `Sluicework private hook diagnostic` prefix.
 Keep the artifact handoff/native-runtime verification and positive instance,
 volume and runner removal in that **same run**. Stage reports, aggregate counts
 or successful workflow execution alone do not qualify merge. Keep PR #6 draft.
 
 If the journal and serial reports show acceptance but EC2 snapshots remain stale
 or empty, console delivery cannot meet the retention gate. Review the
-[bounded acknowledged-delivery proposal](hook-delivery-proposal.md), which is
-not implemented or activated by this change. No polling frequency claims solve
+[bounded acknowledged-delivery implementation](hook-delivery-proposal.md), which
+is available in v15 but remains disabled and unqualified until the receiving trial passes. No polling frequency claims solve
 EC2's buffering contract. Keep dependency-install and other lifecycle regression
 coverage separate.

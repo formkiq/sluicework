@@ -95,7 +95,7 @@ func NewFleet(ctx context.Context, infra spot.Infrastructure, backend string, ap
 	if e != nil {
 		return nil, e
 	}
-	c := &spot.Controller{BackendID: backend, Infrastructure: infra, Approved: approved, Store: store, Cloud: &EC2Cloud{Client: ec2.NewFromConfig(awsConfig), BackendID: backend, AccountID: infra.AccountID}, Runners: registrations, Settings: spot.Defaults(backend)}
+	c := &spot.Controller{BackendID: backend, Infrastructure: infra, Approved: approved, Store: store, Cloud: &EC2Cloud{Client: ec2.NewFromConfig(awsConfig), BackendID: backend, AccountID: infra.AccountID, HookGrantIssuer: newHookGrantIssuer(awsConfig)}, Runners: registrations, Settings: spot.Defaults(backend)}
 	configurePrivateHookLogging(c)
 	if e = c.Validate(); e != nil {
 		return nil, e
@@ -202,6 +202,11 @@ func (f *Fleet) RecordStartupFailure(ctx context.Context, id string) error {
 }
 
 func configurePrivateHookLogging(c *spot.Controller) {
+	c.PrivateHookGrantLog = func(v spot.HookGrantStatus) {
+		if data, err := json.Marshal(v); err == nil {
+			log.Printf("Sluicework private hook grant %s", data)
+		}
+	}
 	c.PrivateHookDeliveryLog = func(v spot.PrivateHookDelivery) {
 		if data, err := json.Marshal(v); err == nil {
 			log.Printf("Sluicework private hook delivery %s", data)

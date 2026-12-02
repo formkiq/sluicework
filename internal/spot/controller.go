@@ -81,6 +81,7 @@ func terminatedStartupError(a Allocation) error {
 }
 
 type Controller struct {
+	PrivateHookGrantLog    func(HookGrantStatus)
 	PrivateHookLog         func(PrivateHookDiagnostic)
 	PrivateHookDeliveryLog func(PrivateHookDelivery)
 	PrivateHookSnapshotLog func(PrivateHookSnapshot)
@@ -181,6 +182,13 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		token := hex.EncodeToString(digest[:])
 		now := c.now()
 		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
+		if c.Infrastructure.HookDiagnosticsDelivery != nil && profile.ID == ContainerProfile {
+			if j.Policy.RuntimeMinutes > 55 {
+				return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
+			}
+			config := *c.Infrastructure.HookDiagnosticsDelivery
+			spec.HookDelivery = &config
+		}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
 		a.Spec.RegistrationScope = c.Infrastructure.RegistrationScope
 		if state.Allocations == nil {
@@ -328,6 +336,31 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		a.State = "registered"
 		if e = c.update(ctx, a); e != nil {
 			return a.Public(), false, e
+		}
+	}
+	// Optional credentials are created and saved before the immutable launch
+	// intent. Setup failure disables this delivery attempt, never the worker.
+	if a.State == "registered" && a.Spec.HookDelivery != nil && !a.HookGrantPrepared {
+		a.HookGrantPrepared = true
+		if issuer, ok := c.Cloud.(interface {
+			PrepareHookGrant(context.Context, LaunchSpec) (*HookGrant, error)
+		}); ok {
+			setup, cancel := context.WithTimeout(ctx, 2*time.Second)
+			grant, err := issuer.PrepareHookGrant(setup, a.Spec)
+			cancel()
+			if err == nil && grant != nil && grant.Valid(a.Spec) {
+				a.Spec.HookGrant = grant
+			}
+		}
+		if err := c.update(ctx, a); err != nil {
+			return a.Public(), false, err
+		}
+		if c.PrivateHookGrantLog != nil {
+			status := "unavailable"
+			if a.Spec.HookGrant != nil {
+				status = "prepared"
+			}
+			c.PrivateHookGrantLog(HookGrantStatus{AllocationID: a.Spec.ClientToken, Status: status})
 		}
 	}
 	if c.inventoryBlocked && (a.State == "registered" || a.State == "launching") {

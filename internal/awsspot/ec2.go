@@ -29,6 +29,7 @@ type EC2API interface {
 	DescribeSubnets(context.Context, *ec2.DescribeSubnetsInput, ...func(*ec2.Options)) (*ec2.DescribeSubnetsOutput, error)
 }
 type EC2Cloud struct {
+	HookGrantIssuer      *HookGrantIssuer
 	Client               EC2API
 	BackendID, AccountID string
 }

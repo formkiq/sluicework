@@ -473,6 +473,11 @@
       "Value": {
         "Ref": "Clock"
       }
+    },
+    "PrivateLogGroupArn": {
+      "Value": {
+        "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Logs}"
+      }
     }
   }
 }

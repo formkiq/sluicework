@@ -171,7 +171,8 @@ def serial_write(line):
 
 class Delivery:
     """Root-private bounded retry state; no workflow credentials or network calls."""
-    def __init__(self, enabled=False, journal=journal_write, serial=serial_write, clock=time.monotonic):
+    def __init__(self, enabled=False, journal=journal_write, serial=serial_write, clock=time.monotonic, sink=None):
+        self.sink = sink
         self.enabled, self.journal, self.serial, self.clock = enabled, journal, serial, clock
         self.pending = {}
 
@@ -201,6 +202,9 @@ class Delivery:
         if trace == entry.get('trace') and not replay:
             return
         entry['trace'] = trace
+        if self.sink is not None:
+            try: self.sink(record, trace)
+            except Exception: pass
         stamp = b'Sluicework hook delivery ' + canonical(trace) + b'\n'
         try: self.journal(stamp)
         except Exception: pass
@@ -220,6 +224,10 @@ class Delivery:
                 self.pending[key] = dict(id=key, record=clean, line=b'Sluicework hook lifecycle '+data+b'\n',
                                          journal='pending', serial='pending' if self.enabled else 'disabled', ja=0, sa=0, wanted=0, sent=0,
                                          replay=dict(status='not_attempted',attempts=0,expectedBytes=0,writtenBytes=0))
+        if self.sink is not None:
+            for record in records:
+                try: self.sink(record)
+                except Exception: pass
         entries = sorted(self.pending.values(), key=lambda e: priority(e['record']))
         first_pass = until - 0.01 if final else until
         for entry in entries:

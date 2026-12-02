@@ -1,72 +1,123 @@
-# Proposed optional acknowledged hook delivery
+# Optional acknowledged private hook delivery
 
-Status: design for review only. No AWS permission, credentials, endpoint or
-uploader is created by this proposal. Console export remains opt-in and
-best-effort. Keep PR #6 draft until its same-run retention and cleanup gate passes.
+Status: implemented for the experimental Actions v15 image; live qualification
+is pending. Keep PR #6 draft. No cloud resources or opt-ins are activated by
+these source changes. VM-local recording remains the default. EC2 console export
+is a separate, best-effort option; it is not an acknowledgement channel.
 
-## Why consider another delivery path
+## Administrator setup
 
-The reported v12 trial passed native Spot execution, both action types, exact
-exit 7, all three posts, authenticated artifact execution and cleanup. Private
-logs retained only an early prepare record. That does not identify the historical
-loss stage: the terminated VM's journal evidence was not supplied.
+Use the existing private dispatcher CloudWatch log group and its existing access
+and retention policy. The optional Spot template accepts
+`HookDiagnosticsDelivery=true` and `HookDiagnosticsLogGroupArn=<existing ARN>`.
+Use the exact group ARN without the trailing `:*`; the service template exposes
+`PrivateLogGroupArn`. The template creates a writer role trusted only by the
+named dispatcher role (root-path IAM role), and permits stream creation only
+under `sluicework-hooks/<backend>/`. It does not create a log group, change
+retention or give instances an IAM role. For a dispatcher role with an IAM path,
+provide a reviewed trust policy with its exact ARN rather than the template's
+root-path construction.
 
-Actions v13 adds per-record journal/serial reports, reserved final-record capacity,
-bounded independent retries, and private EC2 snapshot counts/fingerprints. Use
-those reports to locate the first missing stage in the next trial. A successful
-socket write means local kernel acceptance, not durable EC2 console retention.
-AWS documents that [console output is buffered and not continuously updated](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-unreachable-instance.html#instance-console-console-output).
-Faster polling or serial replay cannot provide an acknowledged delivery contract.
+In protected infrastructure configuration, set `hookDiagnosticsDelivery` to an
+object containing `roleArn` (the writer role output) and `logGroupArn` (that same
+private group). Omitting the object disables delivery. The group and role must
+belong to the configured fleet account/region; workflow inputs cannot enable it.
+Set the Actions allocation runtime to at most **55 minutes** for this initial
+implementation. Chained STS sessions have a one-hour maximum; no refresh protocol
+is implemented. Longer opted-in allocations are rejected before registration,
+rather than silently promising final-record retention with an expired grant.
+Existing non-opted-in profiles and their runtime limits are unchanged.
 
-## Proposed path into the existing private log group
+The dispatcher snapshots this configuration and creates one stream per allocation:
+`sluicework-hooks/<backend>/<allocation-token>`. It requests an STS session with
+only `logs:PutLogEvents` on that exact stream, with no read, list, create, GitHub,
+EC2 or deployment permissions. Setup is limited to two seconds with SDK retries
+disabled. A stream/grant failure leaves delivery unavailable for that allocation;
+the worker can still launch. Private setup logs contain only allocation ID and
+`prepared`/`unavailable`, never API responses or credentials.
 
-1. Add a separate trusted `hookDiagnosticsDelivery` opt-in, default disabled.
-   Snapshot it at allocation acceptance. Workflow arguments cannot grant it.
-2. Have the dispatcher pre-create one private stream per allocation in the
-   existing private log group. Preserve its access and retention policy; do not
-   delete retained records when the VM and runner are removed.
-3. Deliver an allocation-scoped, short-lived STS grant to a root-only uploader.
-   Its session policy allows only `logs:PutLogEvents` on that exact stream,
-   with no read/list/create permissions, App key or GitHub runner credentials.
-   CloudWatch supports [stream-scoped write permissions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_logs.html).
-   The grant must fit the worker deadline and applicable STS session-duration
-   limits. Reject unsupported longer lifetimes until a refresh design is reviewed.
-4. Keep the grant in root-owned memory or a mode-0600 file below a root-only
-   runtime directory. Never pass it through environment/arguments, Docker mounts,
-   workflow files or logs. Close grant-bearing file descriptors on exec before
-   launching the listener or any job process. Preserve the no-instance-role/IMDS-denial boundary.
-   Review bootstrap delivery separately: EC2 user data, if used, has control-plane
-   access/retention implications that deleting a VM-local file does not erase.
-5. Let the root uploader read only strictly validated v2 records and fixed delivery
-   reports. Retain at most 128 records/256 KiB, reserve failure/cleanup slots and
-   use bounded batches. Attach allocation ID and record fingerprint for dedupe;
-   never upload raw inputs, service output, environment, console text or errors.
-6. Upload proactively while the VM is running. Proposed limits: 500 ms per request,
-   at most three attempts per batch and a one-second aggregate flush budget,
-   clamped to remaining VM lifetime. External termination never waits for it.
-   These values need qualification on a real short-job run, not assumption.
-7. Use root timestamps for log event timestamps. Treat delivery as acknowledged
-   only after a successful API response with no rejected events for that record;
-   [PutLogEvents can return rejected-event information](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html).
-   Bound retries and dedupe replay by allocation/fingerprint. Do not gate the hook
-   result, GitHub completion, termination deadline or slot release on telemetry.
+## Credential and execution boundary
 
-This adds an AWS write-credential boundary and a new root uploader, so it requires
-explicit implementation/security review before activation. A compromised root
-uploader could write arbitrary messages to its granted stream until expiry;
-schema validation is enforced by trusted code, not by CloudWatch IAM. Workflow
-code must prove unable to access that grant, including from job/action containers.
+The grant is private bootstrap material, like the one-job JIT grant. It is saved
+in protected fleet state before EC2 launch, so a lost RunInstances response or
+restart reuses byte-identical user data. It is not refreshed during uncertain
+launch recovery. Fleet databases therefore contain temporary secrets and need
+the existing private-state access/encryption controls. Allocation receipts and
+public fleet status exclude it.
 
-## Required trial before merge
+EC2 user data delivers the grant into `/run/sluicework-spot/config.json`, created
+with a root-only directory (`0700`) and file (`0600`). User data also remains
+readable to authorized EC2 control-plane operators: deleting a VM-local file does
+not erase that AWS copy. Preserve restricted user-data/state access. Nothing is
+passed through the job/listener environment, arguments, workspace, artifact or
+container mounts. The root supervisor uses `close_fds=True`; the uploader closes
+its configuration descriptor before doing network I/O. No instance profile is
+added, and existing IMDS denial remains unchanged.
 
-Run the App-dispatched native AMD64 smoke with matching reviewed assets. In the
-same run, verify both Docker action types, exact exit 7, all three posts and the
-authenticated artifact executed in the pinned runtime. After VM termination,
-query the existing private logs for the complete v2 finished `run_container_step`
-record with exit 7 and finished `cleanup_job` record. Delivery reports or aggregate
-counts alone do not qualify. Confirm VM, attached volume and runner removal.
+The reviewed image ships the uploader; bootstrap checks its hash. A separate root
+process reads only root-owned, bounded outbox files. The existing Linux identity
+fixture now denies grant-file access to both listener and workflow identities;
+readiness and smoke checks cover job and Docker action containers. These checks
+still require the receiving organization's real Linux/Spot qualification.
 
-Also test rejected/expired grants, partial API rejection, network failure,
-cancellation and Spot interruption. Delivery failures must stay bounded and
-independent of job results and cleanup. Abrupt loss and network failure can still
-lose optional records; do not claim an unconditional durability guarantee.
+## Acknowledgement, bounds and failures
+
+The collector retains its reserved budget: 32 progress, 64 ordinary finished,
+24 finished failures and eight finished cleanup records. Its root-private outbox
+has at most 128 complete hook records and 128 latest delivery reports, each at
+most 1 KiB. Open/write/close errors are best-effort. Both producer and uploader
+validate full v2 hook schemas and fixed v2 journal/serial delivery schemas;
+unknown/duplicate fields and malformed values are rejected. Raw hook input,
+commands, environment, service output and transport errors are never uploaded.
+
+Uploads contain an envelope with `allocationId`, canonical SHA-256 `recordId`,
+`kind` (`hook` or `delivery`) and the complete `record` or `report`. In a hook
+envelope, `recordId` fingerprints the hook record. In a delivery envelope it
+fingerprints the report; `report.recordId` links back to the hook. The uploader
+maintains at most 256 entries/256 KiB of message payload and deduplicates accepted
+allocation/fingerprint identities in memory. It prioritizes finished failures
+and cleanup, sends at most 16 events per batch, uses root timestamps and at most
+three attempts per entry with bounded backoff.
+
+A record becomes acknowledged only after HTTP 200 **and** acceptance of its index
+in the response. Expired/old-event prefixes and too-new suffixes are not marked
+accepted; malformed responses acknowledge nothing. Requests have a 500 ms socket
+timeout. Network/DNS stalls occur in the disposable uploader process, never the
+hook or dispatcher teardown. On normal shutdown or cancellation, the supervisor
+allows at most one second for flushing, clamped to VM lifetime, then kills the
+uploader. External Spot termination and fleet slot release never wait for it.
+
+[PutLogEvents has no idempotency token](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html).
+A response lost after acceptance can produce a physical duplicate on retry;
+consumers must deduplicate by allocation ID, kind and record fingerprint. Do not
+claim exactly-once storage or unconditional durability during abrupt termination,
+credential expiry or network loss. No teardown or artifact result depends on ACK.
+
+## Receiving-organization merge gate
+
+Bake fresh Actions v15 assets and deploy their matching reviewed dispatcher in
+the private trial. Drain older experimental allocations before changing the
+image pin. Preserve the existing shell v6 image and ordinary profiles. The
+worker-run-ID recovery change is independently available in PR #7; include that
+change in the reviewed dispatcher as well. Coordinator recovery additionally
+checks at most three recent unfiltered pages and five direct candidate reads
+per repository per tick, retaining all normal request/check/artifact validation.
+
+Rebuild the preinstalled smoke image from the updated action entrypoints and
+retain four explicit reviewed digest pins. Correlate the allocation token in
+the stream name with the private setup log or EC2 allocation tag.
+
+Run the same GitHub App-dispatched native AMD64 Spot smoke. Verify Dockerfile and
+pinned-image actions, exact exit 7, all three post steps, final worker success,
+and separate authenticated artifact execution in the fresh pinned runtime.
+After termination, query this allocation's stream in the existing private group.
+Require complete v2 hook records with:
+
+- `phase=run_container_step`, `state=finished`, `reason=exit`, `exitCode=7`;
+- `phase=cleanup_job`, `state=finished`.
+
+Fixed delivery reports or counts cannot substitute for those full records.
+Confirm instance, encrypted root volume and ephemeral runner removal in that
+same run. Exercise partial rejection, expired grants, network failure,
+cancellation and simulated interruption; confirm original job results, artifact
+handoff and cleanup remain independent. Leave #6 draft until this gate passes.
