@@ -439,7 +439,6 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 			return false, errors.New("refusing to terminate an unowned instance")
 		}
 		c.scheduleDiagnostics(ctx, &a)
-		c.pollDiagnostics(ctx)
 		if v.State != "terminated" {
 			a.State = "terminating"
 			if e = c.update(ctx, a); e != nil {
@@ -457,7 +456,6 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 		}
 	}
 	c.scheduleDiagnostics(ctx, &a)
-	c.pollDiagnostics(ctx)
 	if a.State == "registering" || a.State == "registration-unknown" {
 		runner, found, e := c.Runners.Find(ctx, a.Spec.Job.Repository, a.Spec.Name)
 		if e != nil {
@@ -488,7 +486,6 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 // not depend on workflow availability. Uncertain launches keep their slots.
 func (c *Controller) Reconcile(ctx context.Context) error {
 	c.mu.Lock()
-	c.pollDiagnostics(ctx)
 	state, e := c.Store.Load(ctx)
 	if e == nil {
 		inventory, err := c.Cloud.Inventory(ctx)
@@ -546,7 +543,6 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		if !c.now().Before(a.Spec.Expires) && a.InstanceID != "" && a.State != "terminated" {
 			c.mu.Lock()
 			c.scheduleDiagnostics(ctx, &a)
-			c.pollDiagnostics(ctx)
 			c.mu.Unlock()
 			// Retain the receipt until the queue has observed the worker result. Killing
 			// a VM must never erase evidence needed to distinguish an interruption.

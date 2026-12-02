@@ -1,6 +1,6 @@
 # Private Actions hook lifecycle diagnostics
 
-Actions overlay v10 adds diagnostics and the preinstalled-tools
+Actions overlay v11 adds diagnostics and the preinstalled-tools
 [GitHub-dispatched smoke fixture](../examples/actions-container-spot/smoke/README.md).
 The shell-only v6 image, ordinary runners, capability grants and deployment
 handoff remain unchanged. Bake a fresh Actions image and use its matching
@@ -8,12 +8,15 @@ dispatcher; never patch assets in a running allocation.
 
 ## Record and privacy boundary
 
-Each invocation writes start/phase/cleanup-progress and final status into one
+Each invocation attempts to write start/phase/cleanup-progress and final status into one
 job-private file under `/home/runner/tmp/.sluicework-hook-diagnostics`. The directory
 is `0700`, files are `0600`, and the writer retains at most 64 files of <=2 KiB.
 A root supervisor scans bounded entries every two seconds, rejects symlinks,
 hardlinks, foreign ownership, broad permissions and oversized/malformed files,
-then copies only an allowlisted version-1 record to its private system journal.
+then copies only a valid version-1 record to its private system journal. Duplicate
+keys, unknown fields and invalid enums/types are rejected, never repaired.
+Diagnostic open, write, sync and close failures are best-effort: they cannot
+prevent hook execution or change its result. No unsafe fallback destination is used.
 
 The schema contains `version`, a fixed `phase`, `state`, `startedAt`, `elapsedMs`,
 `reason`, `exitCode`, `signal`, `receivedSignal` and a `cleanup` object with fixed
@@ -34,10 +37,11 @@ or a substitute for the source/artifact/deployment checks.
 ## VM-local default and optional console export
 
 VM-local recording/journal collection is the default. For the next approved
-private trial, explicitly set both:
+private trial, explicitly set all three:
 
 - Trusted Spot infrastructure: `"hookDiagnosticsConsole": true`.
 - Optional Spot template parameter: `HookDiagnosticsConsole=true`.
+- Serverless queue service template parameter: `HookDiagnosticsConsole=true`.
 
 The infrastructure flag is snapshotted into the private allocation/launch spec
 for the Actions profile only. A workflow input or environment variable cannot
@@ -56,14 +60,22 @@ logged. Separate private capture-status entries report empty/unavailable reads
 and expiry using fixed enums/counts, not raw AWS errors. Preserve appropriate access/retention controls on those dispatcher logs;
 this adds no new log service, bucket, credential, public endpoint or export sink.
 
-Collection is attempted before managed termination, on observed termination and
-on subsequent reconciliation polls for up to three minutes (at most five reads,
-30-second minimum retry interval, at most 64 pending captures). Reads have a
-2-second timeout and a complete polling pass has a 5-second budget. Pending
-captures are separate from fleet reservations: VM/runner cleanup and slot release
-do not wait for console availability. Unchanged buffered snapshots are suppressed;
-updated snapshots may repeat earlier records. Logging is best-effort, not exactly
-once. The dispatcher never uses diagnostic failure to reroute or fail a build.
+Retirement and lifetime reconciliation persist a bounded capture request; they
+never fetch console output. VM termination, runner cleanup and slot release do
+not wait for console availability. For serverless installations, the default-off
+service parameter adds a separate collector Lambda to the existing minute clock.
+It has its own concurrency reservation and 15-second invocation timeout, shares
+the existing private log destination, and does not load GitHub App credentials.
+For always-on installations, an independent maintenance worker polls with the
+process context rather than a queue tick's deadline. Deploy the updated service
+as well as the matching image/dispatcher when enabling the serverless trial.
+
+The collector retries around termination for up to three minutes (at most five
+reads, 30-second minimum retry interval, at most 64 pending captures). Each read
+has a 2-second timeout and a polling pass has a 5-second budget, independent of
+termination. Unchanged buffered snapshots are suppressed; updated snapshots may
+repeat earlier records. Logging is best-effort, not exactly once. The dispatcher
+never uses diagnostic failure to reroute or fail a build.
 
 [AWS console output is buffered](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-unreachable-instance.html#instance-console-console-output),
 and latest output is supported on Nitro instances. Missing/delayed console data
@@ -91,8 +103,10 @@ claiming an undetermined cause is known.
 ## Verification and release gate
 
 Local suites exercise real child exit/signal/timeout/abort, original-failure
-preservation, secure bounded file collection, unknown-field/credential exclusion,
-console ownership, default-off snapshots, buffered retries and slot release.
+preservation despite diagnostic storage failures, strict bounded file validation,
+unknown-field/credential exclusion,
+console ownership, default-off snapshots, buffered retries, blocked-console
+independence and slot release.
 Run the normal Node/Go suites and `go test ./internal/awsspot` for the portable
 Python collector policy test. These tests require no live AWS or Docker daemon.
 

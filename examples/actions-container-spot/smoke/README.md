@@ -38,7 +38,7 @@ references out of public upstream examples.
 
 ## Dispatch through existing trust gates
 
-1. Install matching Actions v10 AMI/dispatcher assets. Keep the shell v6 image.
+1. Install matching Actions v11 AMI/dispatcher assets. Keep the shell v6 image.
 2. Merge `worker.fragment.yml` into the existing authenticated one-job worker;
    keep its immutable repository/workflow/request/source checks. Keep the existing
    bundle config from `examples/docker-spot/bundle.example.json` and adapters.
@@ -51,10 +51,12 @@ references out of public upstream examples.
    through the existing App dispatcher and exits after uploading its request.
    It does not provide a new unauthenticated worker or arbitrary runner selector.
 4. For the **next approved trial only**, set trusted infrastructure
-   `hookDiagnosticsConsole: true` and the optional Spot template parameter
-   `HookDiagnosticsConsole=true`. The rendered infrastructure/stack-parameter
+   `hookDiagnosticsConsole: true` and both optional Spot and serverless queue
+   service template parameters `HookDiagnosticsConsole=true`. The rendered infrastructure/stack-parameter
    fragments contain those explicit next-trial opt-ins; merge them into the
-   existing private configuration rather than replacing it. Both defaults remain off. IAM only permits
+   existing private configuration rather than replacing it. All defaults remain
+   off. The service opt-in installs the independent collector,
+   so console reads cannot delay termination. IAM only permits
    reading instances tagged for this fleet. Revert the trial flag after evidence
    is collected; no real infrastructure setting is changed by these examples.
 5. In the private trial repository, dispatch the reviewed coordinator using

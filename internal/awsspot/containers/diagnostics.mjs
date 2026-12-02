@@ -47,30 +47,40 @@ export async function openDiagnostics(directory = diagnosticDirectory) {
 
 // All failures, including input/response errors, pass through this boundary.
 // A cleanup error is recorded separately and never replaces the primary error.
-export async function invokeHook({ loadHooks, readInput, respond, journal, receivedSignal = () => null, now = () => performance.now() }) {
+export async function invokeHook({ loadHooks, readInput, respond, journal, openJournal = openDiagnostics, receivedSignal = () => null, now = () => performance.now() }) {
   const startedAt = Date.now(), start = now()
   let phase = 'load_contract', hooks, primary, failed = false
-  const write = (state, extra = {}) => journal.write({ phase, state, startedAt, reason: 'pending', elapsedMs: Math.min(86400000, Math.max(0, Math.floor(now() - start))), ...extra })
-  try {
-    await write('started'); hooks = await loadHooks()
-    hooks.onCleanup = async outcome => { try { await write('started', { cleanup: outcome, receivedSignal: receivedSignal() }) } catch {} }
-    phase = 'read_input'; await write('started')
-    const input = await readInput()
-    phase = phases.slice(3).includes(input?.command) ? input.command : 'invalid_input'
-    await write('started')
-    const response = await hooks.run(input)
-    if (receivedSignal()) throw Object.assign(new Error('Hook interrupted'), { code: 128 + signals[receivedSignal()], reason: 'aborted', signal: receivedSignal() })
-    await respond(input.responseFile, response)
-  } catch (error) { primary = error; failed = true }
-  if (receivedSignal() && hooks) {
-    hooks.signal = undefined
-    try { await hooks.cleanupAfter(() => hooks.cleanup(), true) } catch (error) { hooks.cleanupOutcome = { status: 'failed', ...failureDetails(error) } }
+  // Diagnostics are optional telemetry, including unsafe/unavailable storage.
+  // Refusing a destination must not prevent or change a valid hook execution.
+  try { journal ||= await openJournal() } catch { journal = null }
+  let writable = true
+  const write = async (state, extra = {}) => {
+    if (!writable) return
+    try { await journal?.write({ phase, state, startedAt, reason: 'pending', elapsedMs: Math.min(86400000, Math.max(0, Math.floor(now() - start))), ...extra }) }
+    catch { writable = false }
   }
-  const interrupted = receivedSignal()
-  const cause = failed ? failureDetails(primary) : interrupted ? { reason: 'aborted', exitCode: 128 + signals[interrupted], signal: null } : { reason: 'success', exitCode: 0, signal: null }
-  const code = failed ? (cause.exitCode || 1) : interrupted ? 128 + signals[interrupted] : 0
-  if (interrupted && cause.reason === 'aborted') cause.exitCode = 128 + signals[interrupted]
-  try { await write('finished', { ...cause, exitCode: interrupted && cause.reason === 'aborted' ? cause.exitCode : code,
-    receivedSignal: interrupted, cleanup: hooks?.cleanupOutcome }) } catch { if (!failed && !interrupted) return 1 }
-  return interrupted && cause.reason === 'aborted' ? cause.exitCode : code
+  try {
+    try {
+      await write('started'); hooks = await loadHooks()
+      hooks.onCleanup = async outcome => { try { await write('started', { cleanup: outcome, receivedSignal: receivedSignal() }) } catch {} }
+      phase = 'read_input'; await write('started')
+      const input = await readInput()
+      phase = phases.slice(3).includes(input?.command) ? input.command : 'invalid_input'
+      await write('started')
+      const response = await hooks.run(input)
+      if (receivedSignal()) throw Object.assign(new Error('Hook interrupted'), { code: 128 + signals[receivedSignal()], reason: 'aborted', signal: receivedSignal() })
+      await respond(input.responseFile, response)
+    } catch (error) { primary = error; failed = true }
+    if (receivedSignal() && hooks) {
+      hooks.signal = undefined
+      try { await hooks.cleanupAfter(() => hooks.cleanup(), true) } catch (error) { hooks.cleanupOutcome = { status: 'failed', ...failureDetails(error) } }
+    }
+    const interrupted = receivedSignal()
+    const cause = failed ? failureDetails(primary) : interrupted ? { reason: 'aborted', exitCode: 128 + signals[interrupted], signal: null } : { reason: 'success', exitCode: 0, signal: null }
+    const code = failed ? (cause.exitCode || 1) : interrupted ? 128 + signals[interrupted] : 0
+    if (interrupted && cause.reason === 'aborted') cause.exitCode = 128 + signals[interrupted]
+    await write('finished', { ...cause, exitCode: interrupted && cause.reason === 'aborted' ? cause.exitCode : code,
+      receivedSignal: interrupted, cleanup: hooks?.cleanupOutcome })
+    return interrupted && cause.reason === 'aborted' ? cause.exitCode : code
+  } finally { try { await journal?.close?.() } catch {} }
 }

@@ -67,3 +67,19 @@ test('input/response failures and incomplete starts are recorded without input c
     assert.ok(!JSON.stringify(records).includes('synthetic-secret'))
   }
 })
+
+test('diagnostic open, phase writes, final write and close failures never change hook results', async () => {
+  for (const failure of ['open', 'initial', 'final', 'close']) for (const exit of [0, 7]) {
+    let ran = 0, responded = 0
+    const failing = () => { throw Object.assign(new Error('synthetic-secret-disk-full'), { code: 'ENOSPC' }) }
+    const journal = {
+      write: async record => { if (failure === 'initial' || failure === 'final' && record.state === 'finished') failing() },
+      close: async () => { if (failure === 'close') failing() }
+    }
+    const code = await invokeHook({ openJournal: async () => { if (failure === 'open') failing(); return journal },
+      loadHooks: async () => ({ run: async () => { ran++; if (exit) throw new CommandFailure(exit); return {} }, cleanupOutcome: { status: 'not_requested' } }),
+      readInput: async () => ({ command: 'run_script_step' }), respond: async () => { responded++ } })
+    assert.equal(code, exit, `${failure} changed actual result`)
+    assert.equal(ran, 1); assert.equal(responded, exit ? 0 : 1)
+  }
+})

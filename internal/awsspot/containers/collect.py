@@ -10,28 +10,50 @@ REASONS = {'pending', 'success', 'exit', 'signal', 'aborted', 'timeout', 'overfl
 SIGNALS = {'SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGKILL', 'SIGUSR1', 'SIGSEGV', 'SIGUSR2', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGXCPU', 'SIGXFSZ', 'SIGSYS'}
 
 
+FIELDS = {'version', 'phase', 'state', 'startedAt', 'elapsedMs', 'reason', 'exitCode', 'signal', 'receivedSignal', 'cleanup'}
+CLEANUP_FIELDS = {'status', 'reason', 'exitCode', 'signal'}
+
+
+def unique_fields(pairs):
+    result, seen = {}, set()
+    for key, value in pairs:
+        if key.casefold() in seen:
+            raise ValueError('Duplicate diagnostic field')
+        seen.add(key.casefold())
+        result[key] = value
+    return result
+
+
 def number(value, maximum):
-    return value if type(value) is int and 0 <= value <= maximum else None
+    return type(value) is int and 0 <= value <= maximum
 
 
-def choice(value, allowed, fallback=None):
-    return value if type(value) is str and value in allowed else fallback
+def choice(value, allowed):
+    return type(value) is str and value in allowed
 
 
 def sanitize(data):
-    if not isinstance(data, dict) or type(data.get('version')) is not int or data.get('version') != 1 or choice(data.get('phase'), PHASES) is None or choice(data.get('state'), {'started', 'finished'}) is None:
+    # Validate the complete canonical schema before exposing any record. Never
+    # repair invalid enums/numbers into a different, valid-looking event.
+    if not isinstance(data, dict) or set(data) != FIELDS or type(data['version']) is not int or data['version'] != 1:
         return None
-    cleanup = data.get('cleanup')
-    if not isinstance(cleanup, dict):
+    cleanup = data['cleanup']
+    if not isinstance(cleanup, dict) or set(cleanup) != CLEANUP_FIELDS:
         return None
-    return {'version': 1, 'phase': data['phase'], 'state': data['state'],
-            'startedAt': number(data.get('startedAt'), 9999999999999), 'elapsedMs': number(data.get('elapsedMs'), 86400000),
-            'reason': choice(data.get('reason'), REASONS, 'validation_or_internal'),
-            'exitCode': number(data.get('exitCode'), 255), 'signal': choice(data.get('signal'), SIGNALS),
-            'receivedSignal': choice(data.get('receivedSignal'), SIGNALS),
-            'cleanup': {'status': choice(cleanup.get('status'), {'not_requested', 'running', 'succeeded', 'failed'}, 'not_requested'),
-                        'reason': choice(cleanup.get('reason'), REASONS, 'validation_or_internal'),
-                        'exitCode': number(cleanup.get('exitCode'), 255), 'signal': choice(cleanup.get('signal'), SIGNALS)}}
+    if not choice(data['phase'], PHASES) or not choice(data['state'], {'started', 'finished'}) or not choice(data['reason'], REASONS):
+        return None
+    if not number(data['startedAt'], 9999999999999) or not number(data['elapsedMs'], 86400000):
+        return None
+    if not choice(cleanup['status'], {'not_requested', 'running', 'succeeded', 'failed'}) or not choice(cleanup['reason'], REASONS):
+        return None
+    for owner in (data, cleanup):
+        if owner['exitCode'] is not None and not number(owner['exitCode'], 255):
+            return None
+        if owner['signal'] is not None and not choice(owner['signal'], SIGNALS):
+            return None
+    if data['receivedSignal'] is not None and not choice(data['receivedSignal'], SIGNALS):
+        return None
+    return {key: (dict(cleanup) if key == 'cleanup' else data[key]) for key in FIELDS}
 
 
 def collect(directory, uid, seen):
@@ -64,7 +86,7 @@ def collect(directory, uid, seen):
                     info = os.fstat(handle)
                     if not stat.S_ISREG(info.st_mode) or info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > 2048:
                         continue
-                    record = sanitize(json.loads(os.read(handle, 2049)))
+                    record = sanitize(json.loads(os.read(handle, 2049), object_pairs_hook=unique_fields))
                     if record is None:
                         continue
                     key = (name, record['phase'], record['state'], record['cleanup']['status'])

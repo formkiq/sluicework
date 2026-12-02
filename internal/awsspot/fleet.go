@@ -96,18 +96,7 @@ func NewFleet(ctx context.Context, infra spot.Infrastructure, backend string, ap
 		return nil, e
 	}
 	c := &spot.Controller{BackendID: backend, Infrastructure: infra, Approved: approved, Store: store, Cloud: &EC2Cloud{Client: ec2.NewFromConfig(awsConfig), BackendID: backend, AccountID: infra.AccountID}, Runners: registrations, Settings: spot.Defaults(backend)}
-	c.PrivateHookCaptureLog = func(status spot.PrivateHookCapture) {
-		encoded, err := json.Marshal(status)
-		if err == nil {
-			log.Printf("Sluicework private hook capture %s", encoded)
-		}
-	}
-	c.PrivateHookLog = func(record spot.PrivateHookDiagnostic) {
-		encoded, err := json.Marshal(record)
-		if err == nil {
-			log.Printf("Sluicework private hook diagnostic %s", encoded)
-		}
-	}
+	configurePrivateHookLogging(c)
 	if e = c.Validate(); e != nil {
 		return nil, e
 	}
@@ -211,3 +200,20 @@ func (f *Fleet) Heartbeat(ctx context.Context) error {
 func (f *Fleet) RecordStartupFailure(ctx context.Context, id string) error {
 	return f.Controller.RecordStartupFailure(ctx, id)
 }
+
+func configurePrivateHookLogging(c *spot.Controller) {
+	c.PrivateHookCaptureLog = func(status spot.PrivateHookCapture) {
+		encoded, err := json.Marshal(status)
+		if err == nil {
+			log.Printf("Sluicework private hook capture %s", encoded)
+		}
+	}
+	c.PrivateHookLog = func(record spot.PrivateHookDiagnostic) {
+		encoded, err := json.Marshal(record)
+		if err == nil {
+			log.Printf("Sluicework private hook diagnostic %s", encoded)
+		}
+	}
+}
+
+func (f *Fleet) CaptureDiagnostics(ctx context.Context) { f.Controller.CaptureDiagnostics(ctx) }

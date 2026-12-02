@@ -39,3 +39,17 @@ test('console IAM is opt-in and constrained to fleet-tagged instance ARNs',async
  assert.ok(policy.Resource['Fn::Sub'].endsWith(':instance/*'))
  assert.deepEqual(policy.Condition.StringEquals['ec2:ResourceTag/sluicework:backend'],{Ref:'BackendId'})
 })
+
+test('console collection has an opt-in separate Lambda and invocation budget',async()=>{
+ const t=JSON.parse(await readFile('infrastructure/priority-queue/service.json','utf8'))
+ assert.equal(t.Parameters.HookDiagnosticsConsole.Default,'false')
+ const main=t.Resources.Dispatcher.Properties,collector=t.Resources.HookDiagnosticCollector
+ assert.equal(collector.Condition,'HookDiagnosticsEnabled')
+ assert.equal(collector.Properties.Environment.Variables.SLUICEWORK_HOOK_DIAGNOSTICS_ONLY,'1')
+ assert.ok(!('GITHUB_KEY_SECRET_ARN' in collector.Properties.Environment.Variables))
+ assert.equal(collector.Properties.ReservedConcurrentExecutions,1)
+ assert.equal(collector.Properties.Timeout,15)
+ assert.equal(main.ReservedConcurrentExecutions,1)
+ const target=t.Resources.Clock.Properties.Targets.find(x=>x['Fn::If']?.[0]==='HookDiagnosticsEnabled')['Fn::If'][1]
+ assert.deepEqual(target.Arn,{'Fn::GetAtt':['HookDiagnosticCollector','Arn']})
+})

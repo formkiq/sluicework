@@ -304,3 +304,7 @@ func (c *Controller) pollDiagnostics(ctx context.Context) {
 		}
 	}
 }
+
+// CaptureDiagnostics is a separate maintenance path, never called by retirement
+// or queue reconciliation. It uses no controller mutex or queue lease.
+func (c *Controller) CaptureDiagnostics(ctx context.Context) { c.pollDiagnostics(ctx) }

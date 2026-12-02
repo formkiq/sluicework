@@ -18,9 +18,24 @@ class Policy(unittest.TestCase):
     def test_fixed_schema_discards_inputs_and_messages(self):
         value = dict(record, input='synthetic-secret', error='synthetic-secret', argv=['synthetic-secret'])
         value['cleanup'] = dict(record['cleanup'], message='synthetic-secret')
-        self.assertNotIn('synthetic-secret', json.dumps(sanitize(value)))
+        self.assertIsNone(sanitize(value))
         for field in ['phase', 'state', 'version']:
             self.assertIsNone(sanitize(dict(record, **{field: ['synthetic-secret']})))
+    def test_malformed_records_are_rejected_not_repaired(self):
+        for field, invalid in [('reason', 'unknown'), ('exitCode', 999), ('signal', 'SIGSECRET'),
+                               ('receivedSignal', ['SIGTERM']), ('elapsedMs', True), ('startedAt', None)]:
+            self.assertIsNone(sanitize(dict(record, **{field: invalid})))
+        for field, invalid in [('status', 'unknown'), ('reason', 'unknown'), ('exitCode', -1), ('signal', 15)]:
+            self.assertIsNone(sanitize(dict(record, cleanup=dict(record['cleanup'], **{field: invalid}))))
+        self.assertIsNone(sanitize(dict(record, state='unknown')))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); root.chmod(0o700)
+            file = root/'1234567890000-1-aaaaaaaaaaaaaaaa.json'
+            for raw in [json.dumps(record).replace('"version": 1', '"version": 1, "version": 2'),
+                        json.dumps(record).replace('"status": "failed"', '"status": "failed", "status": "succeeded"'),
+                        json.dumps(dict(record, reason='unknown'))]:
+                file.write_text(raw); file.chmod(0o600)
+                self.assertEqual(collect(root, os.getuid(), set()), [])
     def test_secure_read_and_dedup(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve(); root.chmod(0o700)
@@ -49,7 +64,7 @@ class Supervisor(unittest.TestCase):
         source = (Path(__file__).resolve().parents[1]/'containers/listen.py').read_text()
         for enabled in [False, True]:
             cfg = json.dumps({'expires': 0, 'hookDiagnosticsConsole': enabled})
-            private = sanitize(dict(record, input='synthetic-secret'))
+            private = sanitize(record)
             child = mock.Mock(); child.poll.return_value = 0
             with mock.patch('pathlib.Path.read_text', return_value=cfg), mock.patch('pwd.getpwnam', return_value=SimpleNamespace(pw_uid=os.getuid())), \
                  mock.patch('runpy.run_path', return_value={'collect': lambda *_: [private]}), \

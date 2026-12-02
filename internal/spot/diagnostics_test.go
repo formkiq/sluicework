@@ -199,3 +199,54 @@ func TestConcurrentDispatchersDurablyClaimDiagnosticReadBudget(t *testing.T) {
 		t.Fatal("attempt not persisted before fetch")
 	}
 }
+
+type blockingDiagnosticCloud struct {
+	*fakeCloud
+	reads atomic.Int32
+}
+
+func (f *blockingDiagnosticCloud) HookDiagnostics(ctx context.Context, _ string) ([]HookDiagnostic, error) {
+	f.reads.Add(1)
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+func (f *blockingDiagnosticCloud) Terminate(ctx context.Context, id string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return f.fakeCloud.Terminate(ctx, id)
+}
+func TestSlowConsoleCannotConsumeRetirementOrLifetimeTerminationDeadline(t *testing.T) {
+	for _, mode := range []string{"retire", "lifetime"} {
+		t.Run(mode, func(t *testing.T) {
+			c, s, base, _, now := fixture(t)
+			cloud := &blockingDiagnosticCloud{fakeCloud: base}
+			c.Cloud = cloud
+			id := "i-00000000000000001"
+			token := strings.Repeat("a", 64)
+			a := Allocation{State: "ready", InstanceID: id, Spec: LaunchSpec{ClientToken: token, Job: job("deadline", "org/one"), HookDiagnosticsConsole: true, Expires: now.Add(-time.Minute)}}
+			s.s.Allocations = map[string]Allocation{"deadline": a}
+			base.instances[id] = Instance{ID: id, State: "running", Owned: true}
+			base.byToken[token] = id
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			var err error
+			if mode == "retire" {
+				_, err = c.Retire(ctx, "deadline")
+			} else {
+				err = c.Reconcile(ctx)
+			}
+			if err != nil || base.instances[id].State != "shutting-down" || cloud.reads.Load() != 0 {
+				t.Fatal("diagnostic read delayed termination", err, cloud.reads.Load())
+			}
+			base.instances[id] = Instance{ID: id, State: "terminated", Owned: true}
+			if done, err := c.Retire(ctx, "deadline"); err != nil || !done {
+				t.Fatal("diagnostics blocked runner/slot cleanup", err)
+			}
+			state, _ := s.Load(context.Background())
+			if len(state.Allocations) != 0 || len(state.DiagnosticPolls) != 1 {
+				t.Fatal("capture not retained independently")
+			}
+		})
+	}
+}
