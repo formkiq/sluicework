@@ -67,24 +67,88 @@ class Policy(unittest.TestCase):
             self.assertEqual(collect(link, os.getuid(), set()), [])
             self.assertEqual(collect(private, os.getuid(), set(range(128))), [])
 
+class DeliveryPolicy(unittest.TestCase):
+    def test_canonical_identity_and_nonblocking_native_journal_protocol(self):
+        value=dict(record,phase='run_container_step',operation='inspect_exit',exitCode=7,reason='exit',signal=None,receivedSignal=None,elapsedMs=15)
+        self.assertEqual(module['hashlib'].sha256(module['canonical'](value)).hexdigest(),'0f0c091d3ef480865afb35334300acda6a6a054b1e89b42ad9526c70a3dd9e16')
+        client=mock.MagicMock();client.send.side_effect=lambda data:len(data)
+        with mock.patch.object(module['socket'],'socket') as factory:
+            factory.return_value.__enter__.return_value=client
+            self.assertTrue(module['journal_write'](b'Sluicework hook lifecycle {}\n'))
+        client.setblocking.assert_called_once_with(False)
+        client.connect.assert_called_once_with('/run/systemd/journal/socket')
+        self.assertIn(b'SYSLOG_IDENTIFIER=sluicework-hooks\nMESSAGE=Sluicework hook lifecycle {}\n',client.send.call_args.args[0])
+
+    def test_reserved_critical_quota_survives_progress_and_success_chatter(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); root.chmod(0o700); seen = set()
+            for n in range(64):
+                file=root/f'1234567890000-{n}-aaaaaaaaaaaaaaaa.json'
+                file.write_text(json.dumps(dict(record, state='started', exitCode=None))); file.chmod(0o600)
+            self.assertEqual(len(collect(root, os.getuid(), seen)),32)
+            for n in range(64):
+                value=dict(record,state='finished',exitCode=0,reason='success',cleanup=dict(record['cleanup'],status='succeeded'))
+                (root/f'1234567890000-{n}-aaaaaaaaaaaaaaaa.json').write_text(json.dumps(value))
+            self.assertEqual(len(collect(root,os.getuid(),seen)),64)
+            failure=dict(record, phase='run_container_step', exitCode=7)
+            cleanup=dict(record, phase='cleanup_job', exitCode=0)
+            for n, value in [(0,failure),(1,cleanup)]:
+                (root/f'1234567890000-{n}-aaaaaaaaaaaaaaaa.json').write_text(json.dumps(value))
+            found=collect(root,os.getuid(),seen)
+            self.assertEqual(len(found),2)
+            self.assertEqual({r['phase'] for r in found},{'run_container_step','cleanup_job'})
+
+    def test_journal_and_serial_failures_retry_independently_and_replay_final_critical(self):
+        journals, serials = [], []
+        def journal(line):
+            journals.append(line)
+            return not (line.startswith(b'Sluicework hook lifecycle ') and sum(v.startswith(b'Sluicework hook lifecycle ') for v in journals)==1)
+        def serial(line):
+            serials.append(line)
+            attempt=sum(v.startswith(b'Sluicework hook lifecycle ') for v in serials)
+            return (len(line)+1, 3 if line.startswith(b'Sluicework hook lifecycle ') and attempt==1 else len(line)+1)
+        delivery=module['Delivery'](True,journal,serial)
+        delivery.pump([record]);delivery.pump([]);delivery.pump([],final=True)
+        entry=next(iter(delivery.pending.values()))
+        self.assertEqual((entry['journal'],entry['serial']),('accepted','accepted'))
+        self.assertEqual((entry['ja'],entry['sa']),(2,3))
+        traces=[json.loads(v.split(b'Sluicework hook delivery ',1)[1]) for v in journals if v.startswith(b'Sluicework hook delivery ')]
+        self.assertEqual(traces[0]['serial'],'partial')
+        self.assertEqual(traces[-1]['serial'],'accepted')
+        self.assertEqual(len(entry['id']),64)
+        self.assertNotIn(b'synthetic-secret',b''.join(journals+serials))
+
+    def test_export_default_off_retry_and_deadline_are_bounded(self):
+        serial=mock.Mock()
+        delivery=module['Delivery'](False,lambda _:False,serial)
+        for _ in range(8):delivery.pump([record])
+        entry=next(iter(delivery.pending.values()))
+        self.assertEqual(entry['ja'],3);serial.assert_not_called()
+        before=entry['ja'];delivery.pump([],final=True,deadline=0)
+        self.assertEqual(entry['ja'],before)
+
+    def test_serial_completes_short_writes_and_reports_zero_or_partial_failures(self):
+        with mock.patch('os.open',return_value=91),mock.patch('os.close'),mock.patch('os.write',side_effect=[2,3]):
+            self.assertEqual(module['serial_write'](b'abc\n'),(5,5))
+        with mock.patch('os.open',return_value=91),mock.patch('os.close'),mock.patch('os.write',side_effect=[2,BlockingIOError()]):
+            self.assertEqual(module['serial_write'](b'abc\n'),(5,2))
+
 class Supervisor(unittest.TestCase):
     def test_console_export_is_explicit_and_metadata_only(self):
         source = (Path(__file__).resolve().parents[1]/'containers/listen.py').read_text()
         for enabled in [False, True]:
             cfg = json.dumps({'expires': 0, 'hookDiagnosticsConsole': enabled})
-            private = sanitize(record)
+            journal=mock.Mock(return_value=True)
+            serial=mock.Mock(side_effect=lambda line:(len(line)+1,len(line)+1))
+            delivery=module['Delivery'](journal=journal,serial=serial)
             child = mock.Mock(); child.poll.return_value = 0
             with mock.patch('pathlib.Path.read_text', return_value=cfg), mock.patch('pwd.getpwnam', return_value=SimpleNamespace(pw_uid=os.getuid())), \
-                 mock.patch('runpy.run_path', return_value={'collect': lambda *_: [private]}), \
-                 mock.patch('subprocess.Popen', return_value=child), mock.patch('subprocess.run') as poweroff, \
-                 mock.patch('os.open', return_value=91) as opened, mock.patch('os.write') as written, mock.patch('os.close'), mock.patch('builtins.print'):
+                 mock.patch('runpy.run_path', return_value={'collect': lambda *_: [record],'Delivery':lambda:delivery}), \
+                 mock.patch('subprocess.Popen', return_value=child), mock.patch('subprocess.run') as poweroff:
                 exec(compile(source, 'supervisor', 'exec'), {})
                 self.assertTrue(poweroff.called)
-                if enabled:
-                    self.assertEqual(opened.call_args.args[0], '/dev/console')
-                    self.assertNotIn(b'synthetic-secret', written.call_args.args[1])
-                else:
-                    opened.assert_not_called()
-                    written.assert_not_called()
+                self.assertTrue(journal.called)
+                if enabled:self.assertTrue(serial.called)
+                else:serial.assert_not_called()
 
 unittest.main()

@@ -202,6 +202,16 @@ func (f *Fleet) RecordStartupFailure(ctx context.Context, id string) error {
 }
 
 func configurePrivateHookLogging(c *spot.Controller) {
+	c.PrivateHookDeliveryLog = func(v spot.PrivateHookDelivery) {
+		if data, err := json.Marshal(v); err == nil {
+			log.Printf("Sluicework private hook delivery %s", data)
+		}
+	}
+	c.PrivateHookSnapshotLog = func(v spot.PrivateHookSnapshot) {
+		if data, err := json.Marshal(v); err == nil {
+			log.Printf("Sluicework private hook snapshot %s", data)
+		}
+	}
 	c.PrivateHookCaptureLog = func(status spot.PrivateHookCapture) {
 		encoded, err := json.Marshal(status)
 		if err == nil {

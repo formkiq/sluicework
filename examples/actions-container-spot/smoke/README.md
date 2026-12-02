@@ -75,7 +75,7 @@ commit/review them there, and keep real registry references out of public exampl
 
 ## Dispatch through existing trust gates
 
-1. Install matching Actions v12 AMI/dispatcher assets and the updated optional
+1. Install matching Actions v13 AMI/dispatcher assets and the updated optional
    collector service. Keep the shell v6 image.
 2. Merge `worker.fragment.yml` into the existing authenticated one-job worker;
    keep its immutable repository/workflow/request/source checks. Keep the existing
@@ -116,11 +116,21 @@ commit/review them there, and keep real registry references out of public exampl
    existing protected completion/deployment gate or add deployment credentials.
 7. Verify positive runner/VM/volume cleanup externally and collect only sanitized
    lifecycle summaries. Keep raw console output, grants, account IDs and private
-   image references private. Confirm validated records were retained while running and remain in the
-   existing private logs after termination. The dispatcher also retries buffered
+   image references private. Require the **complete v2** `run_container_step` record with `state: finished`
+   and `exitCode: 7`, plus a complete finished `cleanup_job` record, in the private
+   logs **after termination**. Correlate `recordId` with the VM journal/serial
+   delivery reports and bounded EC2 snapshot counts. Reports or counts without
+   the full records do not pass. Confirm artifact handoff and resource removal
+   in that same run. The dispatcher also retries buffered
    console reads best effort for three minutes; a missing final record cannot establish the cause
    of a SIGKILL, VM loss or GitHub cancellation.
 
 Do not merge PR #6 on a direct-hook pass, hosted fallback, successful upload or
 successful main steps alone. Keep dependency-install, service-health, daemon
 failure, interruption/cancellation and ordinary/shell regression suites separate.
+
+The reported v12 execution/artifact/cleanup pass leaves final-record retention
+unqualified. The v13 delivery tracing and priority/retry changes need a fresh
+matching image/dispatcher. If serial acceptance still yields stale/empty EC2
+snapshots, review [acknowledged delivery](../../../docs/hook-delivery-proposal.md)
+before implementing or enabling another delivery path. It is a proposal only.

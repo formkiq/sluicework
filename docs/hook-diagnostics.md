@@ -1,6 +1,6 @@
 # Private Actions hook lifecycle diagnostics
 
-Actions overlay v12 adds diagnostics and the preinstalled-tools
+Actions overlay v13 adds diagnostics and the preinstalled-tools
 [GitHub-dispatched smoke fixture](../examples/actions-container-spot/smoke/README.md).
 The shell-only v6 image, ordinary runners, capability grants and deployment
 handoff remain unchanged. Bake a fresh Actions image and use its matching
@@ -11,9 +11,9 @@ dispatcher; never patch assets in a running allocation.
 Each invocation attempts to write start/phase/cleanup-progress and final status into one
 job-private file under `/home/runner/tmp/.sluicework-hook-diagnostics`. The directory
 is `0700`, files are `0600`, and the writer retains at most 64 files of <=2 KiB.
-A root supervisor scans bounded entries every two seconds, rejects symlinks,
+A root supervisor scans bounded entries every half-second, rejects symlinks,
 hardlinks, foreign ownership, broad permissions and oversized/malformed files,
-then copies only a valid version-2 record to its private system journal. Duplicate
+then sends only a valid version-2 record to its private system journal. Duplicate
 keys, unknown fields and invalid enums/types are rejected, never repaired.
 Diagnostic open, write, sync and close failures are best-effort: they cannot
 prevent hook execution or change its result. No unsafe fallback destination is used.
@@ -55,16 +55,51 @@ Instances still receive no AWS instance role. The flag/template change must be
 reviewed/applied in the operator's private deployment; these source examples do
 not enable a live fleet. Reset the opt-in after the trial if it is not desired.
 
-When enabled, the root supervisor writes at most 128 validated summaries per VM
-to `/dev/console` as well as the private journal. Each summary is bounded by the
-fixed schema, not an arbitrary string. The dispatcher confirms fleet ownership,
-requests latest EC2 console output, bounds decoded input to 128 KiB, and retains
-only validated records in its existing private logs. Raw console text is never
-logged. Separate private capture-status entries report empty/unavailable reads
-and expiry using fixed enums/counts, not raw AWS errors. A failed dedupe
-checkpoint reports `checkpoint_unavailable` rather than claiming records were
-retained. Preserve appropriate access/retention controls on those dispatcher logs;
-this adds no new log service, bucket, credential, public endpoint or export sink.
+The VM reader reserves its 128-record budget: 32 progress records, 64 ordinary
+finished records, 24 finished failures and eight finished cleanup records. It
+prioritizes cleanup/failure records before ordinary records, so early progress
+cannot consume the final-record allowance. Root-private pending delivery state
+retries each record independently to the journal and serial device, at most
+three attempts per destination. It recognizes short serial writes and retries
+complete delimited frames. Only finished records are exported to serial.
+
+Journal submission uses a separate nonblocking
+[native journald socket](https://systemd.io/JOURNAL_NATIVE_PROTOCOL/), without
+changing the listener's inherited stdout flags. Serial writes are nonblocking
+with bounded syscall counts. Each delivery pass has a 20 ms budget clamped to
+the remaining VM deadline. On normal listener exit, half of that budget is reserved for critical frames
+to be replayed at the serial tail within that same budget; there is no sleep,
+EC2 ACK wait or extension to VM lifetime, termination or slot release.
+
+Each validated finished record has a canonical-JSON SHA-256 fingerprint. Fixed
+`Sluicework hook delivery` reports contain that fingerprint, phase, finished
+state, exit code, `journal`/`serial` enums, destination attempt counts and
+expected/written serial byte counts. `accepted` means local kernel acceptance,
+not durable journal storage or an EC2 console ACK. Reports go to the private VM
+journal and, only with opt-in, serial output. Delivery-report failure cannot
+replace the hook result. Confirm actual journal entries with
+`journalctl _UID=0 SYSLOG_IDENTIFIER=sluicework-hooks -o cat` on the approved disposable VM while it is
+still available; do not collect listener credentials or export raw console text.
+
+The dispatcher validates records and delivery reports independently and logs
+only fixed schemas in its existing private logs. Full record envelopes include
+`recordId`; delivery envelopes use the same fingerprint. Snapshot summaries
+include a digest of **validated content**, bounded decoded byte count, optional
+EC2 update timestamp, framed/validated record counts, truncation flag, finished-failure/cleanup
+counts and reported journal/serial status counts. Repeated early snapshots share
+a content digest; later empty responses have zero counts and a different digest.
+Counts describe the latest received snapshot, not cumulative VM totals.
+No raw console output, arbitrary messages or AWS errors are retained. Delivery
+reports are stage evidence, never a substitute for a complete hook record or
+worker/source/artifact authentication.
+
+Record retention and delivery-report retention checkpoint separately, so optional
+stage metadata cannot block a successfully checkpointed full record. Report
+retention is bounded to 256 hashes per VM; the existing 100 KB metadata/fleet
+receipt safeguards remain. A failed optional checkpoint reports
+`checkpoint_unavailable`. Preserve private-log access and retention controls.
+This implementation adds no cloud credential, instance role, public endpoint,
+bucket or log destination.
 
 An opt-in allocation creates its capture receipt atomically with its existing
 instance-activation write, starting in `booting`. There is no extra diagnostic
@@ -89,7 +124,9 @@ applies remaining deadlines to connection-local lock timeouts. Required lifecycl
 writes retain their normal context and policy. Neither console reads nor failed
 optional writes gate termination, runner removal or slot release.
 
-Valid records are checkpointed/deduplicated individually before private logging,
+The snapshot parser deduplicates repeated frames and selects finished cleanup
+and failure records before applying its 128-record cap. Valid records are
+checkpointed/deduplicated individually before private logging,
 so reordered or growing console snapshots do not repeat already-retained records.
 Dedupe retains at most 128 record hashes per VM; total diagnostic metadata is
 bounded to 100 KB and leaves room under the fleet receipt limit. At storage
@@ -101,7 +138,7 @@ Active reads do not consume the post-termination budget. Retirement requests a
 prompt final read and a separate three-minute window with at most five reads,
 30-second spacing and at most 64 pending captures. Each API call has a two-second
 timeout and a pass has a five-second budget. Pending capture survives slot release.
-Deploy the updated queue service, matching dispatcher and fresh Actions v12 image
+Deploy the updated queue service, matching dispatcher and fresh Actions v13 image
 for this trial; keep all opt-ins off in deployments that do not request export.
 
 [AWS console output is buffered](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-unreachable-instance.html#instance-console-console-output),
@@ -138,20 +175,26 @@ cancellation and slot release.
 Run the normal Node/Go suites and `go test ./internal/awsspot` for the portable
 Python collector policy test. These tests require no live AWS or Docker daemon.
 
-A receiving trial reported real Spot placement, a private job image pull, native
-execution, both Docker action types, exit-7 propagation and all three posts. A
-later digest-image hook still failed after its success marker, and the collector
-retained no records after termination. Merge qualification remains pending. Keep that dependency-install fixture as separate coverage.
-Use the preinstalled-tools smoke to qualify actual GitHub Dockerfile main/post,
-pinned image action, exit-7 propagation, final post verification, selected-worker
-artifact authentication and execution of the exact verified artifact on AMD64
-Spot. Record placement/image revision and positive VM/volume/runner cleanup.
-Require the revised GitHub App fixture to finish successfully on actual AMD64
-Spot with all three post markers. Check the retained v2 final record for the
-expected failing action has `exitCode: 7`, with cleanup reported separately; an
-Actions step outcome of `failure` alone does not prove the exact code. Completion
-must authenticate selected worker, source revision, artifact ID, ZIP digest and
-native target before executing the verified binary in a fresh pinned runtime.
-After termination, confirm validated records remain in private logs and the VM,
-attached volume and ephemeral registration are absent. Keep PR #6 draft until
-these live outcomes are recorded.
+The reported Actions v12 trial passed the GitHub-dispatched AMD64 Spot workflow,
+including both Docker action types, exact exit 7, all three posts, authenticated
+artifact execution and cleanup. Its private collector retained an early
+`prepare_job` record but missed the finished exit-7 and cleanup records. Historical
+loss cannot be localized without VM-stage evidence. Current source fixes possible
+loss paths (early quota exhaustion, marking discovery as delivery, ignored short
+writes and no independent retries); it does not prove the cause of that trial.
+
+Require a fresh Actions v13 image and matching dispatcher for the next approved
+App-dispatched AMD64 Spot smoke. Correlate each target finished record through
+journal entry, delivery report and EC2 snapshot. After termination, query the
+existing private logs for the complete v2 `run_container_step` record with
+`state: finished` and `exitCode: 7`, and a complete finished `cleanup_job` record.
+Keep the artifact handoff/native-runtime verification and positive instance,
+volume and runner removal in that **same run**. Stage reports, aggregate counts
+or successful workflow execution alone do not qualify merge. Keep PR #6 draft.
+
+If the journal and serial reports show acceptance but EC2 snapshots remain stale
+or empty, console delivery cannot meet the retention gate. Review the
+[bounded acknowledged-delivery proposal](hook-delivery-proposal.md), which is
+not implemented or activated by this change. No polling frequency claims solve
+EC2's buffering contract. Keep dependency-install and other lifecycle regression
+coverage separate.

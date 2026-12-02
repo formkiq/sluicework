@@ -3,7 +3,7 @@
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
 `codex/docker-image-identity-fix`. The shell profile retains its reviewed v6
-image; this Actions overlay requires v12. The original shell-only trial branch remains unchanged.
+image; this Actions overlay requires v13. The original shell-only trial branch remains unchanged.
 The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
 that GitHub's three container modes have passed real Spot workflows. Record
 independent results for each mode before enabling it for production.
@@ -163,15 +163,14 @@ responses and fails on any index-update error before installing packages. Linux 
 must rerun the actual fixture; production bake/assets and isolation assertions
 are not changed by this test-only refresh.
 
-### v12 active capture, operation diagnostics and smoke handoff
+### v13 active capture, operation diagnostics and smoke handoff
 
-A receiving trial verified actual AMD64 Spot placement, a private job image pull,
-native compilation/execution, both Docker action types, exact exit-7 propagation
-and all three post entrypoints. A later run failed after an image action printed
-its success marker, and no hook records survived in the private collector logs.
-These observations do not qualify merge.
+The reported Actions v12 trial passed the complete GitHub-dispatched AMD64 Spot
+workflow, both Docker action types, exact exit 7, all three posts, authenticated
+artifact execution and cleanup. The collector retained an early prepare record
+but missed the final failure/cleanup records. Merge remains blocked on retention.
 
-Actions v12 emits strict v2 lifecycle records with primary operation/result and
+Actions v13 emits strict v2 lifecycle records with primary operation/result and
 independent cleanup operation/result. The dispatcher starts opt-in capture from
 the active instance receipt. An optional keys-only DynamoDB stream wakes the
 independent serverless collector promptly; active polling covers jobs shorter
@@ -179,7 +178,10 @@ than the minute clock interval. Transient fleet-read failures retry within the c
 budget rather than ending active collection. Per-record deduplication retains validated data
 in existing private logs, with a separate bounded post-termination retry. Raw
 inputs/credentials never enter records or stream events. VM-local remains the
-default. See [hook diagnostics](hook-diagnostics.md).
+default. Actions v13 additionally reserves final-record capacity, retries local
+delivery independently, detects partial serial writes and records journal/serial
+stages plus received snapshot evidence. See [hook diagnostics](hook-diagnostics.md)
+and the unimplemented [acknowledged-delivery proposal](hook-delivery-proposal.md).
 
 The [preinstalled-tools smoke](../examples/actions-container-spot/smoke/README.md)
 now bundles to a visible directory and makes an empty upload fail. Its renderer
@@ -191,10 +193,11 @@ upload is insufficient: final worker success, including all posts, must gate the
 selected-worker/source/artifact-ID/ZIP-digest/native-target verification and
 execution of the exact binary in a fresh pinned runtime. Require the expected
 failure's retained diagnostic to show exact exit code 7; GitHub's step outcome
-alone cannot prove it. Rebuild Actions v12 with the matching dispatcher and update
+alone cannot prove it. Rebuild Actions v13 with the matching dispatcher and update
 the optional collector service before the next approved App-dispatched Spot
-trial. Verify private log retention and positive VM/volume/runner cleanup before
-merge. The shell v6 image remains unchanged; dependency-install fixtures remain
+trial. Require complete v2 finished exit-7 and cleanup_job records in private logs
+after termination, plus artifact handoff and positive VM/volume/runner cleanup
+in that same run before merge. Stage reports alone do not qualify. The shell v6 image remains unchanged; dependency-install fixtures remain
 separate coverage.
 
 The v4 shared probe uses `COPY --chmod=0555 probe /probe` because writing the
@@ -216,7 +219,7 @@ PATH, explicit manually supervised rootless mode (`CgroupDriver=none` on v2
 cgroups), bounded readiness retry and private/redacted startup diagnostics.
 It does not enable a user service manager or change credential/metadata isolation.
 
-Bake a fresh stock Ubuntu AMD64 Actions v12 image with its matching dispatcher,
+Bake a fresh stock Ubuntu AMD64 Actions v13 image with its matching dispatcher,
 retaining the unchanged shell v6 recipe/image. With the shell trial reported
 passing, retest job containers, job-network services and Docker actions; recheck
 host services for regression. The actual job-identity scratch container and
@@ -224,13 +227,13 @@ tool-cache, hyphenated-input and local Dockerfile main/post probes must succeed
 before the listener connects. Record
 cgroup/storage diagnostics, selected worker, source/digest/target handoff and
 positive VM/volume/registration cleanup. Hosted fallback does not qualify Spot.
-Do not retrofit v12 overlay files into an existing allocation. Rebuild the AMI and
+Do not retrofit v13 overlay files into an existing allocation. Rebuild the AMI and
 deploy its matching dispatcher/configuration together; pause Actions admission
 and positively reconcile unstarted older Actions allocations first. Ordinary
 and shell-only image requirements remain unchanged.
 
 Bake an account-owned AMI with only its disposable EBS root, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v12`, and configure
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v13`, and configure
 `ContainerImageId` in the reviewed optional Spot template. This scopes launch
 permission to that exact additional image and the existing `c6i.large` type.
 Keep AMI/network/account values in private deployment configuration. Add the
@@ -242,7 +245,7 @@ following infrastructure fragment there, retaining existing native/shell images:
     "id": "ami-00000000000000004",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-actions-v12"
+    "version": "ubuntu24.04-docker29.10.1-actions-v13"
   },
   "volumeGiB": 32
 }

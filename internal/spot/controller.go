@@ -81,18 +81,20 @@ func terminatedStartupError(a Allocation) error {
 }
 
 type Controller struct {
-	PrivateHookLog        func(PrivateHookDiagnostic)
-	PrivateHookCaptureLog func(PrivateHookCapture)
-	BackendID             string
-	Infrastructure        Infrastructure
-	Approved              []string
-	Store                 Store
-	Cloud                 Cloud
-	Runners               Registrations
-	Settings              Settings
-	Now                   func() time.Time
-	mu                    sync.Mutex
-	inventoryBlocked      bool
+	PrivateHookLog         func(PrivateHookDiagnostic)
+	PrivateHookDeliveryLog func(PrivateHookDelivery)
+	PrivateHookSnapshotLog func(PrivateHookSnapshot)
+	PrivateHookCaptureLog  func(PrivateHookCapture)
+	BackendID              string
+	Infrastructure         Infrastructure
+	Approved               []string
+	Store                  Store
+	Cloud                  Cloud
+	Runners                Registrations
+	Settings               Settings
+	Now                    func() time.Time
+	mu                     sync.Mutex
+	inventoryBlocked       bool
 }
 
 func (c *Controller) now() time.Time {

@@ -1,6 +1,7 @@
 package awsspot
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -14,24 +15,41 @@ type consoleEC2API interface {
 	GetConsoleOutput(context.Context, *ec2.GetConsoleOutputInput, ...func(*ec2.Options)) (*ec2.GetConsoleOutputOutput, error)
 }
 
-func (c *EC2Cloud) HookDiagnostics(ctx context.Context, id string) ([]spot.HookDiagnostic, error) {
+func (c *EC2Cloud) HookSnapshot(ctx context.Context, id string) (spot.HookSnapshot, error) {
 	instance, err := c.Inspect(ctx, id)
 	if err != nil || !instance.Owned || instance.ID != id {
-		return nil, errors.New("private hook console ownership could not be confirmed")
+		return spot.HookSnapshot{}, errors.New("private hook console ownership could not be confirmed")
 	}
 	api, ok := c.Client.(consoleEC2API)
 	if !ok {
-		return nil, errors.New("private hook console retrieval unavailable")
+		return spot.HookSnapshot{}, errors.New("private hook console retrieval unavailable")
 	}
 	result, err := api.GetConsoleOutput(ctx, &ec2.GetConsoleOutputInput{InstanceId: aws.String(id), Latest: aws.Bool(true)})
 	if err != nil || result == nil || aws.ToString(result.InstanceId) != id || len(aws.ToString(result.Output)) > 256*1024 {
-		return nil, errors.New("private hook console retrieval unavailable")
+		return spot.HookSnapshot{}, errors.New("private hook console retrieval unavailable")
 	}
 	decoded, err := base64.StdEncoding.DecodeString(aws.ToString(result.Output))
 	if err != nil {
-		return nil, errors.New("private hook console encoding invalid")
+		return spot.HookSnapshot{}, errors.New("private hook console encoding invalid")
 	}
-	return spot.ParseHookDiagnostics(decoded), nil
+	truncated := len(decoded) > 128*1024
+	if truncated {
+		decoded = decoded[len(decoded)-128*1024:]
+	}
+	var updated *int64
+	if result.Timestamp != nil {
+		value := result.Timestamp.Unix()
+		if value >= 0 {
+			updated = &value
+		}
+	}
+	return spot.HookSnapshot{Records: spot.ParseHookDiagnostics(decoded), Deliveries: spot.ParseHookDeliveries(decoded), Bytes: len(decoded), UpdatedAt: updated, HookFrames: bytes.Count(decoded, []byte(spot.HookDiagnosticPrefix)), DeliveryFrames: bytes.Count(decoded, []byte(spot.HookDeliveryPrefix)), Truncated: truncated}, nil
+}
+
+// Preserve the existing bounded record-only interface for ordinary callers.
+func (c *EC2Cloud) HookDiagnostics(ctx context.Context, id string) ([]spot.HookDiagnostic, error) {
+	snapshot, err := c.HookSnapshot(ctx, id)
+	return snapshot.Records, err
 }
 
 // NewHookDiagnosticsCollector uses only fleet state, EC2 and STS. It never

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sort"
 	"time"
 )
 
@@ -104,6 +105,7 @@ func ParseHookDiagnostics(console []byte) []HookDiagnostic {
 		console = console[len(console)-128*1024:]
 	}
 	result := []HookDiagnostic{}
+	seen := map[string]bool{}
 	for _, line := range bytes.Split(console, []byte{'\n'}) {
 		start := bytes.Index(line, []byte(HookDiagnosticPrefix))
 		if start < 0 {
@@ -123,10 +125,27 @@ func ParseHookDiagnostics(console []byte) []HookDiagnostic {
 		if decoder.Decode(&extra) != io.EOF {
 			continue
 		}
-		result = append(result, value)
-		if len(result) == 128 {
-			break
+		key := HookRecordID(value)
+		if !seen[key] {
+			seen[key] = true
+			result = append(result, value)
 		}
+	}
+	priority := func(v HookDiagnostic) int {
+		if v.State != "finished" {
+			return 3
+		}
+		if v.Phase == "cleanup_job" {
+			return 0
+		}
+		if v.ExitCode != nil && *v.ExitCode != 0 || v.Cleanup.Status == "failed" {
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(result, func(i, j int) bool { return priority(result[i]) < priority(result[j]) })
+	if len(result) > 128 {
+		result = result[:128]
 	}
 	return result
 }
@@ -138,10 +157,12 @@ type DiagnosticPoll struct {
 	Attempts       int       `json:"attempts"`
 	PostAttempts   int       `json:"postAttempts,omitempty"`
 	Seen           []string  `json:"seen,omitempty"`
+	SeenDelivery   []string  `json:"seenDelivery,omitempty"`
 	Digest         string    `json:"digest,omitempty"`
 	FinalRequested bool      `json:"finalRequested,omitempty"`
 }
 type PrivateHookDiagnostic struct {
+	RecordID     string         `json:"recordId,omitempty"`
 	AllocationID string         `json:"allocationId"`
 	Record       HookDiagnostic `json:"record"`
 }
@@ -239,11 +260,8 @@ func (c *Controller) prepareDiagnostic(s *State, a *Allocation) bool {
 	before := current
 	current.DiagnosticsScheduled = true
 	s.Allocations[a.Spec.Job.ID] = current
-	metadata, _ := json.Marshal(s.DiagnosticPolls)
-	whole, _ := json.Marshal(s)
-	// Leave room for required lifecycle state; optional metadata cannot make its
-	// enclosing fleet exceed the store's 300 KB receipt limit.
-	if len(metadata) > 100000 || len(whole) > 280000 {
+	// Full records take priority over disposable delivery-report dedupe hashes.
+	if !diagnosticMetadataFits(s, true) {
 		if pending {
 			s.DiagnosticPolls[a.InstanceID] = original
 		} else {
@@ -253,6 +271,27 @@ func (c *Controller) prepareDiagnostic(s *State, a *Allocation) bool {
 		return false
 	}
 	return true
+}
+
+// Optional stage dedupe may be evicted to retain a full hook record or start
+// capture. It must not consume the diagnostic/fleet budget ahead of that record.
+func diagnosticMetadataFits(s *State, evictDelivery bool) bool {
+	fits := func() bool {
+		metadata, _ := json.Marshal(s.DiagnosticPolls)
+		whole, _ := json.Marshal(s)
+		return len(metadata) <= 100000 && len(whole) <= 280000
+	}
+	if fits() {
+		return true
+	}
+	if !evictDelivery {
+		return false
+	}
+	for id, p := range s.DiagnosticPolls {
+		p.SeenDelivery = nil
+		s.DiagnosticPolls[id] = p
+	}
+	return fits()
 }
 
 // Claim a read durably before its API call. A concurrent Lambda cannot spend
@@ -322,9 +361,7 @@ func (c *Controller) checkpointDiagnostic(ctx context.Context, id string, claim 
 		}
 		p.Digest, p.Seen = digest, seen
 		s.DiagnosticPolls[id] = p
-		metadata, _ := json.Marshal(s.DiagnosticPolls)
-		whole, _ := json.Marshal(s)
-		if len(metadata) > 100000 || len(whole) > 280000 {
+		if !diagnosticMetadataFits(&s, true) {
 			return false
 		}
 		if err = c.Store.Save(ctx, &s); errors.Is(err, ErrConflict) {
@@ -371,7 +408,14 @@ func (c *Controller) pollDiagnostics(ctx context.Context) diagnosticPollOutcome 
 			continue
 		}
 		call, stop := context.WithTimeout(bounded, 2*time.Second)
-		records, err := cloud.HookDiagnostics(call, id)
+		var snapshot HookSnapshot
+		var err error
+		if source, ok := c.Cloud.(diagnosticSnapshotCloud); ok {
+			snapshot, err = source.HookSnapshot(call, id)
+		} else {
+			snapshot.Records, err = cloud.HookDiagnostics(call, id)
+		}
+		records := snapshot.Records
 		stop()
 		status, count := "unavailable", 0
 		if err == nil {
@@ -413,13 +457,16 @@ func (c *Controller) pollDiagnostics(ctx context.Context) diagnosticPollOutcome 
 				if c.checkpointDiagnostic(bounded, id, p, digest, seen) {
 					for _, record := range newly {
 						if c.PrivateHookLog != nil {
-							c.PrivateHookLog(PrivateHookDiagnostic{AllocationID: p.AllocationID, Record: record})
+							c.PrivateHookLog(PrivateHookDiagnostic{AllocationID: p.AllocationID, RecordID: HookRecordID(record), Record: record})
 						}
 					}
 				} else {
 					status = "checkpoint_unavailable"
 				}
 			}
+		}
+		if err == nil {
+			c.captureDeliverySnapshot(bounded, id, p, snapshot)
 		}
 		if c.PrivateHookCaptureLog != nil {
 			c.PrivateHookCaptureLog(PrivateHookCapture{Version: 1, AllocationID: p.AllocationID, Status: status, Attempt: p.Attempts, Records: count})
