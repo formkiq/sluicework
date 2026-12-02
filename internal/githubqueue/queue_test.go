@@ -57,22 +57,26 @@ type fakeGitHub struct {
 	capacity          map[string]int
 	callbacks         []Request
 	failDispatch      bool
+	dispatchID        int64
+	discoveryError    error
 	observationErrors map[string]error
 }
 
-func (f *fakeGitHub) Discover(context.Context) ([]Request, error) { return f.incoming, nil }
+func (f *fakeGitHub) Discover(context.Context) ([]Request, error) {
+	return f.incoming, f.discoveryError
+}
 func (f *fakeGitHub) Observe(_ context.Context, r Request) (Observation, error) {
 	return f.observations[r.Attempt.RequestID], f.observationErrors[r.Attempt.RequestID]
 }
 func (f *fakeGitHub) Available(_ context.Context, _ Request, t Target) (int, error) {
 	return f.capacity[t.Key()], nil
 }
-func (f *fakeGitHub) Dispatch(_ context.Context, r Request) error {
+func (f *fakeGitHub) Dispatch(_ context.Context, r Request) (int64, error) {
 	f.dispatches = append(f.dispatches, clone(r))
 	if f.failDispatch {
-		return errors.New("uncertain POST")
+		return 0, errors.New("uncertain POST")
 	}
-	return nil
+	return f.dispatchID, nil
 }
 func (f *fakeGitHub) Cancel(_ context.Context, r Request) error {
 	f.cancels = append(f.cancels, clone(r))

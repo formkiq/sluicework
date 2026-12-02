@@ -149,7 +149,7 @@ func TestDispatchRefusesChangedSourceBeforeAnyPOST(t *testing.T) {
 		return map[string]any{"object": map[string]string{"sha": strings.Repeat("b", 40)}}, nil
 	}
 	r := Request{Repository: "o/r", ParentID: 1, ParentAttempt: 1, Ref: "main", WorkflowSHA: strings.Repeat("a", 40)}
-	if err := p.Dispatch(context.Background(), r); !errors.Is(err, ErrSuperseded) || posts != 0 {
+	if _, err := p.Dispatch(context.Background(), r); !errors.Is(err, ErrSuperseded) || posts != 0 {
 		t.Fatal(posts, err)
 	}
 }
@@ -181,7 +181,7 @@ func TestDispatchSuppliesRequiredLabelForHostedFallback(t *testing.T) {
 			return nil, nil
 		}
 		r := Request{Repository: "o/r", ParentID: 1, ParentAttempt: 1, Ref: "main", WorkflowSHA: sha, Attempt: &Attempt{RequestID: "one", Target: target}}
-		if err := p.Dispatch(context.Background(), r); err != nil || posts != 1 {
+		if _, err := p.Dispatch(context.Background(), r); err != nil || posts != 1 {
 			t.Fatal(posts, err)
 		}
 	}

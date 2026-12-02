@@ -360,29 +360,41 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 	}
 	var run workflowRun
 	if r.Attempt.RunID == 0 {
-		var list struct {
-			Runs []workflowRun `json:"workflow_runs"`
-		}
-		if err := p.api(ctx, r.Repository, "GET", "/actions/workflows/sluicework-build.yml/runs?event=workflow_dispatch&per_page=100", nil, &list); err != nil {
-			return Observation{}, err
-		}
-		matches := 0
-		for _, candidate := range list.Runs {
-			if candidate.Title == r.RunTitle() {
-				run = candidate
-				matches++
+		matches := map[int64]workflowRun{}
+		for page := 1; page <= 10; page++ {
+			var list struct {
+				Total int           `json:"total_count"`
+				Runs  []workflowRun `json:"workflow_runs"`
+			}
+			path := fmt.Sprintf("/actions/workflows/sluicework-build.yml/runs?event=workflow_dispatch&head_sha=%s&branch=%s&per_page=100&page=%d", url.QueryEscape(r.WorkflowSHA), url.QueryEscape(r.Ref), page)
+			if err := p.api(ctx, r.Repository, "GET", path, nil, &list); err != nil {
+				return Observation{}, err
+			}
+			for _, candidate := range list.Runs {
+				if candidate.Title == r.RunTitle() {
+					matches[candidate.ID] = candidate
+				}
+			}
+			if len(matches) > 1 {
+				return Observation{}, errors.New("ambiguous worker dispatch; refusing another build")
+			}
+			if len(list.Runs) == 0 || (list.Total > 0 && page*100 >= list.Total) || (list.Total == 0 && len(list.Runs) < 100) {
+				break
+			}
+			if page == 10 {
+				return Observation{}, errors.New("worker dispatch pagination limit exceeded; reservation retained")
 			}
 		}
-		if matches == 0 {
+		if len(matches) == 0 {
 			return Observation{}, nil
 		}
-		if matches != 1 {
-			return Observation{}, errors.New("ambiguous worker dispatch; refusing another build")
+		for _, candidate := range matches {
+			run = candidate
 		}
 	} else if err := p.api(ctx, r.Repository, "GET", fmt.Sprintf("/actions/runs/%d", r.Attempt.RunID), nil, &run); err != nil {
 		return Observation{}, err
 	}
-	if run.ID <= 0 || run.Attempt != 1 || run.WorkflowID != workerID || run.Event != "workflow_dispatch" || run.Repository.FullName != r.Repository || run.HeadRepository.FullName != r.Repository || run.Repository.ID != r.RepositoryID || !run.Repository.Private || run.SHA != r.WorkflowSHA || run.Branch != r.Ref || run.Title != r.RunTitle() {
+	if run.ID <= 0 || (r.Attempt.RunID > 0 && run.ID != r.Attempt.RunID) || run.Attempt != 1 || run.WorkflowID != workerID || run.Event != "workflow_dispatch" || run.Repository.FullName != r.Repository || run.HeadRepository.FullName != r.Repository || run.Repository.ID != r.RepositoryID || !run.Repository.Private || run.SHA != r.WorkflowSHA || run.Branch != r.Ref || run.Title != r.RunTitle() {
 		return Observation{}, errors.New("worker differs from authenticated request")
 	}
 	var list struct {
@@ -492,21 +504,21 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 	}
 	return count, nil
 }
-func (p *Peer) Dispatch(ctx context.Context, r Request) error {
+func (p *Peer) Dispatch(ctx context.Context, r Request) (int64, error) {
 	var parent workflowRun
 	if err := p.api(ctx, r.Repository, "GET", fmt.Sprintf("/actions/runs/%d", r.ParentID), nil, &parent); err != nil {
-		return err
+		return 0, err
 	}
 	if parent.Attempt != r.ParentAttempt || parent.Status != "completed" || parent.Conclusion != "success" {
-		return ErrSuperseded
+		return 0, ErrSuperseded
 	}
 
 	var current struct{ Object struct{ SHA string } }
 	if err := p.api(ctx, r.Repository, "GET", "/git/ref/heads/"+r.Ref, nil, &current); err != nil {
-		return err
+		return 0, err
 	}
 	if current.Object.SHA != r.WorkflowSHA {
-		return ErrSuperseded
+		return 0, ErrSuperseded
 	}
 	label := r.Attempt.Target.Label
 	if r.Attempt.Target.Host == "cloud" && label == "" {
@@ -517,7 +529,22 @@ func (p *Peer) Dispatch(ctx context.Context, r Request) error {
 	if r.Policy.Execution != nil && r.Policy.Execution.ArtifactTarget != "" {
 		inputs["artifact_target"] = r.Policy.Execution.ArtifactTarget
 	}
-	return p.api(ctx, r.Repository, "POST", "/actions/workflows/sluicework-build.yml/dispatches", map[string]any{"ref": r.Ref, "inputs": inputs}, nil)
+	var dispatched struct {
+		ID int64 `json:"workflow_run_id"`
+	}
+	err := p.api(ctx, r.Repository, "POST", "/actions/workflows/sluicework-build.yml/dispatches", map[string]any{"ref": r.Ref, "inputs": inputs, "return_run_details": true}, &dispatched)
+	// Older GitHub servers may still return 204. Keep the durable dispatch
+	// intent and recover by exact correlation; never repeat the POST blindly.
+	if errors.Is(err, io.EOF) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if dispatched.ID < 0 {
+		return 0, errors.New("invalid dispatched workflow run ID")
+	}
+	return dispatched.ID, nil
 }
 func (p *Peer) Cancel(ctx context.Context, r Request) error {
 	if r.Attempt.RunID <= 0 {

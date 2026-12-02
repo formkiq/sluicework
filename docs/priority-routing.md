@@ -52,6 +52,25 @@ The dispatcher needs Actions write, Checks write and Pull requests read in
 addition to existing content/runner visibility. Prepare the infrastructure and
 repository workflows before activating these grants and the queue policies.
 
+## Dispatch recovery
+
+Worker dispatches request `return_run_details: true` and persist GitHub's returned
+run ID before publishing the queue receipt. Later ticks query that run directly
+and authenticate its repository, workflow, revision, branch, attempt and exact
+request title. A returned ID is a correlation hint, not proof of worker identity.
+
+If the response or its durable save is lost, recovery paginates the worker's
+`workflow_dispatch` runs filtered by workflow SHA and branch (at most ten pages
+of 100). Distinct matching runs, incomplete pagination or an unconfirmed dispatch
+retain the reservation and block another dispatch. Older accepted records and
+servers returning an empty response use the same recovery path.
+
+Accepted workers are observed and terminal completion callbacks are processed
+before discovering new requests. A discovery failure remains an operational
+error and pauses admission and new placement for that tick. It does not prevent
+that earlier monitoring and completion work. Provider-requested API backoff still
+stops additional calls.
+
 ## Admin controls
 
 After installing a version 3 workflow integration, open **Actions runners →
