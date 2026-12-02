@@ -182,15 +182,20 @@ class Delivery:
             try: accepted = self.journal(line)
             except Exception: accepted = False
             entry['journal'] = 'accepted' if accepted else 'unavailable'
-        if self.enabled and record['state'] == 'finished' and entry['sa'] < 3 and (entry['serial'] != 'accepted' or replay):
-            entry['sa'] += 1
+        if self.enabled and record['state'] == 'finished' and entry['sa'] + entry['replay']['attempts'] < 3 and (entry['serial'] != 'accepted' or replay):
+            if replay: entry['replay']['attempts'] += 1
+            else: entry['sa'] += 1
             try: wanted, sent = self.serial(line)
             except Exception: wanted, sent = len(line)+1, 0
-            entry['wanted'], entry['sent'] = wanted, sent
-            entry['serial'] = 'accepted' if sent == wanted else 'partial' if sent > 0 else 'unavailable'
+            status = 'accepted' if sent == wanted else 'partial' if sent > 0 else 'unavailable'
+            if replay:
+                entry['replay'].update(status=status, expectedBytes=wanted, writtenBytes=sent)
+            # Historical acceptance and its successful byte counts are monotonic.
+            if entry['serial'] != 'accepted' or status == 'accepted':
+                entry['wanted'], entry['sent'], entry['serial'] = wanted, sent, status
         if record['state'] != 'finished':
             return
-        trace = dict(version=1, recordId=entry['id'], phase=record['phase'], state='finished', exitCode=record['exitCode'],
+        trace = dict(version=2, replay=dict(entry['replay']), recordId=entry['id'], phase=record['phase'], state='finished', exitCode=record['exitCode'],
                      journal=entry['journal'], serial=entry['serial'], journalAttempts=entry['ja'], serialAttempts=entry['sa'],
                      expectedBytes=entry['wanted'], writtenBytes=entry['sent'])
         if trace == entry.get('trace') and not replay:
@@ -213,7 +218,8 @@ class Delivery:
             data = canonical(clean); key = hashlib.sha256(data).hexdigest()
             if key not in self.pending and len(self.pending) < 128:
                 self.pending[key] = dict(id=key, record=clean, line=b'Sluicework hook lifecycle '+data+b'\n',
-                                         journal='pending', serial='pending' if self.enabled else 'disabled', ja=0, sa=0, wanted=0, sent=0)
+                                         journal='pending', serial='pending' if self.enabled else 'disabled', ja=0, sa=0, wanted=0, sent=0,
+                                         replay=dict(status='not_attempted',attempts=0,expectedBytes=0,writtenBytes=0))
         entries = sorted(self.pending.values(), key=lambda e: priority(e['record']))
         first_pass = until - 0.01 if final else until
         for entry in entries:

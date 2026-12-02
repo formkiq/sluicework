@@ -75,7 +75,7 @@ commit/review them there, and keep real registry references out of public exampl
 
 ## Dispatch through existing trust gates
 
-1. Install matching Actions v13 AMI/dispatcher assets and the updated optional
+1. Install matching Actions v14 AMI/dispatcher assets and the updated optional
    collector service. Keep the shell v6 image.
 2. Merge `worker.fragment.yml` into the existing authenticated one-job worker;
    keep its immutable repository/workflow/request/source checks. Keep the existing
@@ -120,7 +120,8 @@ commit/review them there, and keep real registry references out of public exampl
    and `exitCode: 7`, plus a complete finished `cleanup_job` record, in the private
    logs **after termination**. Correlate `recordId` with the VM journal/serial
    delivery reports and bounded EC2 snapshot counts. Reports or counts without
-   the full records do not pass. Confirm artifact handoff and resource removal
+   the full records do not pass. Match the `Sluicework private hook diagnostic`
+   prefix and its `record` fields, not the delivery report's `report` fields. Confirm artifact handoff and resource removal
    in that same run. The dispatcher also retries buffered
    console reads best effort for three minutes; a missing final record cannot establish the cause
    of a SIGKILL, VM loss or GitHub cancellation.
@@ -130,7 +131,11 @@ successful main steps alone. Keep dependency-install, service-health, daemon
 failure, interruption/cancellation and ordinary/shell regression suites separate.
 
 The reported v12 execution/artifact/cleanup pass leaves final-record retention
-unqualified. The v13 delivery tracing and priority/retry changes need a fresh
+unqualified. The v14 delivery tracing and priority/retry changes need a fresh
 matching image/dispatcher. If serial acceptance still yields stale/empty EC2
 snapshots, review [acknowledged delivery](../../../docs/hook-delivery-proposal.md)
 before implementing or enabling another delivery path. It is a proposal only.
+
+In v14 delivery reports, serial acceptance is historical; shutdown replay has a
+separate status/attempt/byte result. A failed replay must not negate an earlier
+accepted write. Neither result is an EC2 retention acknowledgement.

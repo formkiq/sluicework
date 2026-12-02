@@ -77,6 +77,72 @@ func TestDeliveryFingerprintMatchesVMCanonicalJSONAndRejectsMalformedReports(t *
 	}
 }
 
+func TestShutdownReplayKeepsAcceptanceAndReportsFailureSeparately(t *testing.T) {
+	record := finalRecord(t)
+	accepted := HookDelivery{Version: 1, RecordID: HookRecordID(record), Phase: record.Phase, State: "finished", ExitCode: record.ExitCode, Journal: "accepted", Serial: "accepted", JournalAttempts: 1, SerialAttempts: 1, ExpectedBytes: 500, WrittenBytes: 500}
+	frame := func(v HookDelivery) string { raw, _ := json.Marshal(v); return HookDeliveryPrefix + string(raw) + "\n" }
+	for _, status := range []string{"unavailable", "partial"} {
+		t.Run(status, func(t *testing.T) {
+			failed := accepted
+			failed.Serial = status
+			failed.SerialAttempts = 2
+			failed.WrittenBytes = 0
+			if status == "partial" {
+				failed.WrittenBytes = 3
+			}
+			legacy := ParseHookDeliveries([]byte(frame(accepted) + frame(failed)))
+			if len(legacy) != 2 || legacy[0].Serial != "accepted" || legacy[1].Serial != status {
+				t.Fatal("legacy failure erased or rewrote earlier acceptance")
+			}
+			v2 := accepted
+			v2.Version = 2
+			v2.Replay = &HookReplay{Status: status, Attempts: 1, ExpectedBytes: 500, WrittenBytes: failed.WrittenBytes}
+			parsed := ParseHookDeliveries([]byte(frame(accepted) + frame(v2)))
+			initial := accepted
+			initial.Version = 2
+			initial.Replay = &HookReplay{Status: "not_attempted"}
+			reordered := ParseHookDeliveries([]byte(frame(v2) + frame(initial)))
+			if len(reordered) != 1 || reordered[0].Replay.Status != status {
+				t.Fatal("older frame erased replay evidence")
+			}
+			if len(parsed) != 1 || parsed[0].Serial != "accepted" || parsed[0].WrittenBytes != 500 || parsed[0].Replay.Status != status {
+				t.Fatal("v2 conflated original delivery and replay")
+			}
+			c, _, _, _, _ := fixture(t)
+			var summary PrivateHookSnapshot
+			c.PrivateHookSnapshotLog = func(v PrivateHookSnapshot) { summary = v }
+			c.captureDeliverySnapshot(context.Background(), "unused", DiagnosticPoll{}, HookSnapshot{Deliveries: parsed})
+			if summary.SerialAccepted != 1 || summary.SerialUnavailable != 0 || summary.SerialPartial != 0 || summary.ReplayUnavailable+summary.ReplayPartial != 1 {
+				t.Fatal("snapshot counts pointed to the wrong stage")
+			}
+		})
+	}
+}
+
+func TestReplaySchemaRejectsUnknownDuplicateNullAndOverBudgetFields(t *testing.T) {
+	record := finalRecord(t)
+	v := HookDelivery{Version: 2, RecordID: HookRecordID(record), Phase: record.Phase, State: "finished", ExitCode: record.ExitCode, Journal: "accepted", Serial: "accepted", JournalAttempts: 1, SerialAttempts: 1, ExpectedBytes: 500, WrittenBytes: 500, Replay: &HookReplay{Status: "not_attempted"}}
+	raw, _ := json.Marshal(v)
+	if len(ParseHookDeliveries([]byte(HookDeliveryPrefix+string(raw)))) != 1 {
+		t.Fatal("initial v2 report rejected")
+	}
+	for _, bad := range []string{
+		strings.Replace(string(raw), `"status":"not_attempted"`, `"status":"synthetic-secret"`, 1),
+		strings.Replace(string(raw), `"attempts":0`, `"attempts":null`, 1),
+		strings.Replace(string(raw), `"attempts":0`, `"attempts":0,"attempts":0`, 1),
+		strings.Replace(string(raw), `"expectedBytes":0`, `"expectedBytes":0,"message":"synthetic-secret"`, 1),
+	} {
+		if len(ParseHookDeliveries([]byte(HookDeliveryPrefix+bad))) != 0 {
+			t.Fatal("malformed replay accepted")
+		}
+	}
+	v.SerialAttempts = 3
+	v.Replay = &HookReplay{Status: "unavailable", Attempts: 1, ExpectedBytes: 500}
+	if v.Valid() {
+		t.Fatal("replay exceeded shared three-attempt budget")
+	}
+}
+
 func TestRepeatedEarlyFramesCannotConsumeTheSnapshotCapBeforeFinalRecords(t *testing.T) {
 	record := finalRecord(t)
 	early := record

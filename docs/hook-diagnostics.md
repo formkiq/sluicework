@@ -1,6 +1,6 @@
 # Private Actions hook lifecycle diagnostics
 
-Actions overlay v13 adds diagnostics and the preinstalled-tools
+Actions overlay v14 adds diagnostics and the preinstalled-tools
 [GitHub-dispatched smoke fixture](../examples/actions-container-spot/smoke/README.md).
 The shell-only v6 image, ordinary runners, capability grants and deployment
 handoff remain unchanged. Bake a fresh Actions image and use its matching
@@ -71,10 +71,23 @@ the remaining VM deadline. On normal listener exit, half of that budget is reser
 to be replayed at the serial tail within that same budget; there is no sleep,
 EC2 ACK wait or extension to VM lifetime, termination or slot release.
 
-Each validated finished record has a canonical-JSON SHA-256 fingerprint. Fixed
+Each validated finished record has a canonical-JSON SHA-256 fingerprint. Fixed version-2
 `Sluicework hook delivery` reports contain that fingerprint, phase, finished
 state, exit code, `journal`/`serial` enums, destination attempt counts and
-expected/written serial byte counts. `accepted` means local kernel acceptance,
+expected/written serial byte counts. Serial `accepted` is sticky: once a complete
+write succeeds, a failed or partial shutdown replay cannot erase that history or
+its successful byte counts. A separate `replay` object records `status`,
+`attempts`, `expectedBytes` and `writtenBytes` for replay; `not_attempted` has zero
+counts. Original and replay attempts share the existing maximum of three.
+Snapshot summaries count serial history and replay outcomes separately. Counts
+are report rows rather than distinct writes; legacy snapshots may retain both
+an accepted report and a later failed report for the same fingerprint.
+
+The dispatcher accepts legacy v1 reports as well. It retains an earlier accepted
+report alongside a later failed legacy report, without inventing a replay label
+or rewriting either attempt. Attempt counters prevent reordered older frames
+from replacing newer replay evidence. Hook records remain version 2; delivery
+reports have their own version. `accepted` means local kernel acceptance,
 not durable journal storage or an EC2 console ACK. Reports go to the private VM
 journal and, only with opt-in, serial output. Delivery-report failure cannot
 replace the hook result. Confirm actual journal entries with
@@ -138,7 +151,7 @@ Active reads do not consume the post-termination budget. Retirement requests a
 prompt final read and a separate three-minute window with at most five reads,
 30-second spacing and at most 64 pending captures. Each API call has a two-second
 timeout and a pass has a five-second budget. Pending capture survives slot release.
-Deploy the updated queue service, matching dispatcher and fresh Actions v13 image
+Deploy the updated queue service, matching dispatcher and fresh Actions v14 image
 for this trial; keep all opt-ins off in deployments that do not request export.
 
 [AWS console output is buffered](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-unreachable-instance.html#instance-console-console-output),
@@ -175,6 +188,10 @@ cancellation and slot release.
 Run the normal Node/Go suites and `go test ./internal/awsspot` for the portable
 Python collector policy test. These tests require no live AWS or Docker daemon.
 
+The v13 source had a replay-status regression: a later partial/unavailable replay
+could overwrite earlier serial acceptance. Actions v14 fixes that issue and adds
+regressions for both outcomes and reordered/legacy reports.
+
 The reported Actions v12 trial passed the GitHub-dispatched AMD64 Spot workflow,
 including both Docker action types, exact exit 7, all three posts, authenticated
 artifact execution and cleanup. Its private collector retained an early
@@ -183,11 +200,13 @@ loss cannot be localized without VM-stage evidence. Current source fixes possibl
 loss paths (early quota exhaustion, marking discovery as delivery, ignored short
 writes and no independent retries); it does not prove the cause of that trial.
 
-Require a fresh Actions v13 image and matching dispatcher for the next approved
+Require a fresh Actions v14 image and matching dispatcher for the next approved
 App-dispatched AMD64 Spot smoke. Correlate each target finished record through
 journal entry, delivery report and EC2 snapshot. After termination, query the
 existing private logs for the complete v2 `run_container_step` record with
 `state: finished` and `exitCode: 7`, and a complete finished `cleanup_job` record.
+Require the `Sluicework private hook diagnostic` envelope's `record` fields;
+a delivery envelope's `report.version` is not the hook record version.
 Keep the artifact handoff/native-runtime verification and positive instance,
 volume and runner removal in that **same run**. Stage reports, aggregate counts
 or successful workflow execution alone do not qualify merge. Keep PR #6 draft.

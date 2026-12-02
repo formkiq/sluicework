@@ -68,6 +68,32 @@ class Policy(unittest.TestCase):
             self.assertEqual(collect(private, os.getuid(), set(range(128))), [])
 
 class DeliveryPolicy(unittest.TestCase):
+    def test_failed_shutdown_replay_preserves_prior_serial_acceptance(self):
+        for later in ('unavailable','partial'):
+            with self.subTest(replay=later):
+                journals=[];writes=[]
+                def serial(line):
+                    if line.startswith(b'Sluicework hook lifecycle '):
+                        writes.append(line)
+                        if len(writes)>1:return len(line)+1,0 if later=='unavailable' else 3
+                    return len(line)+1,len(line)+1
+                def journal(line):journals.append(line);return True
+                value=dict(record,phase='run_container_step',exitCode=7)
+                delivery=module['Delivery'](True,journal,serial)
+                delivery.pump([value]);delivery.pump([],final=True)
+                entry=next(iter(delivery.pending.values()))
+                self.assertEqual(entry['serial'],'accepted')
+                trace=json.loads([v for v in journals if v.startswith(b'Sluicework hook delivery ')][-1].split(b'Sluicework hook delivery ',1)[1])
+                self.assertEqual(trace['serial'],'accepted')
+                self.assertEqual(trace['exitCode'],7)
+                self.assertEqual(trace['version'],2)
+                self.assertEqual(trace['replay']['status'],later)
+                self.assertEqual(trace['replay']['attempts'],1)
+                self.assertEqual(trace['serialAttempts'],1)
+                self.assertEqual(trace['expectedBytes'],trace['writtenBytes'])
+                self.assertGreater(trace['expectedBytes'],0)
+                self.assertLess(trace['replay']['writtenBytes'],trace['replay']['expectedBytes'])
+
     def test_canonical_identity_and_nonblocking_native_journal_protocol(self):
         value=dict(record,phase='run_container_step',operation='inspect_exit',exitCode=7,reason='exit',signal=None,receivedSignal=None,elapsedMs=15)
         self.assertEqual(module['hashlib'].sha256(module['canonical'](value)).hexdigest(),'0f0c091d3ef480865afb35334300acda6a6a054b1e89b42ad9526c70a3dd9e16')
@@ -111,7 +137,7 @@ class DeliveryPolicy(unittest.TestCase):
         delivery.pump([record]);delivery.pump([]);delivery.pump([],final=True)
         entry=next(iter(delivery.pending.values()))
         self.assertEqual((entry['journal'],entry['serial']),('accepted','accepted'))
-        self.assertEqual((entry['ja'],entry['sa']),(2,3))
+        self.assertEqual((entry['ja'],entry['sa'],entry['replay']['attempts']),(2,2,1))
         traces=[json.loads(v.split(b'Sluicework hook delivery ',1)[1]) for v in journals if v.startswith(b'Sluicework hook delivery ')]
         self.assertEqual(traces[0]['serial'],'partial')
         self.assertEqual(traces[-1]['serial'],'accepted')

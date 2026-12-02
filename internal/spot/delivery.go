@@ -15,21 +15,47 @@ import (
 const HookDeliveryPrefix = "Sluicework hook delivery "
 
 type HookDelivery struct {
-	Version         int    `json:"version"`
-	RecordID        string `json:"recordId"`
-	Phase           string `json:"phase"`
-	State           string `json:"state"`
-	ExitCode        *int   `json:"exitCode"`
-	Journal         string `json:"journal"`
-	Serial          string `json:"serial"`
-	JournalAttempts int    `json:"journalAttempts"`
-	SerialAttempts  int    `json:"serialAttempts"`
-	ExpectedBytes   int    `json:"expectedBytes"`
-	WrittenBytes    int    `json:"writtenBytes"`
+	Replay          *HookReplay `json:"replay,omitempty"`
+	Version         int         `json:"version"`
+	RecordID        string      `json:"recordId"`
+	Phase           string      `json:"phase"`
+	State           string      `json:"state"`
+	ExitCode        *int        `json:"exitCode"`
+	Journal         string      `json:"journal"`
+	Serial          string      `json:"serial"`
+	JournalAttempts int         `json:"journalAttempts"`
+	SerialAttempts  int         `json:"serialAttempts"`
+	ExpectedBytes   int         `json:"expectedBytes"`
+	WrittenBytes    int         `json:"writtenBytes"`
+}
+
+type HookReplay struct {
+	Status        string `json:"status"`
+	Attempts      int    `json:"attempts"`
+	ExpectedBytes int    `json:"expectedBytes"`
+	WrittenBytes  int    `json:"writtenBytes"`
+}
+
+func validSerialResult(status string, attempts, expected, written int) bool {
+	if attempts < 0 || attempts > 3 || expected < 0 || expected > 4096 || written < 0 || written > expected {
+		return false
+	}
+	switch status {
+	case "accepted":
+		return attempts > 0 && expected > 0 && written == expected
+	case "partial":
+		return attempts > 0 && written > 0 && written < expected
+	case "unavailable":
+		return attempts > 0 && expected > 0 && written == 0
+	case "not_attempted", "pending", "disabled":
+		return attempts == 0 && expected == 0 && written == 0
+	default:
+		return false
+	}
 }
 
 func (v HookDelivery) Valid() bool {
-	if v.Version != 1 || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(v.RecordID) ||
+	if (v.Version != 1 && v.Version != 2) || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(v.RecordID) ||
 		!oneOf(v.Phase, "load_contract", "read_input", "invalid_input", "prepare_job", "run_script_step", "run_container_step", "cleanup_job") ||
 		v.State != "finished" || !validExit(v.ExitCode) || !oneOf(v.Journal, "pending", "accepted", "unavailable") ||
 		!oneOf(v.Serial, "disabled", "pending", "accepted", "partial", "unavailable") ||
@@ -40,16 +66,22 @@ func (v HookDelivery) Valid() bool {
 	if v.Journal != "pending" && v.JournalAttempts == 0 {
 		return false
 	}
-	switch v.Serial {
-	case "accepted":
-		return v.SerialAttempts > 0 && v.ExpectedBytes > 0 && v.WrittenBytes == v.ExpectedBytes
-	case "partial":
-		return v.SerialAttempts > 0 && v.WrittenBytes > 0 && v.WrittenBytes < v.ExpectedBytes
-	case "unavailable":
-		return v.SerialAttempts > 0 && v.ExpectedBytes > 0 && v.WrittenBytes == 0
-	default:
-		return v.SerialAttempts == 0 && v.ExpectedBytes == 0 && v.WrittenBytes == 0
+	attempts := v.SerialAttempts
+	if v.Version == 1 {
+		if v.Replay != nil {
+			return false
+		}
+	} else {
+		if v.Replay == nil || !oneOf(v.Replay.Status, "not_attempted", "accepted", "partial", "unavailable") ||
+			!validSerialResult(v.Replay.Status, v.Replay.Attempts, v.Replay.ExpectedBytes, v.Replay.WrittenBytes) {
+			return false
+		}
+		if v.Replay.Status == "accepted" && v.Serial != "accepted" {
+			return false
+		}
+		attempts += v.Replay.Attempts
 	}
+	return attempts <= 3 && validSerialResult(v.Serial, attempts, v.ExpectedBytes, v.WrittenBytes)
 }
 
 func strictDeliveryKeys(raw []byte) bool {
@@ -59,10 +91,11 @@ func strictDeliveryKeys(raw []byte) bool {
 		return false
 	}
 	seen := map[string]bool{}
+	version := 0
 	for d.More() {
 		token, err = d.Token()
 		key, ok := token.(string)
-		if err != nil || !ok || seen[key] || !oneOf(key, "version", "recordId", "phase", "state", "exitCode", "journal", "serial", "journalAttempts", "serialAttempts", "expectedBytes", "writtenBytes") {
+		if err != nil || !ok || seen[key] || !oneOf(key, "version", "recordId", "phase", "state", "exitCode", "journal", "serial", "journalAttempts", "serialAttempts", "expectedBytes", "writtenBytes", "replay") {
 			return false
 		}
 		seen[key] = true
@@ -70,21 +103,72 @@ func strictDeliveryKeys(raw []byte) bool {
 		if d.Decode(&value) != nil || key != "exitCode" && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 			return false
 		}
+		if key == "version" && json.Unmarshal(value, &version) != nil {
+			return false
+		}
+		if key == "replay" && !strictReplayKeys(value) {
+			return false
+		}
 	}
-	if _, err = d.Token(); err != nil || len(seen) != 11 {
+	if _, err = d.Token(); err != nil || !(version == 1 && len(seen) == 11 && !seen["replay"] || version == 2 && len(seen) == 12 && seen["replay"]) {
 		return false
 	}
 	var extra any
 	return d.Decode(&extra) == io.EOF
 }
 
+func strictReplayKeys(raw []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	token, err := d.Token()
+	if err != nil || token != json.Delim('{') {
+		return false
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		token, err = d.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || seen[key] || !oneOf(key, "status", "attempts", "expectedBytes", "writtenBytes") {
+			return false
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if d.Decode(&value) != nil || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			return false
+		}
+	}
+	if _, err = d.Token(); err != nil || len(seen) != 4 {
+		return false
+	}
+	var extra any
+	return d.Decode(&extra) == io.EOF
+}
+
+func laterDelivery(a, b HookDelivery) bool {
+	attempts := func(v HookDelivery) int {
+		n := v.SerialAttempts
+		if v.Replay != nil {
+			n += v.Replay.Attempts
+		}
+		return n
+	}
+	if attempts(a) != attempts(b) {
+		return attempts(a) > attempts(b)
+	}
+	if a.JournalAttempts != b.JournalAttempts {
+		return a.JournalAttempts > b.JournalAttempts
+	}
+	return a.Version >= b.Version
+}
+
 // Stage reports are observational, not authenticated hook completion records.
-// Keep only the latest valid report per record, with no raw console/errors.
+// Keep latest reports, retaining earlier acceptance if a legacy report later
+// regresses. Never rewrite a failed legacy attempt as an accepted attempt.
 func ParseHookDeliveries(console []byte) []HookDelivery {
 	if len(console) > 128*1024 {
 		console = console[len(console)-128*1024:]
 	}
 	latest := map[string]HookDelivery{}
+	accepted := map[string]HookDelivery{}
 	order := []string{}
 	for _, line := range bytes.Split(console, []byte{'\n'}) {
 		start := bytes.Index(line, []byte(HookDeliveryPrefix))
@@ -99,17 +183,41 @@ func ParseHookDeliveries(console []byte) []HookDelivery {
 		if json.Unmarshal(raw, &value) != nil || !value.Valid() {
 			continue
 		}
+		if previous, found := latest[value.RecordID]; found {
+			sameExit := previous.ExitCode == nil && value.ExitCode == nil || previous.ExitCode != nil && value.ExitCode != nil && *previous.ExitCode == *value.ExitCode
+			if previous.Phase != value.Phase || previous.State != value.State || !sameExit {
+				continue
+			}
+		}
 		if _, found := latest[value.RecordID]; !found {
 			if len(order) >= 128 {
 				continue
 			}
 			order = append(order, value.RecordID)
 		}
-		latest[value.RecordID] = value
+		if previous, found := latest[value.RecordID]; !found || laterDelivery(value, previous) {
+			latest[value.RecordID] = value
+		}
+		if value.Serial == "accepted" {
+			if prior, found := accepted[value.RecordID]; !found || laterDelivery(value, prior) {
+				accepted[value.RecordID] = value
+			}
+		}
 	}
+	critical := func(v HookDelivery) bool { return v.Phase == "cleanup_job" || v.ExitCode != nil && *v.ExitCode != 0 }
+	sort.SliceStable(order, func(i, j int) bool { return critical(latest[order[i]]) && !critical(latest[order[j]]) })
 	result := []HookDelivery{}
 	for _, id := range order {
+		if prior, found := accepted[id]; found && latest[id].Serial != "accepted" {
+			result = append(result, prior)
+			if len(result) == 128 {
+				break
+			}
+		}
 		result = append(result, latest[id])
+		if len(result) == 128 {
+			break
+		}
 	}
 	return result
 }
@@ -134,6 +242,9 @@ type HookSnapshot struct {
 	UpdatedAt      *int64
 }
 type PrivateHookSnapshot struct {
+	ReplayAccepted    int    `json:"reportedReplayAccepted"`
+	ReplayPartial     int    `json:"reportedReplayPartial"`
+	ReplayUnavailable int    `json:"reportedReplayUnavailable"`
 	HookFrames        int    `json:"hookFrames"`
 	DeliveryFrames    int    `json:"deliveryFrames"`
 	Truncated         bool   `json:"truncated"`
@@ -208,6 +319,16 @@ func (c *Controller) captureDeliverySnapshot(ctx context.Context, id string, cla
 		deliveries = append(deliveries, v)
 		if v.Journal == "accepted" {
 			summary.JournalAccepted++
+		}
+		if v.Replay != nil {
+			switch v.Replay.Status {
+			case "accepted":
+				summary.ReplayAccepted++
+			case "partial":
+				summary.ReplayPartial++
+			case "unavailable":
+				summary.ReplayUnavailable++
+			}
 		}
 		switch v.Serial {
 		case "accepted":
