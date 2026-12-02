@@ -72,7 +72,11 @@ write on this activation path. The optional serverless service enables a
 **keys-only** DynamoDB stream and a fleet-key-filtered mapping to the independent
 collector; fleet bodies and registration credentials never enter stream events.
 This wakes capture without waiting for the minute clock, including jobs that
-finish between its ticks. The minute clock remains a recovery mechanism.
+finish between its ticks. The minute clock remains a recovery mechanism. A fleet-read failure is a separate
+retry outcome, not an empty fleet: the invocation keeps retrying at two-second
+intervals within its existing 45-second budget. Cancellation ends the loop; a
+successful read confirming no active allocations ends it promptly. No console
+request is made without a successfully loaded and validated fleet receipt.
 
 The collector has its own concurrency reservation and 55-second Lambda timeout.
 It polls in a bounded 45-second invocation while allocations are active, with

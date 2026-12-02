@@ -8,7 +8,8 @@ jobs:
     runs-on: ${{ fromJSON(inputs.host == 'local' && format('["self-hosted","Linux","X64","{0}"]', inputs.machine_label) || '["ubuntu-24.04"]') }}
     timeout-minutes: 20
     container:
-      image: REVIEWED_SMOKE_IMAGE
+      image: REVIEWED_JOB_IMAGE
+REVIEWED_JOB_CREDENTIALS
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       EXECUTION_PLATFORM: ${{ inputs.local_platform }}

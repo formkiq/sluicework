@@ -3,15 +3,17 @@ import assert from 'node:assert/strict'
 import { mkdtemp, realpath, readFile, writeFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
+import { spawnSync } from 'node:child_process'
 import { prepareSmoke } from '../../../examples/actions-container-spot/prepare-smoke.mjs'
 import { verifyPosts } from '../../../examples/actions-container-spot/smoke/post-check/verify.mjs'
 const image = `example.invalid/approved/smoke@sha256:${'a'.repeat(64)}`
+const images = { jobImage: image, dockerfileBaseImage: image, actionImage: image, runtimeImage: image }
 test('smoke rendering pins all images, retains separate package fixture, and never overwrites', async t => {
   const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'sw-smoke-')));t.after(()=>rm(root,{recursive:true,force:true}))
-  await assert.rejects(prepareSmoke('example.invalid/image:latest',`${root}/bad`),/digest-pinned/)
-  await prepareSmoke(image,`${root}/fixture`)
+  await assert.rejects(prepareSmoke({ ...images, jobImage: 'example.invalid/image:latest' },`${root}/bad`),/digest-pinned/)
+  await prepareSmoke(images,`${root}/fixture`)
   for (const file of ['worker.fragment.yml','dockerfile-action/Dockerfile','image-action/action.yml','completion.fragment.yml']) {
-    const source=await readFile(`${root}/fixture/${file}`,'utf8');assert.ok(source.includes(image));assert.ok(!source.includes('REVIEWED_SMOKE_IMAGE'))
+    const source=await readFile(`${root}/fixture/${file}`,'utf8');assert.ok(source.includes(image));assert.ok(!source.includes('REVIEWED_'))
   }
   const worker=await readFile(`${root}/fixture/worker.fragment.yml`,'utf8')
   assert.ok(!/dnf install|apt-get|setup-node/.test(worker))
@@ -20,7 +22,34 @@ test('smoke rendering pins all images, retains separate package fixture, and nev
   assert.ok(worker.includes('continue-on-error: true')&&worker.includes('FAILURE_OUTCOME'))
   const dependency = await readFile('examples/actions-container-spot/job.fragment.yml','utf8')
   assert.ok(dependency.includes('dnf install') && dependency.includes('if-no-files-found: error') && !dependency.includes('.sluicework-bundle'))
-  await assert.rejects(prepareSmoke(image,`${root}/fixture`),/EEXIST/)
+  await assert.rejects(prepareSmoke(images,`${root}/fixture`),/EEXIST/)
+})
+test('private job credentials and all four pins are isolated to their intended fixture files', async t => {
+  const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'sw-private-smoke-')));t.after(()=>rm(root,{recursive:true,force:true}))
+  const pins = {
+    jobImage:`private.example.invalid/trial/job@sha256:${'a'.repeat(64)}`,
+    dockerfileBaseImage:`public.example.invalid/trial/base@sha256:${'b'.repeat(64)}`,
+    actionImage:`public.example.invalid/trial/action@sha256:${'c'.repeat(64)}`,
+    runtimeImage:`public.example.invalid/trial/runtime@sha256:${'d'.repeat(64)}`,
+    jobCredentials:true
+  }
+  await prepareSmoke(pins,`${root}/private`)
+  const worker=await readFile(`${root}/private/worker.fragment.yml`,'utf8')
+  assert.ok(worker.includes(pins.jobImage) && worker.includes('${{ secrets.SMOKE_REGISTRY_USERNAME }}') && worker.includes('${{ secrets.SMOKE_REGISTRY_PASSWORD }}'))
+  for (const [file,ref] of [['dockerfile-action/Dockerfile',pins.dockerfileBaseImage],['image-action/action.yml',pins.actionImage],['completion.fragment.yml',pins.runtimeImage]]) {
+    const text=await readFile(`${root}/private/${file}`,'utf8')
+    assert.ok(text.includes(ref) && !text.includes(pins.jobImage) && !text.includes('SMOKE_REGISTRY_'))
+  }
+  await prepareSmoke({...pins,jobCredentials:false},`${root}/anonymous`)
+  assert.ok(!(await readFile(`${root}/anonymous/worker.fragment.yml`,'utf8')).includes('\n      credentials:'))
+  for(const field of ['jobImage','dockerfileBaseImage','actionImage','runtimeImage']) {
+    await assert.rejects(prepareSmoke({...pins,[field]:'example.invalid/mutable:latest'},`${root}/bad-${field}`),/digest-pinned/)
+  }
+  await assert.rejects(prepareSmoke({...pins,password:'synthetic-secret'},`${root}/literal`),/Explicit/)
+  const args=['examples/actions-container-spot/prepare-smoke.mjs','--job-image',pins.jobImage,'--dockerfile-base-image',pins.dockerfileBaseImage,'--action-image',pins.actionImage,'--runtime-image',pins.runtimeImage,'--job-credentials','--output',`${root}/cli`]
+  const result=spawnSync(process.execPath,args,{encoding:'utf8'})
+  assert.equal(result.status,0,result.stderr)
+  assert.equal(await readFile(`${root}/cli/worker.fragment.yml`,'utf8'),worker)
 })
 test('post verifier requires every main/post action marker, including expected-failure cleanup',async t=>{
  const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'sw-post-')));t.after(()=>rm(root,{recursive:true,force:true}))

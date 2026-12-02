@@ -4,7 +4,7 @@
 steps:
   - name: Execute verified smoke artifact in a fresh pinned target runtime
     env:
-      SMOKE_IMAGE: REVIEWED_SMOKE_IMAGE
+      SMOKE_IMAGE: REVIEWED_RUNTIME_IMAGE
     shell: bash
     run: |
       set -euo pipefail

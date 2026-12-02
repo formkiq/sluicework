@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -55,7 +56,7 @@ func TestActiveCaptureCoversShortJobsDeduplicatesRecordsAndRetainsAfterCleanup(t
 	reader.records = []HookDiagnostic{one}
 	var logs []PrivateHookDiagnostic
 	c.PrivateHookLog = func(v PrivateHookDiagnostic) { logs = append(logs, v) }
-	if !c.pollDiagnostics(context.Background()) || len(logs) != 1 {
+	if c.pollDiagnostics(context.Background()) != diagnosticActiveFleet || len(logs) != 1 {
 		t.Fatal("no capture while running")
 	}
 	reader.records = []HookDiagnostic{one, two}
@@ -88,6 +89,63 @@ func TestActiveCaptureCoversShortJobsDeduplicatesRecordsAndRetainsAfterCleanup(t
 }
 
 type unavailableCheckpointStore struct{ Store }
+
+type transientDiagnosticReadStore struct {
+	Store
+	failures int
+}
+
+func (s *transientDiagnosticReadStore) Load(ctx context.Context) (State, error) {
+	if s.failures > 0 {
+		s.failures--
+		return State{}, context.DeadlineExceeded
+	}
+	return s.Store.Load(ctx)
+}
+func TestActiveCollectorRetriesTransientFirstReadWithinInvocation(t *testing.T) {
+	c, store, base, _, now := fixture(t)
+	a := Allocation{State: "booting", InstanceID: "i-00000000000000001", Spec: LaunchSpec{Job: job("retry-read", "org/one"), HookDiagnosticsConsole: true, Expires: now.Add(time.Hour)}}
+	store.s.Allocations = map[string]Allocation{"retry-read": a}
+	if err := c.update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	reader := &diagnosticFakeCloud{fakeCloud: base}
+	c.Cloud = reader
+	c.Store = &transientDiagnosticReadStore{Store: store, failures: 1}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	// A console request ends the test invocation; no VM or teardown is involved.
+	c.PrivateHookCaptureLog = func(PrivateHookCapture) { cancel() }
+	c.RunDiagnostics(ctx)
+	if reader.calls != 1 {
+		t.Fatal("transient state timeout ended capture before a console request", reader.calls)
+	}
+}
+
+func TestCollectorReadRetriesRespectCancellationAndConfirmedIdle(t *testing.T) {
+	for _, unavailable := range []bool{false, true} {
+		t.Run(fmt.Sprint("unavailable=", unavailable), func(t *testing.T) {
+			c, store, base, _, _ := fixture(t)
+			reader := &diagnosticFakeCloud{fakeCloud: base}
+			c.Cloud = reader
+			if unavailable {
+				c.Store = &transientDiagnosticReadStore{Store: store, failures: 100}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			c.RunDiagnostics(ctx)
+			if reader.calls != 0 {
+				t.Fatal("read error or empty fleet issued a console request")
+			}
+			if unavailable && ctx.Err() == nil {
+				t.Fatal("read error was treated as an idle fleet")
+			}
+			if !unavailable && ctx.Err() != nil {
+				t.Fatal("confirmed idle fleet kept retrying")
+			}
+		})
+	}
+}
 
 func TestMissingFinalSaveStillBoundsPostCaptureAfterSlotRelease(t *testing.T) {
 	c, store, base, _, now := fixture(t)

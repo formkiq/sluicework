@@ -7,10 +7,10 @@ Hosted fallback results must be reported separately and do not count as Spot.
 No script here creates AWS resources, registers a runner, publishes an image or
 changes a policy automatically.
 
-## Prepare the pinned fixture image
+## Prepare the pinned fixture images
 
 On an approved native AMD64 builder, select a reviewed AL2023 **digest** as
-`BASE_IMAGE` and a private registry destination as `IMAGE_TAG`. Build from this
+`BASE_IMAGE` and an explicitly approved registry destination as `IMAGE_TAG`. Build from this
 folder using `image.Dockerfile`; its one-time package installation is outside the
 smoke job. The image contains gcc/binutils, git, Node 22, curl, tar/gzip, plus the
 synthetic action main/post entrypoints. Validate the architecture and tools in a
@@ -29,12 +29,48 @@ docker run --rm --network=none --entrypoint /bin/sh "$IMAGE_TAG" -c \
   'test "$(uname -m)" = x86_64; for x in gcc readelf git node curl tar gzip grep ldd uname sh; do command -v "$x" || exit 1; done'
 ```
 
-Use `../prepare-smoke.mjs IMAGE@sha256:DIGEST /absolute/new/output` to render the
-reviewed immutable image into the job, image action, local Dockerfile and hosted
-completion fragments. It refuses mutable references and existing output paths.
-Copy the rendered action/post-check folders to this same relative location in
-the **private trial checkout**, commit/review them there and keep real registry
-references out of public upstream examples.
+Use four separately reviewed native AMD64 digest references:
+
+| Reference | Required contents and access |
+| --- | --- |
+| `JOB_IMAGE` | The preinstalled-toolchain image built above; may be private. |
+| `DOCKERFILE_BASE_IMAGE` | An anonymously pullable native Linux image with `/bin/sh`, `uname` and Node.js 22+ for the post script; the action copies its own main/post scripts into this base. |
+| `ACTION_IMAGE` | An anonymously pullable native Linux image with `/bin/sh`, `uname`, Node.js 22+, and `/entrypoint.sh` and `/post.sh` from this fixture. The recipe above can also build this image, published only to an approved anonymous destination. |
+| `RUNTIME_IMAGE` | An anonymously pullable pinned AL2023 runtime compatible with the compiled artifact. The fresh completion container executes the exact verified binary here. |
+
+Action and runtime references may share an approved anonymous digest where their
+contents meet these requirements. They must not rely on the job image's login.
+The Dockerfile build path intentionally does not support private-base registry
+authentication; digest-image actions and hosted completion also receive no job
+pull credentials. Verify all three anonymous references from an uncredentialed
+Docker configuration on the approved builder before the trial.
+
+For a private job image, create the GitHub secrets `SMOKE_REGISTRY_USERNAME` and
+`SMOKE_REGISTRY_PASSWORD` on the trusted worker repository or its existing
+approved environment. Use a dedicated read-only pull credential for the job
+image's registry. Do not put its value in source, command arguments, renderer
+input, action build contexts or logs. The `--job-credentials` flag renders only
+GitHub secret references under `jobs.build.container.credentials`; the runner's
+existing temporary registry login performs the pull. Leave this flag off for an
+anonymous job image.
+
+Render the reviewed pins into a new private directory:
+
+```bash
+node ../prepare-smoke.mjs \
+  --job-image "$JOB_IMAGE" \
+  --dockerfile-base-image "$DOCKERFILE_BASE_IMAGE" \
+  --action-image "$ACTION_IMAGE" \
+  --runtime-image "$RUNTIME_IMAGE" \
+  --job-credentials \
+  --output "$NEW_ABSOLUTE_OUTPUT"
+```
+
+The command requires all four digest pins and refuses mutable references,
+literal credential fields, unexpected flags and existing output paths. It does
+not test registry reachability or publish images. Copy the rendered action and
+post-check folders to the same relative location in the **private trial checkout**,
+commit/review them there, and keep real registry references out of public examples.
 
 ## Dispatch through existing trust gates
 

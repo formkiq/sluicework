@@ -175,13 +175,18 @@ Actions v12 emits strict v2 lifecycle records with primary operation/result and
 independent cleanup operation/result. The dispatcher starts opt-in capture from
 the active instance receipt. An optional keys-only DynamoDB stream wakes the
 independent serverless collector promptly; active polling covers jobs shorter
-than the minute clock interval. Per-record deduplication retains validated data
+than the minute clock interval. Transient fleet-read failures retry within the collector's existing 45-second
+budget rather than ending active collection. Per-record deduplication retains validated data
 in existing private logs, with a separate bounded post-termination retry. Raw
 inputs/credentials never enter records or stream events. VM-local remains the
 default. See [hook diagnostics](hook-diagnostics.md).
 
 The [preinstalled-tools smoke](../examples/actions-container-spot/smoke/README.md)
-now bundles to a visible directory and makes an empty upload fail. Its earlier
+now bundles to a visible directory and makes an empty upload fail. Its renderer
+requires separate digest pins for the job image, Dockerfile base, digest-image
+action and completion runtime. Optional job credentials are fixed GitHub secret
+references; action/base/runtime pulls must work anonymously and do not inherit
+that login. See the smoke README for the named renderer flags and secret setup. Its earlier
 upload is insufficient: final worker success, including all posts, must gate the
 selected-worker/source/artifact-ID/ZIP-digest/native-target verification and
 execution of the exact binary in a fresh pinned runtime. Require the expected

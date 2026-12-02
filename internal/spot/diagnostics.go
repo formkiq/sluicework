@@ -334,10 +334,19 @@ func (c *Controller) checkpointDiagnostic(ctx context.Context, id string, claim 
 	}
 	return false
 }
-func (c *Controller) pollDiagnostics(ctx context.Context) bool {
+
+type diagnosticPollOutcome uint8
+
+const (
+	diagnosticIdle diagnosticPollOutcome = iota
+	diagnosticActiveFleet
+	diagnosticReadUnavailable
+)
+
+func (c *Controller) pollDiagnostics(ctx context.Context) diagnosticPollOutcome {
 	cloud, ok := c.Cloud.(diagnosticCloud)
 	if !ok {
-		return false
+		return diagnosticIdle
 	}
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -345,7 +354,7 @@ func (c *Controller) pollDiagnostics(ctx context.Context) bool {
 	state, err := c.Store.Load(read)
 	finish()
 	if err != nil {
-		return false
+		return diagnosticReadUnavailable
 	}
 	active := false
 	for id, p := range state.DiagnosticPolls {
@@ -416,7 +425,10 @@ func (c *Controller) pollDiagnostics(ctx context.Context) bool {
 			c.PrivateHookCaptureLog(PrivateHookCapture{Version: 1, AllocationID: p.AllocationID, Status: status, Attempt: p.Attempts, Records: count})
 		}
 	}
-	return active
+	if active {
+		return diagnosticActiveFleet
+	}
+	return diagnosticIdle
 }
 
 // CaptureDiagnostics is a separate maintenance path, never called by retirement
@@ -429,7 +441,12 @@ func (c *Controller) CaptureDiagnostics(ctx context.Context) { c.pollDiagnostics
 func (c *Controller) RunDiagnostics(ctx context.Context) {
 	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	for c.pollDiagnostics(bounded) {
+	for bounded.Err() == nil {
+		// A failed read says nothing about whether work is active. Retry without
+		// exposing raw store errors, within this invocation's existing deadline.
+		if c.pollDiagnostics(bounded) == diagnosticIdle {
+			return
+		}
 		timer := time.NewTimer(2 * time.Second)
 		select {
 		case <-bounded.Done():
