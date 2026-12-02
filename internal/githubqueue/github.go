@@ -86,6 +86,7 @@ type repoName struct {
 	Private  bool   `json:"private"`
 }
 type workflowRun struct {
+	Updated        time.Time             `json:"updated_at"`
 	Created        time.Time             `json:"created_at"`
 	ID             int64                 `json:"id"`
 	Attempt        int                   `json:"run_attempt"`
@@ -212,19 +213,29 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 					continue
 				}
 				var found *artifact
+				duplicate := false
 				for i := range list.Artifacts {
 					a := &list.Artifacts[i]
 					if a.Name != fmt.Sprintf("sluicework-request-%d", run.Attempt) {
 						continue
 					}
 					if found != nil {
-						found = nil
+						duplicate = true
 						break
 					}
 					found = a
 				}
-				if found == nil {
+				if duplicate {
 					p.seen[key] = true
+					continue
+				}
+				if found == nil {
+					// The completed-run listing can become visible before its
+					// request artifact. Do not poison the negative cache while
+					// this terminal run is inside its visibility grace period.
+					if !p.retryMissingRequestArtifact(run) {
+						p.seen[key] = true
+					}
 					continue
 				}
 				if found.Expired || found.ID <= 0 || found.Run.ID != run.ID || found.Run.SHA != run.SHA || found.Size <= 0 || found.Size > 32768 || found.Created.IsZero() {
@@ -289,6 +300,19 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 }
 func validPlacement(s string) bool {
 	return s == "prefer-local" || s == "local-only" || s == "cloud-only"
+}
+
+// Bound missing-artifact retries to the terminal run's GitHub timestamp, not
+// the first poll/process start: serverless cold starts must not renew the window.
+const requestArtifactVisibilityWindow = 30 * time.Minute
+
+func (p *Peer) retryMissingRequestArtifact(run workflowRun) bool {
+	anchor := run.Updated
+	if anchor.IsZero() {
+		anchor = run.Created
+	}
+	now := p.now()
+	return !anchor.IsZero() && !anchor.After(now.Add(30*time.Second)) && now.Before(anchor.Add(requestArtifactVisibilityWindow))
 }
 
 // Read the ordinary filtered scan and a bounded recent unfiltered repository

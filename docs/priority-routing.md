@@ -64,6 +64,15 @@ durable store. Provider-requested backoff still stops further API calls. A busy
 repository can exceed the bounded recent window; the ordinary paginated scan
 remains in place and retries on later ticks.
 
+A completed coordinator can become visible before its request artifact. Missing
+request artifacts remain eligible for retry for 30 minutes from the run's
+`updated_at` timestamp (`created_at` for older payloads without it). The deadline
+comes from GitHub metadata, so restarting the dispatcher does not renew it.
+Unknown or implausibly future timestamps cannot open a retry window. Once a
+missing artifact is observed after the deadline, it is negatively cached for the
+current peer lifetime. Duplicate request artifacts and invalid metadata remain
+rejected; all existing source, required-check and artifact authentication applies.
+
 ## Admin controls
 
 After installing a version 3 workflow integration, open **Actions runners →
