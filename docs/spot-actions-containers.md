@@ -3,7 +3,7 @@
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
 `codex/docker-image-identity-fix`. The shell profile retains its reviewed v6
-image; this Actions overlay requires v9. The original shell-only trial branch remains unchanged.
+image; this Actions overlay requires v10. The original shell-only trial branch remains unchanged.
 The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
 that GitHub's three container modes have passed real Spot workflows. Record
 independent results for each mode before enabling it for production.
@@ -163,10 +163,24 @@ responses and fails on any index-update error before installing packages. Linux 
 must rerun the actual fixture; production bake/assets and isolation assertions
 are not changed by this test-only refresh.
 
-Rebuild Actions v9 with its matching dispatcher and retest Dockerfile main/post,
-the digest-pinned image action, nonzero exits and verified artifact handoff on
-native AMD64 Spot before merge. The shell v6 image remains unchanged. Source
-publication neither bakes an AMI nor changes private fleet configuration.
+### v10 interruption diagnostics and GitHub smoke
+
+The reported v9 Docker actions passed when hooks were invoked directly on Spot.
+Both GitHub-dispatched trials stopped during dependency installation; the cause
+remains undetermined. Direct hooks do not qualify GitHub's main/post path.
+
+Actions v10 adds bounded private lifecycle records with phase, elapsed time,
+exit/signal/cancellation reason and independent cleanup result. Cleanup failures
+preserve the original failure. VM-local is the default; trusted opt-in console
+export and bounded dispatcher retrieval retain validated status in private logs,
+with no raw inputs or credentials. See [hook diagnostics](hook-diagnostics.md).
+
+The new [preinstalled-tools smoke](../examples/actions-container-spot/smoke/README.md)
+uses reviewed digest-pinned images, checks main/post markers and nonzero exits,
+and keeps the existing authenticated artifact handoff. Dependency installation
+remains separate coverage. Rebuild Actions v10 with its matching dispatcher and
+run that smoke through GitHub on native AMD64 Spot before merge. The shell v6
+image remains unchanged; no live fleet is activated by source publication.
 
 The v4 shared probe uses `COPY --chmod=0555 probe /probe` because writing the
 binary into a new build context does not preserve its executable mode. The
@@ -187,7 +201,7 @@ PATH, explicit manually supervised rootless mode (`CgroupDriver=none` on v2
 cgroups), bounded readiness retry and private/redacted startup diagnostics.
 It does not enable a user service manager or change credential/metadata isolation.
 
-Bake a fresh stock Ubuntu AMD64 Actions v9 image with its matching dispatcher,
+Bake a fresh stock Ubuntu AMD64 Actions v10 image with its matching dispatcher,
 retaining the unchanged shell v6 recipe/image. With the shell trial reported
 passing, retest job containers, job-network services and Docker actions; recheck
 host services for regression. The actual job-identity scratch container and
@@ -195,13 +209,13 @@ tool-cache, hyphenated-input and local Dockerfile main/post probes must succeed
 before the listener connects. Record
 cgroup/storage diagnostics, selected worker, source/digest/target handoff and
 positive VM/volume/registration cleanup. Hosted fallback does not qualify Spot.
-Do not retrofit v9 overlay files into an existing allocation. Rebuild the AMI and
+Do not retrofit v10 overlay files into an existing allocation. Rebuild the AMI and
 deploy its matching dispatcher/configuration together; pause Actions admission
 and positively reconcile unstarted older Actions allocations first. Ordinary
 and shell-only image requirements remain unchanged.
 
 Bake an account-owned AMI with only its disposable EBS root, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v9`, and configure
+`sluicework:image-version=ubuntu24.04-docker29.10.1-actions-v10`, and configure
 `ContainerImageId` in the reviewed optional Spot template. This scopes launch
 permission to that exact additional image and the existing `c6i.large` type.
 Keep AMI/network/account values in private deployment configuration. Add the
@@ -213,7 +227,7 @@ following infrastructure fragment there, retaining existing native/shell images:
     "id": "ami-00000000000000004",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-actions-v9"
+    "version": "ubuntu24.04-docker29.10.1-actions-v10"
   },
   "volumeGiB": 32
 }

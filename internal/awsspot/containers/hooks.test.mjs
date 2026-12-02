@@ -312,3 +312,20 @@ test('local Dockerfile actions reject parent traversal, symlinks and paths outsi
     assert.equal(calls.length, 0, 'Invalid Dockerfile paths must not reach Docker')
   })
 })
+
+test('action cleanup cannot mask the original nonzero exit; cleanup-only failure still fails', async t => {
+  const f = await fixture(t, ['docker-action-v1'])
+  f.fake.exitCode = 7
+  f.fake.broken = args => args[0] === 'rm'
+  await assert.rejects(f.hooks.action({ image, entryPoint: '/main' }), e => e.code === 7)
+  assert.equal(f.hooks.cleanupOutcome.status, 'failed')
+  assert.equal(f.hooks.cleanupOutcome.exitCode, 125)
+  f.fake.exitCode = 0
+  await assert.rejects(f.hooks.action({ image, entryPoint: '/main' }), e => e.code === 125)
+})
+test('failed preparation preserves the service failure when cleanup also fails', async t => {
+  const f = await fixture(t, ['docker-service-v1'])
+  f.fake.health = 'unhealthy'; f.fake.broken = args => args[0] === 'ps'
+  await assert.rejects(f.hooks.prepare({ services: [{ image }] }), /health check failed/)
+  assert.equal(f.hooks.cleanupOutcome.status, 'failed')
+})

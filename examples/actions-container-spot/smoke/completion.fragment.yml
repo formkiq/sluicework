@@ -1,0 +1,15 @@
+# Append after existing App-owned completion authenticates selected worker,
+# final worker success (including post verifier), source, artifact ID, ZIP digest,
+# bundle manifest and native target. Never derive VERIFIED_BUNDLE from inputs.
+steps:
+  - name: Execute verified smoke artifact in a fresh pinned target runtime
+    env:
+      SMOKE_IMAGE: REVIEWED_SMOKE_IMAGE
+    shell: bash
+    run: |
+      set -euo pipefail
+      test "$(uname -m)" = x86_64
+      test -f "$VERIFIED_BUNDLE/dist/bootstrap"
+      docker run --rm --network=none \
+        --mount "type=bind,src=$VERIFIED_BUNDLE/dist,dst=/verified,readonly" \
+        --entrypoint /verified/bootstrap "$SMOKE_IMAGE"

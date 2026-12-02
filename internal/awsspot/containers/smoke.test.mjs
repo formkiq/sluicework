@@ -1,0 +1,41 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, realpath, readFile, writeFile, rm } from 'node:fs/promises'
+import path from 'node:path'
+import os from 'node:os'
+import { prepareSmoke } from '../../../examples/actions-container-spot/prepare-smoke.mjs'
+import { verifyPosts } from '../../../examples/actions-container-spot/smoke/post-check/verify.mjs'
+const image = `example.invalid/approved/smoke@sha256:${'a'.repeat(64)}`
+test('smoke rendering pins all images, retains separate package fixture, and never overwrites', async t => {
+  const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'sw-smoke-')));t.after(()=>rm(root,{recursive:true,force:true}))
+  await assert.rejects(prepareSmoke('example.invalid/image:latest',`${root}/bad`),/digest-pinned/)
+  await prepareSmoke(image,`${root}/fixture`)
+  for (const file of ['worker.fragment.yml','dockerfile-action/Dockerfile','image-action/action.yml','completion.fragment.yml']) {
+    const source=await readFile(`${root}/fixture/${file}`,'utf8');assert.ok(source.includes(image));assert.ok(!source.includes('REVIEWED_SMOKE_IMAGE'))
+  }
+  const worker=await readFile(`${root}/fixture/worker.fragment.yml`,'utf8')
+  assert.ok(!/dnf install|apt-get|setup-node/.test(worker))
+  assert.ok(worker.indexOf('Register the last post-job verifier')<worker.indexOf('id: dockerfile'))
+  assert.ok(worker.includes('continue-on-error: true')&&worker.includes('FAILURE_OUTCOME'))
+  assert.ok((await readFile('examples/actions-container-spot/job.fragment.yml','utf8')).includes('dnf install'))
+  await assert.rejects(prepareSmoke(image,`${root}/fixture`),/EEXIST/)
+})
+test('post verifier requires every main/post action marker, including expected-failure cleanup',async t=>{
+ const root=await realpath(await mkdtemp(path.join(os.tmpdir(),'sw-post-')));t.after(()=>rm(root,{recursive:true,force:true}))
+ const write=ids=>writeFile(`${root}/smoke-action-post.jsonl`,ids.map(id=>JSON.stringify({id,post:true})).join('\n')+'\n')
+ await write(['dockerfile-success','image-success']);await assert.rejects(verifyPosts(root),/incomplete/)
+ await write(['dockerfile-success','image-success','dockerfile-failure']);await verifyPosts(root)
+ await write(['dockerfile-success','image-success','image-success']);await assert.rejects(verifyPosts(root),/incomplete/)
+})
+
+test('console IAM is opt-in and constrained to fleet-tagged instance ARNs',async()=>{
+ const template=JSON.parse(await readFile('infrastructure/priority-queue/spot.json','utf8'))
+ assert.equal(template.Parameters.HookDiagnosticsConsole.Default,'false')
+ const statements=Object.values(template.Resources).flatMap(r=>r.Properties?.PolicyDocument?.Statement||[])
+ const entry=statements.find(s=>s['Fn::If']?.[0]==='HookConsoleEnabled')
+ assert.ok(entry)
+ const policy=entry['Fn::If'][1]
+ assert.deepEqual(policy.Action,['ec2:GetConsoleOutput'])
+ assert.ok(policy.Resource['Fn::Sub'].endsWith(':instance/*'))
+ assert.deepEqual(policy.Condition.StringEquals['ec2:ResourceTag/sluicework:backend'],{Ref:'BackendId'})
+})

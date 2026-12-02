@@ -1,0 +1,19 @@
+name: Preinstalled digest image smoke action
+description: Synthetic native main/post action for the reviewed smoke trial
+inputs:
+  message:
+    description: Fixed synthetic proof marker
+    required: true
+  fail:
+    description: Return the expected nonzero main exit
+    default: 'false'
+outputs:
+  result:
+    description: Synthetic marker returned through GITHUB_OUTPUT
+runs:
+  using: docker
+  image: docker://REVIEWED_SMOKE_IMAGE
+  args:
+    - ${{ inputs.message }}
+    - ${{ inputs.fail }}
+  post-entrypoint: /post.sh

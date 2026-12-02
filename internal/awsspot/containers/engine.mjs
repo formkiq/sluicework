@@ -3,23 +3,47 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { failureDetails, signals } from './diagnostics.mjs'
 import { contract, dockerfilePath, environment, externals, mounts, options, pinnedImage, ports, requireThat, runnerArguments, safePath, strings, text, translate, work } from './policy.mjs'
 
 const labelKey = 'io.sluicework.container-job'
 export class CommandFailure extends Error {
-  constructor(code) { super(`Container command failed (exit ${code})`); this.code = code || 1 }
+  constructor(code, { reason = 'exit', signal = null, exitCode = code } = {}) {
+    super('Container command failed')
+    this.code = code || 125; this.exitCode = exitCode; this.reason = reason; this.signal = signal
+    this.cleanupOutcome = { status: 'not_requested' }
+  }
 }
-export async function dockerCommand(args, { input, stream = false, timeout = 180000, config, signal } = {}) {
+export async function dockerCommand(args, { input, stream = false, timeout = 180000, config, signal, spawnProcess = spawn, killGraceMs = 2000 } = {}) {
   // Do not inherit workflow-controlled Docker endpoints, contexts, auth or helpers.
   const env = { HOME: '/home/runner', PATH: '/usr/bin:/bin', DOCKER_HOST: 'unix:///run/sluicework-docker/docker.sock', DOCKER_CONFIG: config || '/home/runner/.sluicework-no-registry-auth' }
   return await new Promise((resolve, reject) => {
-    const child = spawn('/usr/bin/docker', args, { env, stdio: ['pipe', 'pipe', 'pipe'], signal })
-    let output = '', overflow = false
-    child.stdout.on('data', chunk => { if (stream) process.stdout.write(chunk); else { output += chunk; if (output.length > 1048576) { overflow = true; child.kill('SIGKILL') } } })
+    let child
+    try { child = spawnProcess('/usr/bin/docker', args, { env, stdio: ['pipe', 'pipe', 'pipe'], signal }) }
+    catch { reject(new CommandFailure(125, { reason: 'spawn', exitCode: null })); return }
+    let output = '', reason = null, hardKill
+    const terminate = why => {
+      if (!reason) reason = why
+      child.kill('SIGTERM')
+      hardKill ||= setTimeout(() => child.kill('SIGKILL'), killGraceMs)
+    }
+    child.stdout.on('data', chunk => {
+      if (stream) process.stdout.write(chunk)
+      else { output += chunk; if (Buffer.byteLength(output) > 1048576) { output = ''; terminate('overflow') } }
+    })
     child.stderr.on('data', chunk => { if (stream) process.stderr.write(chunk) })
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeout)
-    child.on('error', err => { clearTimeout(timer); reject(err.name === 'AbortError' ? new CommandFailure(130) : new Error('Cannot start private Docker client')) })
-    child.on('close', (code, sig) => { clearTimeout(timer); if (code || sig || overflow) reject(new CommandFailure(code || 125)); else resolve(output.trim()) })
+    const timer = setTimeout(() => terminate('timeout'), timeout)
+    child.on('error', error => {
+      // Abort emits 'error' before 'close'. Reap the client before cleanup starts.
+      if (error.name === 'AbortError') terminate('aborted')
+      else { reason ||= 'spawn' }
+    })
+    child.on('close', (code, sig) => {
+      clearTimeout(timer); clearTimeout(hardKill)
+      if (reason || code || sig) reject(new CommandFailure(reason === 'aborted' ? 130 : reason === 'spawn' ? 125 : code || (signals[sig] ? 128 + signals[sig] : 125),
+        { reason: reason || (sig ? 'signal' : 'exit'), signal: Object.hasOwn(signals, sig) ? sig : null, exitCode: code }))
+      else resolve(output.trim())
+    })
     child.stdin.on('error', () => {})
     child.stdin.end(input)
   })
@@ -52,10 +76,11 @@ export class Hooks {
     requireThat(registry === canonical(host), 'Registry credentials do not match the pinned image')
     text(username, 'registry username', 512); text(password, 'registry password', 16384)
     const config = await mkdtemp(path.join(os.tmpdir(), 'sw-registry-'))
+    let failed = false
     try {
       await this.call(['login', '--username', username, '--password-stdin', registry], { input: `${password}\n`, config })
       await this.call(['pull', '--platform=linux/amd64', c.image], { config })
-    } finally { await rm(config, { recursive: true, force: true }) }
+    } catch (error) { failed = true; throw error } finally { await this.cleanupAfter(() => rm(config, { recursive: true, force: true }), failed) }
   }
   async image(c) {
     if (c.dockerfile) {
@@ -142,7 +167,7 @@ export class Hooks {
         context.container = { id: state.job, network: this.network }
       }
       return { state, context, isAlpine }
-    } catch (error) { await this.cleanup(); throw error }
+    } catch (error) { await this.cleanupAfter(() => this.cleanup(), true); throw error }
   }
   async script(args, state) {
     this.need('docker-job-v1')
@@ -173,27 +198,36 @@ export class Hooks {
     // Docker-only action jobs do not invoke prepare_job.
     const networks = await this.call(['network', 'ls', '--quiet', '--filter', `label=${this.filter}`])
     if (!networks) await this.call(['network', 'create', '--driver=bridge', '--label', this.filter, this.network])
-    let id
+    let id, failed = false
     try {
       id = await this.create(plan, 'action', null, false)
       await this.call(['start', '--attach', id], { stream: true, timeout: 10800000 })
       const data = await this.inspect('container', id)
       if (data.State?.ExitCode !== 0) throw new CommandFailure(data.State?.ExitCode || 1)
       return { state: state || { version: 1, owner: this.owner } }
-    } finally {
+    } catch (error) { failed = true; throw error } finally {
+      await this.cleanupAfter(async () => {
       if (id) { await this.inspect('container', id, { signal: undefined, timeout: 15000 }); await this.call(['rm', '--force', '--volumes', id], { signal: undefined, timeout: 15000 }) }
       // A container-action-only job has no cleanup_job hook. Remove its network.
       if (!state?.network) await this.cleanup()
+      }, failed)
     }
   }
-  async cleanup() {
+  async cleanupAfter(action, preserve = false) {
+    this.cleanupOutcome = { status: 'running', reason: 'pending' }
+    try { await this.onCleanup?.(this.cleanupOutcome) } catch {}
+    try { const result = await action(); this.cleanupOutcome = { status: 'succeeded', reason: 'success' }; return result }
+    catch (error) { this.cleanupOutcome = { status: 'failed', ...failureDetails(error) }; if (!preserve) throw error }
+  }
+  async cleanup() { return await this.cleanupAfter(() => this.removeResources()) }
+  async removeResources() {
     // Labels permit cleanup after partial prepare and repeated calls, independent
     // of response state. No global prune and no resources from another job.
     const settings = { signal: undefined, timeout: 15000 }
     const ids = (await this.call(['ps', '--all', '--quiet', '--no-trunc', '--filter', `label=${this.filter}`], settings)).split(/\s+/).filter(Boolean)
     for (const id of ids) {
       const data = await this.inspect('container', id, settings)
-      if (data.Config?.Labels?.['io.sluicework.container-role'] === 'service') await this.call(['logs', '--tail', '80', id], { ...settings, stream: true }).catch(() => {})
+      // Lifecycle diagnostics never copy service output or environment values.
       await this.call(['rm', '--force', '--volumes', id], settings)
     }
     const networks = (await this.call(['network', 'ls', '--quiet', '--no-trunc', '--filter', `label=${this.filter}`], settings)).split(/\s+/).filter(Boolean)

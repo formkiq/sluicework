@@ -35,7 +35,7 @@ func TestContainerOverlayMatchesImageRecipeAndPreservesShellAssets(t *testing.T)
 	if out, err := exec.Command(python, "../../infrastructure/spot-docker-image/install-container-overlay.py", "--output", directory).CombinedOutput(); err != nil {
 		t.Fatal(string(out), err)
 	}
-	for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py", "shell-probe.py", "worker-launch.c"} {
+	for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py", "shell-probe.py", "worker-launch.c", "diagnostics.mjs", "collect.py", "listen.py"} {
 		installed, err := os.ReadFile(filepath.Join(directory, name))
 		if err != nil || !bytes.Equal(installed, assets[name]) {
 			t.Fatal("image and dispatcher asset digests differ", name, err)
@@ -54,5 +54,15 @@ func TestContainerOverlayMatchesImageRecipeAndPreservesShellAssets(t *testing.T)
 	// Dispatcher still schedules the independent shutdown deadline for this image.
 	if !strings.Contains(script, "shutdown -h") {
 		t.Fatal("missing independent shutdown")
+	}
+}
+
+func TestContainerDiagnosticCollectorWithoutHostPrivileges(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	if output, err := exec.Command(python, "-B", "testdata/container-diagnostics.py").CombinedOutput(); err != nil {
+		t.Fatalf("private collector policy: %v\n%s", err, output)
 	}
 }

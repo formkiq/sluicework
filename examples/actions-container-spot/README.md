@@ -58,3 +58,12 @@ Share only commit/profile/mode, pass/fail per scenario and a small sanitized
 reproducer. Real registry digests may be shared only when the operator intends
 those images to be public. Keep raw queue records, accounts, infrastructure IDs,
 App grants, credentials, operational endpoints and screenshots private.
+
+## Short GitHub smoke with preinstalled tools
+
+Use [smoke/README.md](smoke/README.md) to prepare a separate digest-pinned smoke
+job/coordinator and post verifier. It performs no dependency installation during
+the trial and verifies the full GitHub action/handoff path. Keep the original
+`job.fragment.yml` package-install coverage separate. Actions v10 private hook
+diagnostics and the next trial's opt-in console setup are described in
+[hook-diagnostics.md](../../docs/hook-diagnostics.md).

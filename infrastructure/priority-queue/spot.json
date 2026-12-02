@@ -76,6 +76,15 @@
       "Default": "",
       "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
       "Description": "Optional experimental account-owned x86-64 Actions container image. Must be separately qualified; not interchangeable with the shell Docker image."
+    },
+    "HookDiagnosticsConsole": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Opt in to bounded private Actions hook console diagnostics for this fleet; requires matching trusted infrastructure configuration."
     }
   },
   "Rules": {
@@ -233,6 +242,14 @@
             ""
           ]
         }
+      ]
+    },
+    "HookConsoleEnabled": {
+      "Fn::Equals": [
+        {
+          "Ref": "HookDiagnosticsConsole"
+        },
+        "true"
       ]
     }
   },
@@ -732,6 +749,31 @@
                   ]
                 ]
               }
+            },
+            {
+              "Fn::If": [
+                "HookConsoleEnabled",
+                {
+                  "Sid": "ReadThisFleetHookConsoleOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:GetConsoleOutput"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:ResourceTag/sluicework:backend": {
+                        "Ref": "BackendId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
             }
           ]
         }

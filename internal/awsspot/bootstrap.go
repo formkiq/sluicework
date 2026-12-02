@@ -17,7 +17,7 @@ var bootstrap string
 //go:embed docker/prepare.py docker/probe.py docker/daemon.sh docker/deny-containers.js docker/worker-launch.c docker/probe.c docker/bootstrap.py docker/listen.py
 var dockerAssets embed.FS
 
-//go:embed containers/engine.mjs containers/policy.mjs containers/preflight.mjs containers/deny-containers.js containers/probe.py
+//go:embed containers/engine.mjs containers/policy.mjs containers/preflight.mjs containers/deny-containers.js containers/probe.py containers/diagnostics.mjs containers/collect.py containers/listen.py
 var containerAssets embed.FS
 
 //go:embed job-start.py
@@ -28,17 +28,18 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		return "", e
 	}
 	payload := struct {
-		Capability   string            `json:"capability,omitempty"`
-		ImageVersion string            `json:"imageVersion,omitempty"`
-		DockerAssets map[string]string `json:"dockerAssets,omitempty"`
-		Platform     string            `json:"platform"`
-		Job          spot.Job          `json:"job"`
-		Label        string            `json:"label"`
-		Package      spot.Package      `json:"package"`
-		JIT          string            `json:"jit"`
-		CPUs         int               `json:"cpus"`
-		Expires      int64             `json:"expires"`
-	}{Capability: s.Profile.Capability, ImageVersion: s.ImageVersion, Platform: s.Job.ExecutionPlatform(), Job: s.Job, Label: s.Label, Package: s.Package, JIT: s.JIT, CPUs: s.Profile.CPUs, Expires: s.Expires.Unix()}
+		HookDiagnosticsConsole bool              `json:"hookDiagnosticsConsole,omitempty"`
+		Capability             string            `json:"capability,omitempty"`
+		ImageVersion           string            `json:"imageVersion,omitempty"`
+		DockerAssets           map[string]string `json:"dockerAssets,omitempty"`
+		Platform               string            `json:"platform"`
+		Job                    spot.Job          `json:"job"`
+		Label                  string            `json:"label"`
+		Package                spot.Package      `json:"package"`
+		JIT                    string            `json:"jit"`
+		CPUs                   int               `json:"cpus"`
+		Expires                int64             `json:"expires"`
+	}{HookDiagnosticsConsole: s.HookDiagnosticsConsole, Capability: s.Profile.Capability, ImageVersion: s.ImageVersion, Platform: s.Job.ExecutionPlatform(), Job: s.Job, Label: s.Label, Package: s.Package, JIT: s.JIT, CPUs: s.Profile.CPUs, Expires: s.Expires.Unix()}
 	if s.Profile.Capability != "" {
 		assets, err := runtimeAssets(s.Profile)
 		if err != nil {
@@ -96,7 +97,7 @@ func runtimeAssets(profile spot.Profile) (map[string][]byte, error) {
 	if profile.ID == spot.ContainerProfile {
 		result["shell-probe.py"] = result["probe.py"]
 		result["worker-launch.c"] = []byte(strings.ReplaceAll(string(result["worker-launch.c"]), `"x64-docker"`, `"x64-actions-containers"`))
-		for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py"} {
+		for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py", "diagnostics.mjs", "collect.py", "listen.py"} {
 			data, err := containerAssets.ReadFile("containers/" + name)
 			if err != nil {
 				return nil, err

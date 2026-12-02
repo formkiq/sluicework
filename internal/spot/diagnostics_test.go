@@ -1,0 +1,201 @@
+package spot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const diagnosticJSON = `{"version":1,"phase":"run_container_step","state":"finished","startedAt":1234567890000,"elapsedMs":15,"reason":"exit","exitCode":7,"signal":null,"receivedSignal":null,"cleanup":{"status":"failed","reason":"exit","exitCode":9,"signal":null}}`
+
+func TestHookDiagnosticParserRejectsUnknownDuplicateAndSensitiveFields(t *testing.T) {
+	good := HookDiagnosticPrefix + diagnosticJSON + "\n"
+	if len(ParseHookDiagnostics([]byte("boot-noise synthetic-secret\n"+good))) != 1 {
+		t.Fatal("valid console record lost")
+	}
+	for _, bad := range []string{
+		strings.Replace(diagnosticJSON, `"version":1`, `"version":2`, 1),
+		strings.Replace(diagnosticJSON, `"phase":"run_container_step"`, `"phase":"synthetic-secret"`, 1),
+		strings.Replace(diagnosticJSON, `"elapsedMs":15`, `"elapsedMs":-1`, 1),
+		strings.Replace(diagnosticJSON, `"version":1`, `"version":1,"input":"synthetic-secret"`, 1),
+		strings.Replace(diagnosticJSON, `"version":1`, `"version":1,"Version":1`, 1),
+		strings.Replace(diagnosticJSON, `"version":1`, `"version":1,"version":1`, 1),
+		strings.Replace(diagnosticJSON, `"status":"failed"`, `"status":"failed","password":"synthetic-secret"`, 1),
+		diagnosticJSON + "{}", strings.Repeat("x", 2049),
+	} {
+		if len(ParseHookDiagnostics([]byte(HookDiagnosticPrefix+bad))) != 0 {
+			t.Fatal("untrusted diagnostic accepted")
+		}
+	}
+}
+
+type diagnosticFakeCloud struct {
+	*fakeCloud
+	calls   int
+	records []HookDiagnostic
+	err     error
+}
+
+func (f *diagnosticFakeCloud) HookDiagnostics(context.Context, string) ([]HookDiagnostic, error) {
+	f.calls++
+	return f.records, f.err
+}
+func TestBufferedDiagnosticCaptureSurvivesSlotReleaseAndNeverControlsCleanup(t *testing.T) {
+	c, s, cloud, _, now := fixture(t)
+	reader := &diagnosticFakeCloud{fakeCloud: cloud, err: errors.New("unavailable")}
+	c.Cloud = reader
+	j := job("capture", "org/one")
+	a := Allocation{Spec: LaunchSpec{Job: j, HookDiagnosticsConsole: true}, InstanceID: "i-00000000000000001", State: "terminated"}
+	s.s.Allocations = map[string]Allocation{j.ID: a}
+	c.scheduleDiagnostics(context.Background(), &a)
+	c.pollDiagnostics(context.Background())
+	if reader.calls != 1 {
+		t.Fatal("missing prompt capture")
+	}
+	// Reservation removal is independent of console availability/buffering.
+	if err := c.forget(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := s.Load(context.Background())
+	if len(state.Allocations) != 0 || len(state.DiagnosticPolls) != 1 {
+		t.Fatal("diagnostics occupied a slot or vanished early")
+	}
+	var record HookDiagnostic
+	_ = json.Unmarshal([]byte(diagnosticJSON), &record)
+	reader.records = []HookDiagnostic{record}
+	reader.err = nil
+	var logs []PrivateHookDiagnostic
+	c.PrivateHookLog = func(v PrivateHookDiagnostic) { logs = append(logs, v) }
+	*now = now.Add(time.Minute)
+	c.pollDiagnostics(context.Background())
+	if len(logs) != 1 || logs[0].Record.ExitCode == nil || *logs[0].Record.ExitCode != 7 {
+		t.Fatal("late record not retained privately")
+	}
+	*now = now.Add(time.Minute)
+	c.pollDiagnostics(context.Background())
+	if len(logs) != 1 {
+		t.Fatal("identical buffered snapshot duplicated")
+	}
+	*now = now.Add(2 * time.Minute)
+	c.pollDiagnostics(context.Background())
+	state, _ = s.Load(context.Background())
+	if len(state.DiagnosticPolls) != 0 {
+		t.Fatal("expired diagnostic backlog persisted")
+	}
+}
+func TestConsoleDiagnosticsDefaultOffAndSnapshotPrivate(t *testing.T) {
+	c, s, cloud, _, _ := fixture(t)
+	reader := &diagnosticFakeCloud{fakeCloud: cloud}
+	c.Cloud = reader
+	a := Allocation{Spec: LaunchSpec{Job: job("off", "org/one")}, InstanceID: "i-00000000000000001"}
+	s.s.Allocations = map[string]Allocation{"off": a}
+	c.scheduleDiagnostics(context.Background(), &a)
+	c.pollDiagnostics(context.Background())
+	if reader.calls != 0 {
+		t.Fatal("default-off diagnostics queried EC2")
+	}
+	public, _ := json.Marshal(a.Public())
+	if strings.Contains(string(public), "hookDiagnostics") {
+		t.Fatal("private diagnostics published in health")
+	}
+}
+
+func TestConsoleOptInIsSnapshottedForActionsOnly(t *testing.T) {
+	c, _, _, _, _ := fixture(t)
+	c.Infrastructure.HookDiagnosticsConsole = true
+	c.Infrastructure.ContainerImage = &Image{ID: "ami-00000000000000004", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: ContainerImageVersion}
+	j := x64Job("snapshot", "org/one")
+	j.Policy.Profile = ContainerProfile
+	j.Capability = DockerCapability
+	j.ContainerModes = ContainerModes
+	j.ServiceNames = "database"
+	a, err := c.reserve(context.Background(), j)
+	if err != nil || !a.Spec.HookDiagnosticsConsole {
+		t.Fatal("opt-in missing from accepted launch", err)
+	}
+	c.Infrastructure.HookDiagnosticsConsole = false
+	again, err := c.reserve(context.Background(), j)
+	if err != nil || !again.Spec.HookDiagnosticsConsole {
+		t.Fatal("accepted opt-in changed", err)
+	}
+	native, err := c.reserve(context.Background(), job("native", "org/two"))
+	if err != nil || native.Spec.HookDiagnosticsConsole {
+		t.Fatal("native profile gained export", err)
+	}
+}
+func TestTerminatedObservationRequestsPromptFinalCaptureWithoutExtendingWindow(t *testing.T) {
+	c, s, cloud, _, now := fixture(t)
+	reader := &diagnosticFakeCloud{fakeCloud: cloud}
+	c.Cloud = reader
+	a := Allocation{Spec: LaunchSpec{Job: job("final", "org/one"), HookDiagnosticsConsole: true}, InstanceID: "i-00000000000000001", State: "ready"}
+	s.s.Allocations = map[string]Allocation{"final": a}
+	c.scheduleDiagnostics(context.Background(), &a)
+	c.pollDiagnostics(context.Background())
+	before, _ := s.Load(context.Background())
+	until := before.DiagnosticPolls[a.InstanceID].Until
+	a.State = "terminated"
+	c.scheduleDiagnostics(context.Background(), &a)
+	c.pollDiagnostics(context.Background())
+	after, _ := s.Load(context.Background())
+	if reader.calls != 2 || !after.DiagnosticPolls[a.InstanceID].Until.Equal(until) {
+		t.Fatal("termination capture delayed or retention extended")
+	}
+	*now = now.Add(4 * time.Minute)
+	c.pollDiagnostics(context.Background())
+	after, _ = s.Load(context.Background())
+	if len(after.DiagnosticPolls) > 0 {
+		t.Fatal("best effort retry not bounded")
+	}
+}
+
+func TestUnavailableConsoleIsReportedPrivatelyWithoutRawError(t *testing.T) {
+	c, s, cloud, _, _ := fixture(t)
+	c.Cloud = &diagnosticFakeCloud{fakeCloud: cloud, err: errors.New("synthetic-secret")}
+	a := Allocation{Spec: LaunchSpec{Job: job("status", "org/one"), HookDiagnosticsConsole: true}, InstanceID: "i-00000000000000001"}
+	s.s.Allocations = map[string]Allocation{"status": a}
+	var statuses []PrivateHookCapture
+	c.PrivateHookCaptureLog = func(v PrivateHookCapture) { statuses = append(statuses, v) }
+	c.scheduleDiagnostics(context.Background(), &a)
+	c.pollDiagnostics(context.Background())
+	encoded, _ := json.Marshal(statuses)
+	if len(statuses) != 1 || statuses[0].Status != "unavailable" || strings.Contains(string(encoded), "synthetic-secret") {
+		t.Fatal("fetch status absent or raw error leaked")
+	}
+}
+
+type concurrentDiagnosticCloud struct {
+	*fakeCloud
+	reads atomic.Int32
+}
+
+func (f *concurrentDiagnosticCloud) HookDiagnostics(context.Context, string) ([]HookDiagnostic, error) {
+	f.reads.Add(1)
+	time.Sleep(25 * time.Millisecond)
+	return nil, nil
+}
+func TestConcurrentDispatchersDurablyClaimDiagnosticReadBudget(t *testing.T) {
+	c, s, cloud, _, _ := fixture(t)
+	reader := &concurrentDiagnosticCloud{fakeCloud: cloud}
+	c.Cloud = reader
+	a := Allocation{Spec: LaunchSpec{Job: job("concurrent", "org/one"), HookDiagnosticsConsole: true}, InstanceID: "i-00000000000000001"}
+	s.s.Allocations = map[string]Allocation{"concurrent": a}
+	c.scheduleDiagnostics(context.Background(), &a)
+	var group sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		group.Add(1)
+		go func() { defer group.Done(); c.pollDiagnostics(context.Background()) }()
+	}
+	group.Wait()
+	if reader.reads.Load() != 1 {
+		t.Fatal("concurrent dispatchers duplicated a budgeted console read", reader.reads.Load())
+	}
+	state, _ := s.Load(context.Background())
+	if state.DiagnosticPolls[a.InstanceID].Attempts != 1 {
+		t.Fatal("attempt not persisted before fetch")
+	}
+}

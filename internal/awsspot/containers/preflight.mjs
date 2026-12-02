@@ -14,7 +14,7 @@ const toolProof = `${work}/_tool/${toolProofName}`
 const fixture = `sluicework-hook-readiness:${process.pid}`
 const digest = `example.invalid/readiness@sha256:${'0'.repeat(64)}`
 const inputProbe = { 'INPUT_PERSIST-CREDENTIALS': 'false', 'INPUT_FETCH-DEPTH': '1' }
-let hooks
+let hooks, failed = false
 try {
   await copyFile('/usr/local/share/sluicework/container-busybox', `${directory}/busybox`)
   await writeFile(`${directory}/Dockerfile`, 'FROM scratch\nCOPY busybox /bin/sh\nCOPY busybox /bin/sleep\nCOPY busybox /bin/busybox\nCOPY health /health/index.html\n')
@@ -73,9 +73,11 @@ try {
     requireThat(await readFile(`${directory}/image-result`, 'utf8') === 'image' && await readFile(`${directory}/dockerfile-result`, 'utf8') === 'dockerfile' && await readFile(`${directory}/post-result`, 'utf8') === 'post', 'Container action workspace writes failed')
   }
   console.log('\n' + JSON.stringify({ containerProfile: 'x64-actions-containers', containerModes: selected, hookProtocol: 'runner-2.338.2', ready: true }))
-} finally {
+} catch (error) { failed = true; throw error } finally {
+ try {
   if (hooks) await hooks.cleanup()
   await dockerCommand(['image', 'rm', '--force', fixture]).catch(() => {})
   await rm(toolProof, { force: true })
   await rm(directory, { recursive: true, force: true })
+ } catch (error) { if (!failed) throw error }
 }

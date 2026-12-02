@@ -15,7 +15,7 @@ root = Path(__file__).resolve().parents[2]
 base = root/'internal/awsspot/docker'
 overlay = root/'internal/awsspot/containers'
 args.output.mkdir(parents=True, exist_ok=True)
-for name in ('engine.mjs', 'policy.mjs', 'deny-containers.js', 'preflight.mjs', 'probe.py'):
+for name in ('engine.mjs', 'policy.mjs', 'deny-containers.js', 'preflight.mjs', 'probe.py', 'diagnostics.mjs', 'collect.py', 'listen.py'):
     (args.output/name).write_bytes((overlay/name).read_bytes())
 (args.output/'shell-probe.py').write_bytes((base/'probe.py').read_bytes())
 helper = (base/'worker-launch.c').read_text().replace('"x64-docker"', '"x64-actions-containers"')

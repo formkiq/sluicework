@@ -81,16 +81,18 @@ func terminatedStartupError(a Allocation) error {
 }
 
 type Controller struct {
-	BackendID        string
-	Infrastructure   Infrastructure
-	Approved         []string
-	Store            Store
-	Cloud            Cloud
-	Runners          Registrations
-	Settings         Settings
-	Now              func() time.Time
-	mu               sync.Mutex
-	inventoryBlocked bool
+	PrivateHookLog        func(PrivateHookDiagnostic)
+	PrivateHookCaptureLog func(PrivateHookCapture)
+	BackendID             string
+	Infrastructure        Infrastructure
+	Approved              []string
+	Store                 Store
+	Cloud                 Cloud
+	Runners               Registrations
+	Settings              Settings
+	Now                   func() time.Time
+	mu                    sync.Mutex
+	inventoryBlocked      bool
 }
 
 func (c *Controller) now() time.Time {
@@ -176,7 +178,7 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		digest := sha256.Sum256([]byte(identity))
 		token := hex.EncodeToString(digest[:])
 		now := c.now()
-		spec := LaunchSpec{ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
+		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
 		a.Spec.RegistrationScope = c.Infrastructure.RegistrationScope
 		if state.Allocations == nil {
@@ -436,6 +438,8 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 		if !v.Owned || v.ID != a.InstanceID {
 			return false, errors.New("refusing to terminate an unowned instance")
 		}
+		c.scheduleDiagnostics(ctx, &a)
+		c.pollDiagnostics(ctx)
 		if v.State != "terminated" {
 			a.State = "terminating"
 			if e = c.update(ctx, a); e != nil {
@@ -452,6 +456,8 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 			return false, e
 		}
 	}
+	c.scheduleDiagnostics(ctx, &a)
+	c.pollDiagnostics(ctx)
 	if a.State == "registering" || a.State == "registration-unknown" {
 		runner, found, e := c.Runners.Find(ctx, a.Spec.Job.Repository, a.Spec.Name)
 		if e != nil {
@@ -482,6 +488,7 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 // not depend on workflow availability. Uncertain launches keep their slots.
 func (c *Controller) Reconcile(ctx context.Context) error {
 	c.mu.Lock()
+	c.pollDiagnostics(ctx)
 	state, e := c.Store.Load(ctx)
 	if e == nil {
 		inventory, err := c.Cloud.Inventory(ctx)
@@ -537,6 +544,10 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			continue
 		}
 		if !c.now().Before(a.Spec.Expires) && a.InstanceID != "" && a.State != "terminated" {
+			c.mu.Lock()
+			c.scheduleDiagnostics(ctx, &a)
+			c.pollDiagnostics(ctx)
+			c.mu.Unlock()
 			// Retain the receipt until the queue has observed the worker result. Killing
 			// a VM must never erase evidence needed to distinguish an interruption.
 			if err := c.Cloud.Terminate(ctx, a.InstanceID); err != nil {

@@ -25,7 +25,11 @@ test('Spot infrastructure is optional, outbound-only and never provisions a stan
       [443, 443],
     ],
   )
-  const statements = template.Resources.RunnerPermissions.Properties.PolicyDocument.Statement
+  const expand = statement => statement['Fn::If']
+    ? statement['Fn::If'].slice(1).filter(branch => branch.Ref !== 'AWS::NoValue').flatMap(expand)
+    : [statement]
+  // Check both sides of conditional IAM statements, including opt-in reads.
+  const statements = template.Resources.RunnerPermissions.Properties.PolicyDocument.Statement.flatMap(expand)
   assert.ok(
     !statements.some((s) => s.Action.includes('iam:PassRole') || s.Action.includes('ec2:*')),
   )

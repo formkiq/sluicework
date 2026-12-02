@@ -8,6 +8,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"log"
 	"sluicework/internal/githubapp"
 	"sluicework/internal/spot"
 	"time"
@@ -95,6 +96,18 @@ func NewFleet(ctx context.Context, infra spot.Infrastructure, backend string, ap
 		return nil, e
 	}
 	c := &spot.Controller{BackendID: backend, Infrastructure: infra, Approved: approved, Store: store, Cloud: &EC2Cloud{Client: ec2.NewFromConfig(awsConfig), BackendID: backend, AccountID: infra.AccountID}, Runners: registrations, Settings: spot.Defaults(backend)}
+	c.PrivateHookCaptureLog = func(status spot.PrivateHookCapture) {
+		encoded, err := json.Marshal(status)
+		if err == nil {
+			log.Printf("Sluicework private hook capture %s", encoded)
+		}
+	}
+	c.PrivateHookLog = func(record spot.PrivateHookDiagnostic) {
+		encoded, err := json.Marshal(record)
+		if err == nil {
+			log.Printf("Sluicework private hook diagnostic %s", encoded)
+		}
+	}
 	if e = c.Validate(); e != nil {
 		return nil, e
 	}

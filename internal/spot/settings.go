@@ -14,7 +14,7 @@ const DefaultMaxConcurrent = 3
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
 const DockerImageVersion = "ubuntu24.04-docker29.10.1-v6"
-const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v9"
+const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v10"
 const ContainerProfile = "x64-actions-containers"
 const ContainerModes = "docker-job-v1,docker-service-v1,docker-action-v1"
 const DockerVersion = "29.10.1"
@@ -75,19 +75,20 @@ type Image struct {
 }
 
 type Infrastructure struct {
-	ContainerImage    *Image           `json:"containerImage,omitempty"`
-	DockerImage       *Image           `json:"dockerImage,omitempty"`
-	Images            map[string]Image `json:"images,omitempty"`
-	RegistrationScope string           `json:"registrationScope,omitempty"`
-	AccountID         string           `json:"accountId"`
-	RootDeviceName    string           `json:"rootDeviceName"`
-	Region            string           `json:"region"`
-	ImageID           string           `json:"imageId"`
-	SubnetIDs         []string         `json:"subnetIds"`
-	SecurityGroupID   string           `json:"securityGroupId"`
-	RunnerGroupID     int64            `json:"runnerGroupId"`
-	ControlRepository string           `json:"controlRepository"`
-	VolumeGiB         int              `json:"volumeGiB"`
+	HookDiagnosticsConsole bool             `json:"hookDiagnosticsConsole,omitempty"`
+	ContainerImage         *Image           `json:"containerImage,omitempty"`
+	DockerImage            *Image           `json:"dockerImage,omitempty"`
+	Images                 map[string]Image `json:"images,omitempty"`
+	RegistrationScope      string           `json:"registrationScope,omitempty"`
+	AccountID              string           `json:"accountId"`
+	RootDeviceName         string           `json:"rootDeviceName"`
+	Region                 string           `json:"region"`
+	ImageID                string           `json:"imageId"`
+	SubnetIDs              []string         `json:"subnetIds"`
+	SecurityGroupID        string           `json:"securityGroupId"`
+	RunnerGroupID          int64            `json:"runnerGroupId"`
+	ControlRepository      string           `json:"controlRepository"`
+	VolumeGiB              int              `json:"volumeGiB"`
 }
 
 func (c Infrastructure) ImageFor(platform string) (Image, error) {
