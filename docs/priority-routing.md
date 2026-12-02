@@ -71,7 +71,10 @@ Accepted workers are observed and terminal completion callbacks are processed
 before discovering new requests. A discovery failure remains an operational
 error and pauses admission and new placement for that tick. It does not prevent
 that earlier monitoring and completion work. Provider-requested API backoff still
-stops additional calls.
+stops additional calls. Completion errors keep that callback pending for retry
+while unrelated requests continue through discovery and placement. The tick
+still reports those errors, including alongside a later failure; a provider
+rate-limit pause continues to stop further GitHub calls.
 
 ## Coordinator discovery recovery
 

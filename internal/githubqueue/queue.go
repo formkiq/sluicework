@@ -224,7 +224,7 @@ type Engine struct {
 	Now    func() time.Time
 }
 
-func (e *Engine) Tick(ctx context.Context) error {
+func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 	defer cancel()
 	owner := e.ID + ":" + uuid.NewString()
@@ -254,7 +254,9 @@ func (e *Engine) Tick(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	var observationErrors []error
+	var requestErrors []error
+	// Preserve per-request errors even if an unrelated operation fails later.
+	defer func() { tickErr = errors.Join(append(requestErrors, tickErr)...) }()
 	// Complete observations before making new assignments. Errors preserve the
 	// reservation: uncertainty never permits a second build on another target.
 	for i := range requests {
@@ -277,7 +279,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 			if err = e.GitHub.Publish(ctx, *r); err != nil {
 				return err
 			}
-			observationErrors = append(observationErrors, fmt.Errorf("%s parent %d: %w", r.Repository, r.ParentID, observeErr))
+			requestErrors = append(requestErrors, fmt.Errorf("%s parent %d: %w", r.Repository, r.ParentID, observeErr))
 			continue
 		}
 		r.Error = ""
@@ -378,13 +380,19 @@ func (e *Engine) Tick(ctx context.Context) error {
 	for i := range requests {
 		if requests[i].Terminal() {
 			if err := e.finish(ctx, &requests[i]); err != nil {
-				return err
+				r := requests[i]
+				requestErrors = append(requestErrors, fmt.Errorf("%s parent %d completion: %w", r.Repository, r.ParentID, err))
+				// A missing/broken workflow is local to its request. Global
+				// provider backoff still stops subsequent GitHub calls.
+				if !githubapp.RetryAt(err).IsZero() {
+					return fleetErr
+				}
 			}
 		}
 	}
 	incoming, err := e.GitHub.Discover(ctx)
 	if err != nil {
-		return errors.Join(append(observationErrors, fleetErr, err)...)
+		return errors.Join(fleetErr, err)
 	}
 	for i := range incoming {
 		candidate := incoming[i]
@@ -582,7 +590,7 @@ func (e *Engine) Tick(ctx context.Context) error {
 			return err
 		}
 	}
-	return errors.Join(append(observationErrors, fleetErr)...)
+	return fleetErr
 }
 func (e *Engine) finish(ctx context.Context, r *Request) error {
 	if r.Spot != nil && r.Spot.Allocation != nil && !r.Spot.Released {
