@@ -86,6 +86,7 @@ type repoName struct {
 	Private  bool   `json:"private"`
 }
 type workflowRun struct {
+	Created        time.Time             `json:"created_at"`
 	ID             int64                 `json:"id"`
 	Attempt        int                   `json:"run_attempt"`
 	WorkflowID     int64                 `json:"workflow_id"`
@@ -157,6 +158,8 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 		return nil, err
 	}
 	result := []Request{}
+	recent := map[string][]workflowRun{}
+	directBudget := map[string]int{}
 	for _, repo := range p.Config.Repositories {
 		policy, enabled, err := p.repositoryPolicy(ctx, repo)
 		if err != nil {
@@ -174,123 +177,112 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 			if err != nil {
 				return nil, err
 			}
-			for page := 1; page <= 10; page++ {
-				var runs struct {
-					Total int           `json:"total_count"`
-					Runs  []workflowRun `json:"workflow_runs"`
+			runs, err := p.coordinatorRuns(ctx, repo, coordinator, workflowID, recent, directBudget)
+			if err != nil {
+				return nil, err
+			}
+			for _, run := range runs {
+				if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+coordinator.File || run.Status != "completed" || run.Conclusion != "success" || run.Repository.FullName != repo.Name || run.Repository.ID != repo.ID || !run.Repository.Private || run.HeadRepository.FullName != repo.Name || !shaPattern.MatchString(run.SHA) {
+					continue
 				}
-				path := fmt.Sprintf("/actions/workflows/%s/runs?status=completed&created=%s&per_page=100&page=%d", coordinator.File, url.QueryEscape(">="+p.discoverySince().Format(time.RFC3339)), page)
-				if err := p.api(ctx, repo.Name, "GET", path, nil, &runs); err != nil {
+				if run.Event != "push" && run.Event != "pull_request" && run.Event != "workflow_dispatch" {
+					continue
+				}
+				if run.Event == "push" && run.Branch != repo.Branch {
+					continue
+				}
+				key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, coordinator.Kind)
+				if p.seen[key] {
+					continue
+				}
+				if _, err := p.Store.Get(ctx, key); err == nil {
+					p.seen[key] = true
+					continue
+				} else if !errors.Is(err, ErrNotFound) {
 					return nil, err
 				}
-				for _, run := range runs.Runs {
-					if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+coordinator.File || run.Status != "completed" || run.Conclusion != "success" || run.Repository.FullName != repo.Name || run.Repository.ID != repo.ID || !run.Repository.Private || run.HeadRepository.FullName != repo.Name || !shaPattern.MatchString(run.SHA) {
-						continue
-					}
-					if run.Event != "push" && run.Event != "pull_request" && run.Event != "workflow_dispatch" {
-						continue
-					}
-					if run.Event == "push" && run.Branch != repo.Branch {
-						continue
-					}
-					key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, coordinator.Kind)
-					if p.seen[key] {
-						continue
-					}
-					if _, err := p.Store.Get(ctx, key); err == nil {
-						p.seen[key] = true
-						continue
-					} else if !errors.Is(err, ErrNotFound) {
-						return nil, err
-					}
-					var list struct {
-						Total     int        `json:"total_count"`
-						Artifacts []artifact `json:"artifacts"`
-					}
-					if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", run.ID), nil, &list); err != nil {
-						return nil, err
-					}
-					if list.Total > 100 {
-						continue
-					}
-					var found *artifact
-					for i := range list.Artifacts {
-						a := &list.Artifacts[i]
-						if a.Name != fmt.Sprintf("sluicework-request-%d", run.Attempt) {
-							continue
-						}
-						if found != nil {
-							found = nil
-							break
-						}
-						found = a
-					}
-					if found == nil {
-						p.seen[key] = true
-						continue
-					}
-					if found.Expired || found.ID <= 0 || found.Run.ID != run.ID || found.Run.SHA != run.SHA || found.Size <= 0 || found.Size > 32768 || found.Created.IsZero() {
-						p.seen[key] = true
-						continue
-					}
-					data, err := p.Clients[repo.Name].QueueArtifact(ctx, found.ID, found.Digest)
-					if err != nil {
-						continue
-					} // retry downloads next tick without blocking other requests
-					var file RequestFile
-					decoder := json.NewDecoder(bytes.NewReader(data))
-					decoder.DisallowUnknownFields()
-					if err = decoder.Decode(&file); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
-						p.seen[key] = true
-						continue
-					}
-					if file.Version != 3 || file.BackendID != p.Config.BackendID {
-						p.seen[key] = true
-						continue
-					}
-					if !uuidPattern.MatchString(file.ID) || file.ParentID != run.ID || file.ParentAttempt != run.Attempt || file.Kind != coordinator.Kind || file.CheckID <= 0 || file.CheckSHA != run.SHA || !shaPattern.MatchString(file.SourceSHA) || !shaPattern.MatchString(file.WorkflowSHA) || !branchPattern.MatchString(file.Ref) || strings.Contains(file.Ref, "..") || !validPlacement(file.Placement) {
-						p.seen[key] = true
-						continue
-					}
-					// Trusted coordinators may remove cloud fallback, never grant local
-					// execution when the administrator selected cloud-only placement.
-					if run.Event != "workflow_dispatch" && file.Placement != p.placements[repo.Name] && !(file.Placement == "local-only" && p.placements[repo.Name] == "prefer-local") {
-						continue
-					}
-					if err = p.authenticate(ctx, repo, run, file); err != nil {
-						if errors.Is(err, errRejected) || errors.Is(err, githubapp.HTTPError(404)) {
-							p.seen[key] = true
-							continue
-						}
-						return nil, err
-					}
-					var check checkRun
-					if err = p.api(ctx, repo.Name, "GET", fmt.Sprintf("/check-runs/%d", file.CheckID), nil, &check); err != nil {
-						if errors.Is(err, githubapp.HTTPError(404)) {
-							p.seen[key] = true
-							continue
-						}
-						return nil, err
-					}
-					if check.Status == "completed" {
-						p.seen[key] = true
-						continue
-					}
-					if check.ID != file.CheckID || check.Name != coordinator.Check || check.SHA != run.SHA || check.App.Slug != "github-actions" || check.ExternalID != fmt.Sprintf("sluicework-v3:%d:%d:%s", run.ID, run.Attempt, file.ID) {
-						p.seen[key] = true
-						continue
-					}
-					selectedPolicy := policy
-					selectedPolicy.Execution = execution
-					result = append(result, Request{ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy})
+				var list struct {
+					Total     int        `json:"total_count"`
+					Artifacts []artifact `json:"artifacts"`
 				}
-				if page*100 >= runs.Total {
-					break
+				if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", run.ID), nil, &list); err != nil {
+					return nil, err
 				}
-				if page == 10 {
-					return nil, errors.New("parent request pagination limit exceeded")
+				if list.Total > 100 {
+					continue
 				}
+				var found *artifact
+				for i := range list.Artifacts {
+					a := &list.Artifacts[i]
+					if a.Name != fmt.Sprintf("sluicework-request-%d", run.Attempt) {
+						continue
+					}
+					if found != nil {
+						found = nil
+						break
+					}
+					found = a
+				}
+				if found == nil {
+					p.seen[key] = true
+					continue
+				}
+				if found.Expired || found.ID <= 0 || found.Run.ID != run.ID || found.Run.SHA != run.SHA || found.Size <= 0 || found.Size > 32768 || found.Created.IsZero() {
+					p.seen[key] = true
+					continue
+				}
+				data, err := p.Clients[repo.Name].QueueArtifact(ctx, found.ID, found.Digest)
+				if err != nil {
+					continue
+				} // retry downloads next tick without blocking other requests
+				var file RequestFile
+				decoder := json.NewDecoder(bytes.NewReader(data))
+				decoder.DisallowUnknownFields()
+				if err = decoder.Decode(&file); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+					p.seen[key] = true
+					continue
+				}
+				if file.Version != 3 || file.BackendID != p.Config.BackendID {
+					p.seen[key] = true
+					continue
+				}
+				if !uuidPattern.MatchString(file.ID) || file.ParentID != run.ID || file.ParentAttempt != run.Attempt || file.Kind != coordinator.Kind || file.CheckID <= 0 || file.CheckSHA != run.SHA || !shaPattern.MatchString(file.SourceSHA) || !shaPattern.MatchString(file.WorkflowSHA) || !branchPattern.MatchString(file.Ref) || strings.Contains(file.Ref, "..") || !validPlacement(file.Placement) {
+					p.seen[key] = true
+					continue
+				}
+				// Trusted coordinators may remove cloud fallback, never grant local
+				// execution when the administrator selected cloud-only placement.
+				if run.Event != "workflow_dispatch" && file.Placement != p.placements[repo.Name] && !(file.Placement == "local-only" && p.placements[repo.Name] == "prefer-local") {
+					continue
+				}
+				if err = p.authenticate(ctx, repo, run, file); err != nil {
+					if errors.Is(err, errRejected) || errors.Is(err, githubapp.HTTPError(404)) {
+						p.seen[key] = true
+						continue
+					}
+					return nil, err
+				}
+				var check checkRun
+				if err = p.api(ctx, repo.Name, "GET", fmt.Sprintf("/check-runs/%d", file.CheckID), nil, &check); err != nil {
+					if errors.Is(err, githubapp.HTTPError(404)) {
+						p.seen[key] = true
+						continue
+					}
+					return nil, err
+				}
+				if check.Status == "completed" {
+					p.seen[key] = true
+					continue
+				}
+				if check.ID != file.CheckID || check.Name != coordinator.Check || check.SHA != run.SHA || check.App.Slug != "github-actions" || check.ExternalID != fmt.Sprintf("sluicework-v3:%d:%d:%s", run.ID, run.Attempt, file.ID) {
+					p.seen[key] = true
+					continue
+				}
+				selectedPolicy := policy
+				selectedPolicy.Execution = execution
+				result = append(result, Request{ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy})
 			}
+
 		}
 	}
 	return result, nil
@@ -298,6 +290,95 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 func validPlacement(s string) bool {
 	return s == "prefer-local" || s == "local-only" || s == "cloud-only"
 }
+
+// Read the ordinary filtered scan and a bounded recent unfiltered repository
+// window. The latter bypasses GitHub's delayed filtered index, not our trust
+// checks. Unfiltered candidates are reread directly before admission.
+func (p *Peer) coordinatorRuns(ctx context.Context, repo Repository, coordinator Coordinator, workflowID int64, recent map[string][]workflowRun, directBudget map[string]int) ([]workflowRun, error) {
+	type runList struct {
+		Total int           `json:"total_count"`
+		Runs  []workflowRun `json:"workflow_runs"`
+	}
+	result := []workflowRun{}
+	known := map[string]bool{}
+	var filteredErr error
+	for page := 1; page <= 10; page++ {
+		var list runList
+		path := fmt.Sprintf("/actions/workflows/%s/runs?status=completed&created=%s&per_page=100&page=%d", coordinator.File, url.QueryEscape(">="+p.discoverySince().Format(time.RFC3339)), page)
+		if err := p.api(ctx, repo.Name, "GET", path, nil, &list); err != nil {
+			filteredErr = err
+			break
+		}
+		for _, run := range list.Runs {
+			key := fmt.Sprintf("%d:%d", run.ID, run.Attempt)
+			if !known[key] {
+				known[key] = true
+				result = append(result, run)
+			}
+		}
+		if len(list.Runs) == 0 || page*100 >= list.Total {
+			break
+		}
+		if page == 10 {
+			return nil, errors.New("parent request pagination limit exceeded")
+		}
+	}
+	if !githubapp.RetryAt(filteredErr).IsZero() || ctx.Err() != nil {
+		return nil, errors.Join(filteredErr, ctx.Err())
+	}
+	if _, ok := recent[repo.Name]; !ok {
+		recent[repo.Name] = []workflowRun{}
+		for page := 1; page <= 3; page++ {
+			var list runList
+			// Deliberately no status, event, created, branch or head_sha filters.
+			err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs?per_page=100&page=%d", page), nil, &list)
+			if err != nil {
+				if !githubapp.RetryAt(err).IsZero() || filteredErr != nil {
+					return nil, errors.Join(filteredErr, err)
+				}
+				break // The normal authenticated scan remains usable; retry next tick.
+			}
+			recent[repo.Name] = append(recent[repo.Name], list.Runs...)
+			if len(list.Runs) == 0 || page*100 >= list.Total {
+				break
+			}
+		}
+	}
+	for _, run := range recent[repo.Name] {
+		key := fmt.Sprintf("%d:%d", run.ID, run.Attempt)
+		if known[key] || run.ID <= 0 || run.Attempt <= 0 || run.WorkflowID != workflowID || run.Path != ".github/workflows/"+coordinator.File || run.Status != "completed" || run.Conclusion != "success" || (run.Created.IsZero() || run.Created.Before(p.discoverySince())) {
+			continue
+		}
+		requestKey := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, coordinator.Kind)
+		if p.seen[requestKey] {
+			continue
+		}
+		if _, err := p.Store.Get(ctx, requestKey); err == nil {
+			p.seen[requestKey] = true
+			continue
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+		if directBudget[repo.Name] >= 5 {
+			break
+		}
+		directBudget[repo.Name]++
+		var direct workflowRun
+		if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d", run.ID), nil, &direct); err != nil {
+			if !githubapp.RetryAt(err).IsZero() || ctx.Err() != nil {
+				return nil, err
+			}
+			continue // Retry transient failures next tick, without admitting the snapshot.
+		}
+		if direct.ID != run.ID || direct.Attempt != run.Attempt || direct.Created.IsZero() || direct.Created.Before(p.discoverySince()) {
+			continue
+		}
+		known[key] = true
+		result = append(result, direct)
+	}
+	return result, nil
+}
+
 func (p *Peer) authenticate(ctx context.Context, repo Repository, parent workflowRun, file RequestFile) error {
 	if parent.Event == "pull_request" {
 		bound := false

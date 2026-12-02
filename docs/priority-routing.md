@@ -52,6 +52,18 @@ The dispatcher needs Actions write, Checks write and Pull requests read in
 addition to existing content/runner visibility. Prepare the infrastructure and
 repository workflows before activating these grants and the queue policies.
 
+## Coordinator discovery recovery
+
+Each tick supplements the filtered coordinator scan with at most three recent
+unfiltered repository-run pages (100 each) and five direct candidate reads per
+repository. This bypasses delays in GitHub's filtered listing index while
+preserving workflow ID/path, repository, revision, parent attempt, required check
+and immutable request-artifact authentication. Old, mismatched and unauthenticated
+snapshots are not admitted. Accepted requests are deduplicated through the same
+durable store. Provider-requested backoff still stops further API calls. A busy
+repository can exceed the bounded recent window; the ordinary paginated scan
+remains in place and retries on later ticks.
+
 ## Admin controls
 
 After installing a version 3 workflow integration, open **Actions runners →
