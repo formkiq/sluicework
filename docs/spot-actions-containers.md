@@ -4,19 +4,22 @@ This follow-up lives on `codex/actions-container-hooks`, based on the shell-Dock
 trial at `a551222`. Shared identity/sudo fixes are independently available on
 `codex/docker-image-identity-fix`. The shell profile retains its reviewed v6
 image; this Actions overlay requires v15. The original shell-only trial branch remains unchanged.
-The new `x64-actions-containers` profile is an **unqualified trial**, not a claim
-that GitHub's three container modes have passed real Spot workflows. Record
-independent results for each mode before enabling it for production.
+The `x64-actions-containers` profile remains **experimental**. The receiving
+tester reports a native AMD64 v15 smoke pass, including actions, posts, verified
+artifact execution, retained final records and cleanup. See the
+[qualification scope and unresolved first-attempt SIGTERM](spot-actions-v15-qualification.md).
+Record independent results for additional modes and failure scenarios before
+enabling them for production.
 
 ## Capabilities and immutable routing
 
 The profile supports explicit opt-ins, in this canonical order:
 
-| Capability | Experimental implementation | Qualification still required |
+| Capability | Experimental implementation | Qualification / remaining coverage |
 | --- | --- | --- |
-| `docker-job-v1` | Digest-pinned job image; shell, runner-bundled JavaScript and composite steps; workspace, environment and output files | Checkout, dependency validation, artifact upload and downstream verification on Spot |
+| `docker-job-v1` | Digest-pinned job image; shell, runner-bundled JavaScript and composite steps; workspace, environment and output files | Native AMD64 smoke and verified handoff reported passing at `ba2fa07`; qualify additional images/options separately |
 | `docker-service-v1` | Service DNS on the job network; host-job loopback ports and `job.services` context; bounded health checks | Host-job loopback/database and handoff reported passing on v6/v7; job-network topology and unhealthy-service failure still pending |
-| `docker-action-v1` | Digest-pinned image actions and repository Dockerfiles; inputs, arguments, output files, attached logs and exit status | Both action types, cancellation, post actions and teardown |
+| `docker-action-v1` | Digest-pinned image actions and repository Dockerfiles; inputs, arguments, output files, attached logs and exit status | Both action types, all three posts and teardown reported passing at `ba2fa07`; deliberate cancellation/interruption still separate |
 
 All also require the existing `docker-shell-v1` isolation capability. Enable only
 the selected modes in **both** the protected default-branch `.github/sluicework.json`
@@ -388,3 +391,9 @@ See [setup, bounds, credential isolation and the receiving-organization merge
 gate](hook-delivery-proposal.md). Runtime must be at most 55 minutes for this
 initial grant protocol. Keep #6 draft pending the same-run full-record retention
 and resource cleanup check; no live activation was performed here.
+
+The receiving tester subsequently reported that v15 at `ba2fa07` passed the
+same-run retention and cleanup gate on retry. The initial SIGTERM/exit-143 record
+was also retained, but its source is unknown. The
+[qualification record](spot-actions-v15-qualification.md) distinguishes that
+result from still-separate CI and failure-mode requirements.

@@ -1,8 +1,10 @@
 # Optional acknowledged private hook delivery
 
-Status: implemented for the experimental Actions v15 image; live qualification
-is pending. Keep PR #6 draft. No cloud resources or opt-ins are activated by
-these source changes. VM-local recording remains the default. EC2 console export
+Status: the receiving tester reports that the native AMD64 Actions v15 trial at
+`ba2fa07` passed the final-record retention and cleanup gate. See the
+[qualification record and unresolved first-attempt SIGTERM](spot-actions-v15-qualification.md).
+Keep CI and final review as separate release requirements. No cloud resources or
+opt-ins are activated by these source changes. VM-local recording remains the default. EC2 console export
 is a separate, best-effort option; it is not an acknowledgement channel.
 
 ## Administrator setup

@@ -43,8 +43,10 @@ or a substitute for the source/artifact/deployment checks.
 Actions v15 adds a separate administrator-controlled, default-off root uploader
 into the existing private CloudWatch log group. See the implemented
 [delivery design, credential boundary and receiving-organization trial gate](hook-delivery-proposal.md).
-Console export remains independent and best-effort. A successful v14 execution
-trial with zero retained records did not establish the loss stage.
+Console export remains independent and best-effort. The receiving tester
+[reports a v15 retention pass at `ba2fa07`](spot-actions-v15-qualification.md).
+The first attempt's SIGTERM remains unexplained. The earlier v14 execution trial
+with zero retained records did not establish its historical loss stage.
 
 ## VM-local default and optional console export
 
@@ -226,6 +228,7 @@ or successful workflow execution alone do not qualify merge. Keep PR #6 draft.
 If the journal and serial reports show acceptance but EC2 snapshots remain stale
 or empty, console delivery cannot meet the retention gate. Review the
 [bounded acknowledged-delivery implementation](hook-delivery-proposal.md), which
-is available in v15 but remains disabled and unqualified until the receiving trial passes. No polling frequency claims solve
-EC2's buffering contract. Keep dependency-install and other lifecycle regression
+is available in v15 and remains disabled by default. The reported `ba2fa07`
+retry passed the retention gate; see the qualification record for its limits.
+No polling frequency claims solve EC2's buffering contract. Keep dependency-install and other lifecycle regression
 coverage separate.

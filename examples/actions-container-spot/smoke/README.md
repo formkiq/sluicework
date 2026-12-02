@@ -1,5 +1,12 @@
 # GitHub-dispatched preinstalled-tools smoke
 
+The receiving tester reports a native AMD64 Actions v15 pass at `ba2fa07`,
+including both actions, all three posts, verified artifact execution, complete
+final records retained after termination and cleanup. See the
+[qualification record](../../../docs/spot-actions-v15-qualification.md), which
+also records the unexplained first-attempt SIGTERM/exit 143. The steps below
+remain the repeatable gate for subsequent runtime changes.
+
 This is separate from `../job.fragment.yml`, which retains dependency-install
 coverage. A direct hook call on EC2 does not qualify this smoke: invoke its
 reviewed GitHub coordinator and verify the App-selected AMD64 **Spot** worker.
