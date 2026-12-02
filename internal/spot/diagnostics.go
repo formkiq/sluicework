@@ -156,6 +156,20 @@ func (c *Controller) scheduleDiagnostics(ctx context.Context, a *Allocation) {
 	if !a.Spec.HookDiagnosticsConsole || a.InstanceID == "" {
 		return
 	}
+	// Optional persistence must not consume the teardown's deadline. Bound both
+	// Load and Save together, retaining at least 90% of the remaining budget for
+	// EC2 termination and required lifecycle writes. Never detach from cancellation.
+	budget := 100 * time.Millisecond
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline) / 10; remaining < budget {
+			budget = remaining
+		}
+	}
+	if budget <= 0 || ctx.Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	s, e := c.Store.Load(ctx)
 	if e != nil {
 		return

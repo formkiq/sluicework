@@ -250,3 +250,82 @@ func TestSlowConsoleCannotConsumeRetirementOrLifetimeTerminationDeadline(t *test
 		})
 	}
 }
+
+type slowDiagnosticSaveStore struct {
+	Store
+	attempts  int
+	unbounded bool
+}
+
+func (s *slowDiagnosticSaveStore) Save(ctx context.Context, state *State) error {
+	if len(state.DiagnosticPolls) > 0 {
+		s.attempts++
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 100*time.Millisecond {
+			s.unbounded = true
+		}
+		if !ok {
+			return errors.New("optional save has no deadline")
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Store.Save(ctx, state)
+}
+
+func TestSlowDiagnosticSaveLeavesTimeForTerminationAndCleanup(t *testing.T) {
+	for _, mode := range []string{"retire", "lifetime"} {
+		for _, deadline := range []time.Duration{time.Second, 250 * time.Millisecond} {
+			t.Run(mode+"/"+deadline.String(), func(t *testing.T) {
+				c, store, base, runners, now := fixture(t)
+				slow := &slowDiagnosticSaveStore{Store: store}
+				c.Store = slow
+				c.Cloud = &blockingDiagnosticCloud{fakeCloud: base}
+				id, token := "i-00000000000000001", strings.Repeat("a", 64)
+				store.s.Allocations = map[string]Allocation{"slow-save": {State: "ready", InstanceID: id, RunnerID: 1,
+					Spec: LaunchSpec{ClientToken: token, Job: job("slow-save", "org/one"), HookDiagnosticsConsole: true, Expires: now.Add(-time.Minute)}}}
+				base.instances[id] = Instance{ID: id, State: "running", Owned: true}
+				base.byToken[token] = id
+				runners.r[1] = Runner{ID: 1}
+				ctx, cancel := context.WithTimeout(context.Background(), deadline)
+				defer cancel()
+				var err error
+				if mode == "retire" {
+					_, err = c.Retire(ctx, "slow-save")
+				} else {
+					err = c.Reconcile(ctx)
+				}
+				if err != nil || base.instances[id].State != "shutting-down" || ctx.Err() != nil || slow.attempts != 1 || slow.unbounded {
+					t.Fatal("optional persistence delayed termination", err, ctx.Err(), slow.attempts)
+				}
+				base.instances[id] = Instance{ID: id, State: "terminated", Owned: true}
+				if done, err := c.Retire(ctx, "slow-save"); err != nil || !done || ctx.Err() != nil {
+					t.Fatal("optional persistence delayed terminal cleanup", err, ctx.Err())
+				}
+				state, _ := store.Load(ctx)
+				if len(state.Allocations) != 0 || len(state.DiagnosticPolls) != 0 || len(runners.r) != 0 {
+					t.Fatal("failed optional save blocked slot release or persisted partial capture")
+				}
+			})
+		}
+	}
+}
+
+func TestDiagnosticSaveIsBoundedWithoutParentDeadlineAndSkipsCanceledCalls(t *testing.T) {
+	c, store, _, _, _ := fixture(t)
+	slow := &slowDiagnosticSaveStore{Store: store}
+	c.Store = slow
+	a := Allocation{State: "terminated", InstanceID: "i-00000000000000001",
+		Spec: LaunchSpec{Job: job("optional", "org/one"), HookDiagnosticsConsole: true}}
+	store.s.Allocations = map[string]Allocation{"optional": a}
+	c.scheduleDiagnostics(context.Background(), &a)
+	if slow.attempts != 1 || slow.unbounded || a.DiagnosticsScheduled {
+		t.Fatal("optional save was unbounded or failed save was marked persisted")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.scheduleDiagnostics(ctx, &a)
+	if slow.attempts != 1 {
+		t.Fatal("canceled teardown attempted optional diagnostic persistence")
+	}
+}

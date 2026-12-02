@@ -61,8 +61,11 @@ and expiry using fixed enums/counts, not raw AWS errors. Preserve appropriate ac
 this adds no new log service, bucket, credential, public endpoint or export sink.
 
 Retirement and lifetime reconciliation persist a bounded capture request; they
-never fetch console output. VM termination, runner cleanup and slot release do
-not wait for console availability. For serverless installations, the default-off
+never fetch console output. Optional capture persistence has a combined load/save
+deadline of at most 100 ms and one tenth of the caller's remaining deadline.
+Canceled calls skip it; failed/timed-out saves are best-effort and can lose a
+capture. Required lifecycle writes keep the original context. VM termination,
+runner cleanup and slot release do not wait for console availability. For serverless installations, the default-off
 service parameter adds a separate collector Lambda to the existing minute clock.
 It has its own concurrency reservation and 15-second invocation timeout, shares
 the existing private log destination, and does not load GitHub App credentials.
@@ -106,7 +109,7 @@ Local suites exercise real child exit/signal/timeout/abort, original-failure
 preservation despite diagnostic storage failures, strict bounded file validation,
 unknown-field/credential exclusion,
 console ownership, default-off snapshots, buffered retries, blocked-console
-independence and slot release.
+independence, slow capture persistence, cancellation and slot release.
 Run the normal Node/Go suites and `go test ./internal/awsspot` for the portable
 Python collector policy test. These tests require no live AWS or Docker daemon.
 
