@@ -78,7 +78,10 @@ expected/written serial byte counts. Serial `accepted` is sticky: once a complet
 write succeeds, a failed or partial shutdown replay cannot erase that history or
 its successful byte counts. A separate `replay` object records `status`,
 `attempts`, `expectedBytes` and `writtenBytes` for replay; `not_attempted` has zero
-counts. Original and replay attempts share the existing maximum of three.
+counts. Original and replay attempts share the existing maximum of three. If the only
+serial attempt is one replay, the overall status and both byte counts must match
+that replay exactly. Historical acceptance remains possible when earlier
+attempts existed.
 Snapshot summaries count serial history and replay outcomes separately. Counts
 are report rows rather than distinct writes; legacy snapshots may retain both
 an accepted report and a later failed report for the same fingerprint.

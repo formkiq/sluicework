@@ -79,6 +79,12 @@ func (v HookDelivery) Valid() bool {
 		if v.Replay.Status == "accepted" && v.Serial != "accepted" {
 			return false
 		}
+		// With exactly one attempt, there is no earlier acceptance to preserve.
+		// The overall result must describe that replay, including its byte counts.
+		if v.SerialAttempts == 0 && v.Replay.Attempts == 1 &&
+			(v.Serial != v.Replay.Status || v.ExpectedBytes != v.Replay.ExpectedBytes || v.WrittenBytes != v.Replay.WrittenBytes) {
+			return false
+		}
 		attempts += v.Replay.Attempts
 	}
 	return attempts <= 3 && validSerialResult(v.Serial, attempts, v.ExpectedBytes, v.WrittenBytes)

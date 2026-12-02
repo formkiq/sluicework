@@ -143,6 +143,52 @@ func TestReplaySchemaRejectsUnknownDuplicateNullAndOverBudgetFields(t *testing.T
 	}
 }
 
+func TestSoleReplayAttemptRequiresMatchingSerialResult(t *testing.T) {
+	record := finalRecord(t)
+	for _, status := range []string{"accepted", "partial", "unavailable"} {
+		t.Run(status, func(t *testing.T) {
+			written := 500
+			if status == "partial" {
+				written = 3
+			}
+			if status == "unavailable" {
+				written = 0
+			}
+			v := HookDelivery{Version: 2, RecordID: HookRecordID(record), Phase: record.Phase, State: "finished", ExitCode: record.ExitCode, Journal: "accepted", JournalAttempts: 1, Serial: status, SerialAttempts: 0, ExpectedBytes: 500, WrittenBytes: written, Replay: &HookReplay{Status: status, Attempts: 1, ExpectedBytes: 500, WrittenBytes: written}}
+			parse := func(value HookDelivery) []HookDelivery {
+				raw, _ := json.Marshal(value)
+				return ParseHookDeliveries([]byte(HookDeliveryPrefix + string(raw)))
+			}
+			if len(parse(v)) != 1 {
+				t.Fatal("matching replay-only report rejected")
+			}
+			bad := v
+			bad.ExpectedBytes = 600
+			if status == "accepted" {
+				bad.WrittenBytes = 600
+			}
+			if len(parse(bad)) != 0 {
+				t.Fatal("single attempt had conflicting byte counts")
+			}
+			if status != "accepted" {
+				bad = v
+				bad.Serial = "accepted"
+				bad.WrittenBytes = 500
+				if len(parse(bad)) != 0 {
+					t.Fatal("sole failed/partial replay fabricated acceptance")
+				}
+			} else {
+				// Two replays may legitimately include an earlier success. A later
+				// failure must still preserve that historical acceptance.
+				v.Replay = &HookReplay{Status: "unavailable", Attempts: 2, ExpectedBytes: 500}
+				if len(parse(v)) != 1 {
+					t.Fatal("legitimate prior replay acceptance erased")
+				}
+			}
+		})
+	}
+}
+
 func TestRepeatedEarlyFramesCannotConsumeTheSnapshotCapBeforeFinalRecords(t *testing.T) {
 	record := finalRecord(t)
 	early := record
