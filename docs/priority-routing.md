@@ -61,9 +61,11 @@ request title. A returned ID is a correlation hint, not proof of worker identity
 
 If the response or its durable save is lost, recovery paginates the worker's
 `workflow_dispatch` runs filtered by workflow SHA and branch (at most ten pages
-of 100). Distinct matching runs, incomplete pagination or an unconfirmed dispatch
-retain the reservation and block another dispatch. Older accepted records and
-servers returning an empty response use the same recovery path.
+of 100). Recovery requires a valid, stable advertised count, the expected row
+count on each page and distinct run IDs. Empty/short pages that contradict the
+count, changing counts, repeated IDs, distinct matching runs or an unconfirmed
+dispatch retain the reservation and block another dispatch. Older accepted
+records and servers returning an empty response use the same recovery path.
 
 Accepted workers are observed and terminal completion callbacks are processed
 before discovering new requests. A discovery failure remains an operational

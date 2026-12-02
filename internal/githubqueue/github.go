@@ -361,16 +361,35 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 	var run workflowRun
 	if r.Attempt.RunID == 0 {
 		matches := map[int64]workflowRun{}
+		seenRuns := map[int64]bool{}
+		advertisedTotal := -1
 		for page := 1; page <= 10; page++ {
 			var list struct {
-				Total int           `json:"total_count"`
+				Total *int          `json:"total_count"`
 				Runs  []workflowRun `json:"workflow_runs"`
 			}
 			path := fmt.Sprintf("/actions/workflows/sluicework-build.yml/runs?event=workflow_dispatch&head_sha=%s&branch=%s&per_page=100&page=%d", url.QueryEscape(r.WorkflowSHA), url.QueryEscape(r.Ref), page)
 			if err := p.api(ctx, r.Repository, "GET", path, nil, &list); err != nil {
 				return Observation{}, err
 			}
+			// A partial or shifting listing cannot establish uniqueness. Do
+			// not infer completion from an empty/short page when the count
+			// promises more rows, including a potentially duplicate dispatch.
+			if list.Total == nil || *list.Total < 0 {
+				return Observation{}, errors.New("worker dispatch listing has no valid count; reservation retained")
+			}
+			if advertisedTotal < 0 {
+				advertisedTotal = *list.Total
+			}
+			expected := min(100, max(0, advertisedTotal-(page-1)*100))
+			if *list.Total != advertisedTotal || len(list.Runs) != expected {
+				return Observation{}, errors.New("worker dispatch pagination contradicts advertised count; reservation retained")
+			}
 			for _, candidate := range list.Runs {
+				if candidate.ID <= 0 || seenRuns[candidate.ID] {
+					return Observation{}, errors.New("worker dispatch pagination repeats or omits run identities; reservation retained")
+				}
+				seenRuns[candidate.ID] = true
 				if candidate.Title == r.RunTitle() {
 					matches[candidate.ID] = candidate
 				}
@@ -378,7 +397,7 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 			if len(matches) > 1 {
 				return Observation{}, errors.New("ambiguous worker dispatch; refusing another build")
 			}
-			if len(list.Runs) == 0 || (list.Total > 0 && page*100 >= list.Total) || (list.Total == 0 && len(list.Runs) < 100) {
+			if page*100 >= advertisedTotal {
 				break
 			}
 			if page == 10 {

@@ -122,9 +122,13 @@ func TestLostDispatchResponseUsesPaginatedExactRecovery(t *testing.T) {
 					if mode == "later page unavailable" && pages == 2 {
 						return nil, errors.New("temporary listing failure")
 					}
-					rows := []workflowRun{{ID: 50, Title: "unrelated"}}
+					count := 100
+					if pages == 2 && mode != "pagination limit" {
+						count = 1
+					}
+					rows := recoveryPage(pages, count)
 					if pages == 2 || (pages == 1 && mode != "later page" && mode != "pagination limit") {
-						rows = []workflowRun{run}
+						rows[0] = run
 					}
 					if mode == "duplicate across pages" && pages == 2 {
 						rows[0].ID++
@@ -142,7 +146,7 @@ func TestLostDispatchResponseUsesPaginatedExactRecovery(t *testing.T) {
 				}
 			}
 			o, err := p.Observe(context.Background(), r)
-			if mode == "later page" || mode == "repeated same run" {
+			if mode == "later page" {
 				if err != nil || pages != 2 || !o.Found || o.ID != 987 {
 					t.Fatal(o, pages, err)
 				}
