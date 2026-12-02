@@ -111,3 +111,23 @@ func TestDynamoLeaseIsConditionalAndUsesMilliseconds(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 }
+
+func TestDynamoRetainsDispatchedRunIdentityAcrossRestart(t *testing.T) {
+	var item map[string]types.AttributeValue
+	client := dynamoMock{
+		put: func(in *dynamodb.PutItemInput) error { item = in.Item; return nil },
+		get: func(in *dynamodb.GetItemInput) *dynamodb.GetItemOutput { return &dynamodb.GetItemOutput{Item: item} },
+	}
+	r := request("accepted", High, time.Now())
+	r.RepositoryID, r.Kind = 7, "site"
+	r.Attempt = &Attempt{RequestID: "selected", RunID: 987}
+	writer := &DynamoStore{Client: client, Table: "test"}
+	if err := writer.Save(context.Background(), &r); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &DynamoStore{Client: client, Table: "test"}
+	loaded, err := restarted.Get(context.Background(), r.Key())
+	if err != nil || loaded.Attempt == nil || loaded.Attempt.RunID != 987 || loaded.Attempt.RequestID != "selected" {
+		t.Fatal(loaded, err)
+	}
+}

@@ -30,6 +30,7 @@ func TestSQLiteQueuePersistsAndRejectsStaleWrites(t *testing.T) {
 	}
 	stale := r
 	r.State = "waiting"
+	r.Attempt = &Attempt{RequestID: "selected", RunID: 987}
 	if err = store.Save(ctx, &r); err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +43,12 @@ func TestSQLiteQueuePersistsAndRejectsStaleWrites(t *testing.T) {
 	if !errors.Is(store.Save(ctx, &duplicate), ErrExists) {
 		t.Fatal("duplicate parent accepted")
 	}
-	loaded, err := store.Get(ctx, r.Key())
-	if err != nil || loaded.State != "waiting" {
+	restarted, err := NewSQLiteStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := restarted.Get(ctx, r.Key())
+	if err != nil || loaded.State != "waiting" || loaded.Attempt == nil || loaded.Attempt.RunID != 987 {
 		t.Fatalf("%+v %v", loaded, err)
 	}
 	if _, err = store.Get(ctx, "missing"); !errors.Is(err, ErrNotFound) {
