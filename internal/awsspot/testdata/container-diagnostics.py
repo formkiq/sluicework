@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 module = runpy.run_path(str(Path(__file__).resolve().parents[1]/'containers/collect.py'))
 collect, sanitize = module['collect'], module['sanitize']
-record = dict(version=1, phase='run_script_step', state='finished', startedAt=1234567890000, elapsedMs=1234,
+record = dict(version=2, operation='exec', phase='run_script_step', state='finished', startedAt=1234567890000, elapsedMs=1234,
               reason='aborted', exitCode=143, signal='SIGTERM', receivedSignal='SIGTERM',
-              cleanup=dict(status='failed', reason='exit', exitCode=9, signal=None))
+              cleanup=dict(operation='cleanup', status='failed', reason='exit', exitCode=9, signal=None))
 
 class Policy(unittest.TestCase):
     def test_fixed_schema_discards_inputs_and_messages(self):
@@ -22,16 +22,16 @@ class Policy(unittest.TestCase):
         for field in ['phase', 'state', 'version']:
             self.assertIsNone(sanitize(dict(record, **{field: ['synthetic-secret']})))
     def test_malformed_records_are_rejected_not_repaired(self):
-        for field, invalid in [('reason', 'unknown'), ('exitCode', 999), ('signal', 'SIGSECRET'),
+        for field, invalid in [('operation', 'synthetic-secret'), ('reason', 'unknown'), ('exitCode', 999), ('signal', 'SIGSECRET'),
                                ('receivedSignal', ['SIGTERM']), ('elapsedMs', True), ('startedAt', None)]:
             self.assertIsNone(sanitize(dict(record, **{field: invalid})))
-        for field, invalid in [('status', 'unknown'), ('reason', 'unknown'), ('exitCode', -1), ('signal', 15)]:
+        for field, invalid in [('operation', 'synthetic-secret'), ('status', 'unknown'), ('reason', 'unknown'), ('exitCode', -1), ('signal', 15)]:
             self.assertIsNone(sanitize(dict(record, cleanup=dict(record['cleanup'], **{field: invalid}))))
         self.assertIsNone(sanitize(dict(record, state='unknown')))
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve(); root.chmod(0o700)
             file = root/'1234567890000-1-aaaaaaaaaaaaaaaa.json'
-            for raw in [json.dumps(record).replace('"version": 1', '"version": 1, "version": 2'),
+            for raw in [json.dumps(record).replace('"version": 2', '"version": 2, "version": 1'),
                         json.dumps(record).replace('"status": "failed"', '"status": "failed", "status": "succeeded"'),
                         json.dumps(dict(record, reason='unknown'))]:
                 file.write_text(raw); file.chmod(0o600)
@@ -49,6 +49,14 @@ class Policy(unittest.TestCase):
             file.chmod(0o600)
             file.unlink(); file.symlink_to(root/'missing')
             self.assertEqual(collect(root, os.getuid(), set()), [])
+    def test_operation_changes_are_retained_without_repeating_elapsed_updates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); root.chmod(0o700)
+            file = root/'1234567890000-1-aaaaaaaaaaaaaaaa.json'
+            seen = set()
+            for operation, elapsed, expected in [('exec', 1, 1), ('exec', 2, 0), ('inspect_exit', 3, 1)]:
+                file.write_text(json.dumps(dict(record, operation=operation, elapsedMs=elapsed))); file.chmod(0o600)
+                self.assertEqual(len(collect(root, os.getuid(), seen)), expected)
     def test_limits_and_no_parent_symlinks(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve(); private = root/'private'; private.mkdir(mode=0o700)

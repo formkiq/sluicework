@@ -65,7 +65,7 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration, report func(er
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			timer := time.NewTicker(interval)
+			timer := time.NewTicker(2 * time.Second)
 			defer timer.Stop()
 			for {
 				collector.CaptureDiagnostics(diagnosticCtx)

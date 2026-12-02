@@ -114,6 +114,17 @@
         },
         "SSESpecification": {
           "SSEEnabled": true
+        },
+        "StreamSpecification": {
+          "Fn::If": [
+            "HookDiagnosticsEnabled",
+            {
+              "StreamViewType": "KEYS_ONLY"
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
         }
       }
     },
@@ -185,6 +196,29 @@
                       "Arn"
                     ]
                   }
+                },
+                {
+                  "Fn::If": [
+                    "HookDiagnosticsEnabled",
+                    {
+                      "Effect": "Allow",
+                      "Action": [
+                        "dynamodb:DescribeStream",
+                        "dynamodb:GetRecords",
+                        "dynamodb:GetShardIterator",
+                        "dynamodb:ListStreams"
+                      ],
+                      "Resource": {
+                        "Fn::GetAtt": [
+                          "Queue",
+                          "StreamArn"
+                        ]
+                      }
+                    },
+                    {
+                      "Ref": "AWS::NoValue"
+                    }
+                  ]
                 }
               ]
             }
@@ -336,7 +370,7 @@
           "arm64"
         ],
         "MemorySize": 256,
-        "Timeout": 15,
+        "Timeout": 55,
         "ReservedConcurrentExecutions": 1,
         "Role": {
           "Fn::GetAtt": [
@@ -387,6 +421,33 @@
           "Fn::GetAtt": [
             "Clock",
             "Arn"
+          ]
+        }
+      }
+    },
+    "HookDiagnosticStream": {
+      "Type": "AWS::Lambda::EventSourceMapping",
+      "Condition": "HookDiagnosticsEnabled",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "HookDiagnosticCollector"
+        },
+        "EventSourceArn": {
+          "Fn::GetAtt": [
+            "Queue",
+            "StreamArn"
+          ]
+        },
+        "StartingPosition": "LATEST",
+        "BatchSize": 100,
+        "MaximumBatchingWindowInSeconds": 0,
+        "MaximumRecordAgeInSeconds": 120,
+        "MaximumRetryAttempts": 0,
+        "FilterCriteria": {
+          "Filters": [
+            {
+              "Pattern": "{\"dynamodb\":{\"Keys\":{\"id\":{\"S\":[{\"prefix\":\"spot-fleet:\"}]}}}}"
+            }
           ]
         }
       }

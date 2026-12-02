@@ -13,6 +13,140 @@ import (
 
 const diagnosticJSON = `{"version":1,"phase":"run_container_step","state":"finished","startedAt":1234567890000,"elapsedMs":15,"reason":"exit","exitCode":7,"signal":null,"receivedSignal":null,"cleanup":{"status":"failed","reason":"exit","exitCode":9,"signal":null}}`
 
+func TestVersionTwoOperationsAreStrictAndLegacyRecordsRemainReadable(t *testing.T) {
+	v2 := strings.Replace(diagnosticJSON, `"version":1`, `"version":2,"operation":"inspect_exit"`, 1)
+	v2 = strings.Replace(v2, `"cleanup":{`, `"cleanup":{"operation":"cleanup",`, 1)
+	if len(ParseHookDiagnostics([]byte(HookDiagnosticPrefix+v2))) != 1 {
+		t.Fatal("v2 operation record lost")
+	}
+	for _, bad := range []string{
+		strings.Replace(v2, `"inspect_exit"`, `"synthetic-secret"`, 1),
+		strings.Replace(v2, `"operation":"cleanup"`, `"operation":null`, 1),
+		strings.Replace(v2, `"operation":"cleanup",`, "", 1),
+		strings.Replace(v2, `"operation":"inspect_exit"`, `"operation":"inspect_exit","Operation":"pull"`, 1),
+	} {
+		if len(ParseHookDiagnostics([]byte(HookDiagnosticPrefix+bad))) != 0 {
+			t.Fatal("invalid operation exported")
+		}
+	}
+}
+
+func TestActiveCaptureCoversShortJobsDeduplicatesRecordsAndRetainsAfterCleanup(t *testing.T) {
+	c, store, base, _, now := fixture(t)
+	reader := &diagnosticFakeCloud{fakeCloud: base}
+	c.Cloud = reader
+	id := "i-00000000000000001"
+	a := Allocation{State: "booting", InstanceID: id, Spec: LaunchSpec{Job: job("active", "org/one"), HookDiagnosticsConsole: true, Expires: now.Add(time.Hour)}}
+	store.s.Allocations = map[string]Allocation{"active": a}
+	base.instances[id] = Instance{ID: id, State: "running", Owned: true}
+	if err := c.update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := store.Load(context.Background())
+	if len(state.DiagnosticPolls) != 1 || !state.Allocations["active"].DiagnosticsScheduled {
+		t.Fatal("activation did not durably start capture")
+	}
+	var one HookDiagnostic
+	json.Unmarshal([]byte(diagnosticJSON), &one)
+	two := one
+	two.Operation = "inspect_exit"
+	two.Version = 2
+	two.Cleanup.Operation = "cleanup"
+	reader.records = []HookDiagnostic{one}
+	var logs []PrivateHookDiagnostic
+	c.PrivateHookLog = func(v PrivateHookDiagnostic) { logs = append(logs, v) }
+	if !c.pollDiagnostics(context.Background()) || len(logs) != 1 {
+		t.Fatal("no capture while running")
+	}
+	reader.records = []HookDiagnostic{one, two}
+	for n := 0; n < 7; n++ {
+		*now = now.Add(5 * time.Second)
+		c.pollDiagnostics(context.Background())
+	}
+	reader.records = []HookDiagnostic{two, one}
+	*now = now.Add(5 * time.Second)
+	c.pollDiagnostics(context.Background())
+	state, _ = store.Load(context.Background())
+	if len(logs) != 2 || state.DiagnosticPolls[id].PostAttempts != 0 || state.DiagnosticPolls[id].Attempts < 8 {
+		t.Fatal("active budget exhausted or repeated snapshots duplicated records")
+	}
+	base.instances[id] = Instance{ID: id, State: "terminated", Owned: true}
+	if done, err := c.Retire(context.Background(), "active"); !done || err != nil {
+		t.Fatal(done, err)
+	}
+	c.pollDiagnostics(context.Background())
+	state, _ = store.Load(context.Background())
+	if len(state.Allocations) != 0 || len(logs) != 2 || state.DiagnosticPolls[id].PostAttempts != 1 {
+		t.Fatal("cleanup lost retained logs or post-termination budget")
+	}
+	*now = now.Add(4 * time.Minute)
+	c.pollDiagnostics(context.Background())
+	state, _ = store.Load(context.Background())
+	if len(state.DiagnosticPolls) != 0 {
+		t.Fatal("post-termination capture not bounded")
+	}
+}
+
+type unavailableCheckpointStore struct{ Store }
+
+func TestMissingFinalSaveStillBoundsPostCaptureAfterSlotRelease(t *testing.T) {
+	c, store, base, _, now := fixture(t)
+	c.Cloud = &diagnosticFakeCloud{fakeCloud: base}
+	a := Allocation{State: "booting", InstanceID: "i-00000000000000001", Spec: LaunchSpec{Job: job("lost-final", "org/one"), HookDiagnosticsConsole: true, Expires: now.Add(time.Hour)}}
+	store.s.Allocations = map[string]Allocation{"lost-final": a}
+	if err := c.update(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate positive cleanup whose optional final capture update was lost.
+	if err := c.forget(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+	c.pollDiagnostics(context.Background())
+	state, _ := store.Load(context.Background())
+	if state.DiagnosticPolls[a.InstanceID].Until.After(now.Add(3 * time.Minute)) {
+		t.Fatal("active deadline escaped into final retry window")
+	}
+	*now = now.Add(4 * time.Minute)
+	c.pollDiagnostics(context.Background())
+	state, _ = store.Load(context.Background())
+	if len(state.DiagnosticPolls) != 0 {
+		t.Fatal("lost final save left unbounded capture")
+	}
+}
+
+func (s unavailableCheckpointStore) Save(ctx context.Context, state *State) error {
+	for _, p := range state.DiagnosticPolls {
+		if len(p.Seen) > 0 {
+			return errors.New("synthetic-secret")
+		}
+	}
+	return s.Store.Save(ctx, state)
+}
+func TestFailedDedupeCheckpointIsReportedAndRetriedWithoutFalseRetention(t *testing.T) {
+	c, store, base, _, now := fixture(t)
+	var record HookDiagnostic
+	json.Unmarshal([]byte(diagnosticJSON), &record)
+	c.Cloud = &diagnosticFakeCloud{fakeCloud: base, records: []HookDiagnostic{record}}
+	a := Allocation{Spec: LaunchSpec{Job: job("checkpoint", "org/one"), HookDiagnosticsConsole: true}, State: "terminated", InstanceID: "i-00000000000000001"}
+	store.s.Allocations = map[string]Allocation{"checkpoint": a}
+	c.scheduleDiagnostics(context.Background(), &a)
+	c.Store = unavailableCheckpointStore{Store: store}
+	logs := 0
+	c.PrivateHookLog = func(PrivateHookDiagnostic) { logs++ }
+	var statuses []PrivateHookCapture
+	c.PrivateHookCaptureLog = func(s PrivateHookCapture) { statuses = append(statuses, s) }
+	c.pollDiagnostics(context.Background())
+	if logs != 0 || len(statuses) != 1 || statuses[0].Status != "checkpoint_unavailable" {
+		t.Fatal("failed checkpoint claimed retention")
+	}
+	c.Store = store
+	*now = now.Add(time.Minute)
+	c.pollDiagnostics(context.Background())
+	if logs != 1 {
+		t.Fatal("failed checkpoint prevented later retention")
+	}
+}
+
 func TestHookDiagnosticParserRejectsUnknownDuplicateAndSensitiveFields(t *testing.T) {
 	good := HookDiagnosticPrefix + diagnosticJSON + "\n"
 	if len(ParseHookDiagnostics([]byte("boot-noise synthetic-secret\n"+good))) != 1 {

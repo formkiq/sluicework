@@ -329,3 +329,36 @@ test('failed preparation preserves the service failure when cleanup also fails',
   await assert.rejects(f.hooks.prepare({ services: [{ image }] }), /health check failed/)
   assert.equal(f.hooks.cleanupOutcome.status, 'failed')
 })
+
+test('successful main followed by inspect failure records the primary operation separately from cleanup', async t => {
+  const f = await fixture(t, ['docker-action-v1'])
+  let mainSucceeded = false
+  const original = f.hooks.docker
+  f.hooks.docker = async (args, settings) => {
+    if (args[0] === 'start' && args.includes('--attach')) mainSucceeded = true
+    if (mainSucceeded && args[0] === 'container' && args[1] === 'inspect' && settings.timeout !== 15000) throw new CommandFailure(125)
+    return original(args, settings)
+  }
+  const { invokeHook, diagnosticRecord } = await import('./diagnostics.mjs')
+  const records = []
+  const code = await invokeHook({ loadHooks: async () => f.hooks,
+    readInput: async () => ({ command: 'run_container_step', args: { image } }), respond: async () => {},
+    journal: { write: async r => records.push(diagnosticRecord(r)) } })
+  assert.equal(mainSucceeded, true); assert.equal(code, 125)
+  assert.equal(records.at(-1).operation, 'inspect_exit')
+  assert.equal(records.at(-1).cleanup.operation, 'cleanup')
+  assert.equal(records.at(-1).cleanup.status, 'succeeded')
+})
+test('exact exit seven survives a real hook cleanup failure with separate operation results', async t => {
+  const f = await fixture(t, ['docker-action-v1'])
+  f.fake.exitCode = 7; f.fake.broken = args => args[0] === 'rm'
+  const { invokeHook, diagnosticRecord } = await import('./diagnostics.mjs')
+  const records = []
+  const code = await invokeHook({ loadHooks: async () => f.hooks,
+    readInput: async () => ({ command: 'run_container_step', args: { image } }), respond: async () => {},
+    journal: { write: async r => records.push(diagnosticRecord(r)) } })
+  const last = records.at(-1)
+  assert.equal(code, 7); assert.equal(last.exitCode, 7); assert.equal(last.operation, 'inspect_exit')
+  assert.equal(last.cleanup.exitCode, 125); assert.equal(last.cleanup.operation, 'cleanup')
+  assert.equal(last.cleanup.status, 'failed')
+})

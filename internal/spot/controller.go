@@ -205,6 +205,12 @@ func (c *Controller) update(ctx context.Context, a Allocation) error {
 			return ErrConflict
 		}
 		s.Allocations[a.Spec.Job.ID] = a
+		if a.InstanceID != "" && a.Spec.HookDiagnosticsConsole && (a.State == "booting" || a.State == "ready" || s.DiagnosticPolls[a.InstanceID].AllocationID == a.Spec.Job.ID) {
+			if c.prepareDiagnostic(&s, &a) {
+				a.DiagnosticsScheduled = true
+				s.Allocations[a.Spec.Job.ID] = a
+			}
+		}
 		if e = c.Store.Save(ctx, &s); errors.Is(e, ErrConflict) {
 			continue
 		}

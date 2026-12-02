@@ -59,11 +59,12 @@ jobs:
           test "$IMAGE_RESULT" = image-success
           test "$FAILURE_OUTCOME" = failure
       - name: Bundle verified native output
-        run: node scripts/sluicework/priority/bundle.mjs create .sluicework-bundle
+        run: node scripts/sluicework/priority/bundle.mjs create sluicework-smoke-bundle
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: sluicework-${{ inputs.build_kind }}-Linux-X64
-          path: .sluicework-bundle/
+          path: sluicework-smoke-bundle/
+          if-no-files-found: error
 # Docker post entries run after upload; the registered post verifier runs AFTER
 # them. Completion must wait for final worker success, then authenticate the
 # selected worker/source/ZIP digest/native target and execute the exact artifact.

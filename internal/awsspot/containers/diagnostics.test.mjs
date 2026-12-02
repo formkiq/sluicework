@@ -83,3 +83,13 @@ test('diagnostic open, phase writes, final write and close failures never change
     assert.equal(ran, 1); assert.equal(responded, exit ? 0 : 1)
   }
 })
+
+test('response failure is explicitly diagnosed without raw errors', async () => {
+  const records = []
+  const code = await invokeHook({ loadHooks: async () => ({ run: async () => ({}) }),
+    readInput: async () => ({ command: 'run_container_step' }),
+    respond: async () => { throw new Error('synthetic-secret-path') },
+    journal: { write: async r => records.push(diagnosticRecord(r)) } })
+  assert.equal(code, 1); assert.equal(records.at(-1).operation, 'write_response')
+  assert.ok(!JSON.stringify(records).includes('synthetic-secret'))
+})

@@ -10,8 +10,9 @@ REASONS = {'pending', 'success', 'exit', 'signal', 'aborted', 'timeout', 'overfl
 SIGNALS = {'SIGHUP', 'SIGINT', 'SIGQUIT', 'SIGILL', 'SIGABRT', 'SIGBUS', 'SIGFPE', 'SIGKILL', 'SIGUSR1', 'SIGSEGV', 'SIGUSR2', 'SIGPIPE', 'SIGALRM', 'SIGTERM', 'SIGXCPU', 'SIGXFSZ', 'SIGSYS'}
 
 
-FIELDS = {'version', 'phase', 'state', 'startedAt', 'elapsedMs', 'reason', 'exitCode', 'signal', 'receivedSignal', 'cleanup'}
-CLEANUP_FIELDS = {'status', 'reason', 'exitCode', 'signal'}
+OPERATIONS = {'none', 'pull', 'build', 'create', 'start', 'start_attach', 'inspect', 'inspect_exit', 'exec', 'network', 'cleanup', 'write_response'}
+FIELDS = {'operation', 'version', 'phase', 'state', 'startedAt', 'elapsedMs', 'reason', 'exitCode', 'signal', 'receivedSignal', 'cleanup'}
+CLEANUP_FIELDS = {'operation', 'status', 'reason', 'exitCode', 'signal'}
 
 
 def unique_fields(pairs):
@@ -35,10 +36,12 @@ def choice(value, allowed):
 def sanitize(data):
     # Validate the complete canonical schema before exposing any record. Never
     # repair invalid enums/numbers into a different, valid-looking event.
-    if not isinstance(data, dict) or set(data) != FIELDS or type(data['version']) is not int or data['version'] != 1:
+    if not isinstance(data, dict) or set(data) != FIELDS or type(data['version']) is not int or data['version'] != 2:
         return None
     cleanup = data['cleanup']
     if not isinstance(cleanup, dict) or set(cleanup) != CLEANUP_FIELDS:
+        return None
+    if not choice(data['operation'], OPERATIONS) or not choice(cleanup['operation'], OPERATIONS):
         return None
     if not choice(data['phase'], PHASES) or not choice(data['state'], {'started', 'finished'}) or not choice(data['reason'], REASONS):
         return None
@@ -89,7 +92,8 @@ def collect(directory, uid, seen):
                     record = sanitize(json.loads(os.read(handle, 2049), object_pairs_hook=unique_fields))
                     if record is None:
                         continue
-                    key = (name, record['phase'], record['state'], record['cleanup']['status'])
+                    key = (name, record['phase'], record['state'], record['operation'], record['reason'], record['exitCode'], record['signal'],
+                           record['cleanup']['status'], record['cleanup']['operation'], record['cleanup']['reason'], record['cleanup']['exitCode'], record['cleanup']['signal'])
                     if key not in seen:
                         seen.add(key)
                         results.append(record)

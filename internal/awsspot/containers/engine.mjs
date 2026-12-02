@@ -3,7 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { failureDetails, signals } from './diagnostics.mjs'
+import { failureDetails, operations, signals } from './diagnostics.mjs'
 import { contract, dockerfilePath, environment, externals, mounts, options, pinnedImage, ports, requireThat, runnerArguments, safePath, strings, text, translate, work } from './policy.mjs'
 
 const labelKey = 'io.sluicework.container-job'
@@ -56,7 +56,21 @@ export class Hooks {
     this.filter = `${labelKey}=${this.owner}`
   }
   need(mode) { requireThat(this.accepted.capabilities.includes(mode), `Allocation does not grant ${mode}`) }
-  async call(args, settings = {}) { return await this.docker(args, { signal: this.signal, ...settings }) }
+  remember(error) {
+    try { if (error && typeof error === 'object' && !operations.includes(error.operation)) error.operation = this.operation || 'none' } catch {}
+    return error
+  }
+  async call(args, settings = {}) {
+    const inferred = args[0] === 'start' && args.includes('--attach') ? 'start_attach' :
+      ['pull', 'login'].includes(args[0]) ? 'pull' : ['build', 'create', 'start', 'exec', 'network'].includes(args[0]) ? args[0] :
+      args.includes('inspect') ? 'inspect' : 'cleanup'
+    const { operation: requested, ...commandSettings } = settings
+    const operation = this.cleaning ? 'cleanup' : operations.includes(requested) ? requested : inferred
+    this.operation = operation
+    try { await this.onOperation?.(operation, !!this.cleaning) } catch {}
+    try { return await this.docker(args, { signal: this.signal, ...commandSettings }) }
+    catch (error) { throw this.remember(error) }
+  }
   async inspect(kind, id, settings = {}) {
     requireThat(/^[a-f0-9]{12,64}$/.test(id), 'Invalid container resource identity')
     const data = JSON.parse(await this.call([kind, 'inspect', id], settings))[0]
@@ -80,7 +94,7 @@ export class Hooks {
     try {
       await this.call(['login', '--username', username, '--password-stdin', registry], { input: `${password}\n`, config })
       await this.call(['pull', '--platform=linux/amd64', c.image], { config })
-    } catch (error) { failed = true; throw error } finally { await this.cleanupAfter(() => rm(config, { recursive: true, force: true }), failed) }
+    } catch (error) { failed = true; throw this.remember(error) } finally { await this.cleanupAfter(() => rm(config, { recursive: true, force: true }), failed) }
   }
   async image(c) {
     if (c.dockerfile) {
@@ -167,7 +181,7 @@ export class Hooks {
         context.container = { id: state.job, network: this.network }
       }
       return { state, context, isAlpine }
-    } catch (error) { await this.cleanupAfter(() => this.cleanup(), true); throw error }
+    } catch (error) { this.remember(error); await this.cleanupAfter(() => this.cleanup(), true); throw error }
   }
   async script(args, state) {
     this.need('docker-job-v1')
@@ -202,10 +216,10 @@ export class Hooks {
     try {
       id = await this.create(plan, 'action', null, false)
       await this.call(['start', '--attach', id], { stream: true, timeout: 10800000 })
-      const data = await this.inspect('container', id)
+      const data = await this.inspect('container', id, { operation: 'inspect_exit' })
       if (data.State?.ExitCode !== 0) throw new CommandFailure(data.State?.ExitCode || 1)
       return { state: state || { version: 1, owner: this.owner } }
-    } catch (error) { failed = true; throw error } finally {
+    } catch (error) { failed = true; throw this.remember(error) } finally {
       await this.cleanupAfter(async () => {
       if (id) { await this.inspect('container', id, { signal: undefined, timeout: 15000 }); await this.call(['rm', '--force', '--volumes', id], { signal: undefined, timeout: 15000 }) }
       // A container-action-only job has no cleanup_job hook. Remove its network.
@@ -214,10 +228,12 @@ export class Hooks {
     }
   }
   async cleanupAfter(action, preserve = false) {
-    this.cleanupOutcome = { status: 'running', reason: 'pending' }
+    this.cleaning = (this.cleaning || 0) + 1
+    this.cleanupOutcome = { status: 'running', reason: 'pending', operation: 'cleanup' }
     try { await this.onCleanup?.(this.cleanupOutcome) } catch {}
-    try { const result = await action(); this.cleanupOutcome = { status: 'succeeded', reason: 'success' }; return result }
-    catch (error) { this.cleanupOutcome = { status: 'failed', ...failureDetails(error) }; if (!preserve) throw error }
+    try { const result = await action(); this.cleanupOutcome = { status: 'succeeded', reason: 'success', operation: 'cleanup' }; return result }
+    catch (error) { this.cleanupOutcome = { status: 'failed', operation: 'cleanup', ...failureDetails(error) }; if (!preserve) { this.remember(error); throw error } }
+    finally { this.cleaning--; try { await this.onCleanup?.(this.cleanupOutcome) } catch {} }
   }
   async cleanup() { return await this.cleanupAfter(() => this.removeResources()) }
   async removeResources() {

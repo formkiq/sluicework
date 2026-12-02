@@ -16,8 +16,10 @@ test('smoke rendering pins all images, retains separate package fixture, and nev
   const worker=await readFile(`${root}/fixture/worker.fragment.yml`,'utf8')
   assert.ok(!/dnf install|apt-get|setup-node/.test(worker))
   assert.ok(worker.indexOf('Register the last post-job verifier')<worker.indexOf('id: dockerfile'))
+  assert.ok(worker.includes('if-no-files-found: error') && worker.includes('path: sluicework-smoke-bundle/') && !worker.includes('.sluicework-bundle'))
   assert.ok(worker.includes('continue-on-error: true')&&worker.includes('FAILURE_OUTCOME'))
-  assert.ok((await readFile('examples/actions-container-spot/job.fragment.yml','utf8')).includes('dnf install'))
+  const dependency = await readFile('examples/actions-container-spot/job.fragment.yml','utf8')
+  assert.ok(dependency.includes('dnf install') && dependency.includes('if-no-files-found: error') && !dependency.includes('.sluicework-bundle'))
   await assert.rejects(prepareSmoke(image,`${root}/fixture`),/EEXIST/)
 })
 test('post verifier requires every main/post action marker, including expected-failure cleanup',async t=>{
@@ -48,8 +50,20 @@ test('console collection has an opt-in separate Lambda and invocation budget',as
  assert.equal(collector.Properties.Environment.Variables.SLUICEWORK_HOOK_DIAGNOSTICS_ONLY,'1')
  assert.ok(!('GITHUB_KEY_SECRET_ARN' in collector.Properties.Environment.Variables))
  assert.equal(collector.Properties.ReservedConcurrentExecutions,1)
- assert.equal(collector.Properties.Timeout,15)
+ assert.equal(collector.Properties.Timeout,55)
  assert.equal(main.ReservedConcurrentExecutions,1)
  const target=t.Resources.Clock.Properties.Targets.find(x=>x['Fn::If']?.[0]==='HookDiagnosticsEnabled')['Fn::If'][1]
  assert.deepEqual(target.Arn,{'Fn::GetAtt':['HookDiagnosticCollector','Arn']})
+})
+
+test('active capture wakes on key-only fleet changes without exporting private state into events', async () => {
+ const t=JSON.parse(await readFile('infrastructure/priority-queue/service.json','utf8'))
+ assert.deepEqual(t.Resources.Queue.Properties.StreamSpecification['Fn::If'][1],{StreamViewType:'KEYS_ONLY'})
+ const stream=t.Resources.HookDiagnosticStream
+ assert.equal(stream.Condition,'HookDiagnosticsEnabled')
+ assert.deepEqual(stream.Properties.EventSourceArn,{'Fn::GetAtt':['Queue','StreamArn']})
+ assert.equal(stream.Properties.MaximumBatchingWindowInSeconds,0)
+ assert.ok(stream.Properties.FilterCriteria.Filters[0].Pattern.includes('spot-fleet:'))
+ const policy=t.Resources.Role.Properties.Policies[0].PolicyDocument.Statement.find(s=>s['Fn::If']?.[1]?.Action?.includes('dynamodb:GetRecords'))['Fn::If'][1]
+ assert.deepEqual(policy.Resource,{'Fn::GetAtt':['Queue','StreamArn']})
 })

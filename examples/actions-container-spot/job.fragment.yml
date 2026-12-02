@@ -31,10 +31,11 @@ jobs:
           ./dist/bootstrap
           sh examples/actions-container-spot/isolation.sh
       - name: Bundle verified native output
-        run: node scripts/sluicework/priority/bundle.mjs create .sluicework-bundle
+        run: node scripts/sluicework/priority/bundle.mjs create sluicework-container-bundle
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: sluicework-${{ inputs.build_kind }}-Linux-X64
-          path: .sluicework-bundle/
+          path: sluicework-container-bundle/
+          if-no-files-found: error
 # Hosted completion must verify and execute the exact bundle in a fresh pinned
 # target-runtime container before any existing protected deployment job.

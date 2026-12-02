@@ -14,12 +14,14 @@ import (
 const HookDiagnosticPrefix = "Sluicework hook lifecycle "
 
 type HookCleanup struct {
-	Status   string  `json:"status"`
-	Reason   string  `json:"reason"`
-	ExitCode *int    `json:"exitCode"`
-	Signal   *string `json:"signal"`
+	Operation string  `json:"operation,omitempty"`
+	Status    string  `json:"status"`
+	Reason    string  `json:"reason"`
+	ExitCode  *int    `json:"exitCode"`
+	Signal    *string `json:"signal"`
 }
 type HookDiagnostic struct {
+	Operation      string      `json:"operation,omitempty"`
 	Version        int         `json:"version"`
 	Phase          string      `json:"phase"`
 	State          string      `json:"state"`
@@ -47,8 +49,11 @@ func validExit(v *int) bool { return v == nil || (*v >= 0 && *v <= 255) }
 func validReason(v string) bool {
 	return oneOf(v, "pending", "success", "exit", "signal", "aborted", "timeout", "overflow", "spawn", "validation_or_internal")
 }
+func validOperation(v string) bool {
+	return oneOf(v, "none", "pull", "build", "create", "start", "start_attach", "inspect", "inspect_exit", "exec", "network", "cleanup", "write_response")
+}
 func (v HookDiagnostic) Valid() bool {
-	return v.Version == 1 && oneOf(v.Phase, "load_contract", "read_input", "invalid_input", "prepare_job", "run_script_step", "run_container_step", "cleanup_job") && oneOf(v.State, "started", "finished") &&
+	return (v.Version == 1 && v.Operation == "" && v.Cleanup.Operation == "" || v.Version == 2 && validOperation(v.Operation) && validOperation(v.Cleanup.Operation)) && oneOf(v.Phase, "load_contract", "read_input", "invalid_input", "prepare_job", "run_script_step", "run_container_step", "cleanup_job") && oneOf(v.State, "started", "finished") &&
 		v.StartedAt != nil && *v.StartedAt >= 0 && *v.StartedAt <= 9999999999999 && v.ElapsedMs != nil && *v.ElapsedMs >= 0 && *v.ElapsedMs <= 86400000 && validReason(v.Reason) && validExit(v.ExitCode) && validSignal(v.Signal) && validSignal(v.ReceivedSignal) &&
 		oneOf(v.Cleanup.Status, "not_requested", "running", "succeeded", "failed") && validReason(v.Cleanup.Reason) && validExit(v.Cleanup.ExitCode) && validSignal(v.Cleanup.Signal)
 }
@@ -70,9 +75,9 @@ func strictHookKeys(raw []byte, cleanup bool) bool {
 			return false
 		}
 		seen[key] = true
-		valid := oneOf(key, "version", "phase", "state", "startedAt", "elapsedMs", "reason", "exitCode", "signal", "receivedSignal", "cleanup")
+		valid := oneOf(key, "operation", "version", "phase", "state", "startedAt", "elapsedMs", "reason", "exitCode", "signal", "receivedSignal", "cleanup")
 		if cleanup {
-			valid = oneOf(key, "status", "reason", "exitCode", "signal")
+			valid = oneOf(key, "operation", "status", "reason", "exitCode", "signal")
 		}
 		if !valid {
 			return false
@@ -131,6 +136,8 @@ type DiagnosticPoll struct {
 	Until          time.Time `json:"until"`
 	Next           time.Time `json:"next"`
 	Attempts       int       `json:"attempts"`
+	PostAttempts   int       `json:"postAttempts,omitempty"`
+	Seen           []string  `json:"seen,omitempty"`
 	Digest         string    `json:"digest,omitempty"`
 	FinalRequested bool      `json:"finalRequested,omitempty"`
 }
@@ -150,12 +157,7 @@ type diagnosticCloud interface {
 	HookDiagnostics(context.Context, string) ([]HookDiagnostic, error)
 }
 
-// Capture state is independent of capacity reservations. Buffered console reads
-// must never delay positive VM/runner cleanup or occupy a fleet slot.
-func (c *Controller) scheduleDiagnostics(ctx context.Context, a *Allocation) {
-	if !a.Spec.HookDiagnosticsConsole || a.InstanceID == "" {
-		return
-	}
+func diagnosticContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	// Optional persistence must not consume the teardown's deadline. Bound both
 	// Load and Save together, retaining at least 90% of the remaining budget for
 	// EC2 termination and required lifecycle writes. Never detach from cancellation.
@@ -166,13 +168,41 @@ func (c *Controller) scheduleDiagnostics(ctx context.Context, a *Allocation) {
 		}
 	}
 	if budget <= 0 || ctx.Err() != nil {
+		return context.WithDeadline(ctx, time.Now())
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
+// Capture state is independent of capacity reservations. Buffered console reads
+// must never delay positive VM/runner cleanup or occupy a fleet slot.
+func (c *Controller) scheduleDiagnostics(ctx context.Context, a *Allocation) {
+	if !a.Spec.HookDiagnosticsConsole || a.InstanceID == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, budget)
+	ctx, cancel := diagnosticContext(ctx)
 	defer cancel()
+	if ctx.Err() != nil {
+		return
+	}
 	s, e := c.Store.Load(ctx)
 	if e != nil {
 		return
+	}
+	if c.prepareDiagnostic(&s, a) && c.Store.Save(ctx, &s) == nil {
+		a.DiagnosticsScheduled = true
+	}
+}
+
+func diagnosticActive(s State, id string, p DiagnosticPoll, now time.Time) bool {
+	a, ok := s.Allocations[p.AllocationID]
+	return ok && a.Spec.HookDiagnosticsConsole && a.InstanceID == id && a.State != "terminated" && a.State != "terminating" && a.State != "rejected" && now.Before(a.Spec.Expires)
+}
+
+// Pure mutation; activation uses the already-required lifecycle CAS, without an
+// extra diagnostic I/O operation on the launch or teardown path.
+func (c *Controller) prepareDiagnostic(s *State, a *Allocation) bool {
+	if !a.Spec.HookDiagnosticsConsole || a.InstanceID == "" {
+		return false
 	}
 	if s.DiagnosticPolls == nil {
 		s.DiagnosticPolls = map[string]DiagnosticPoll{}
@@ -183,32 +213,53 @@ func (c *Controller) scheduleDiagnostics(ctx context.Context, a *Allocation) {
 			delete(s.DiagnosticPolls, id)
 		}
 	}
-	_, pending := s.DiagnosticPolls[a.InstanceID]
-	if len(s.DiagnosticPolls) >= 64 && !pending {
-		return
+	p, pending := s.DiagnosticPolls[a.InstanceID]
+	original := p
+	if !pending {
+		if a.DiagnosticsScheduled || len(s.DiagnosticPolls) >= 64 {
+			return false
+		}
+		until := now.Add(3 * time.Minute)
+		if a.Spec.Expires.After(now) {
+			until = a.Spec.Expires.Add(3 * time.Minute)
+		}
+		p = DiagnosticPoll{AllocationID: a.Spec.Job.ID, Until: until, Next: now}
 	}
-	if _, ok := s.DiagnosticPolls[a.InstanceID]; !ok && !a.DiagnosticsScheduled {
-		s.DiagnosticPolls[a.InstanceID] = DiagnosticPoll{AllocationID: a.Spec.Job.ID, Until: now.Add(3 * time.Minute), Next: now}
+	if (a.State == "terminated" || a.State == "terminating") && !p.FinalRequested {
+		p.Next, p.FinalRequested = now, true
+		if until := now.Add(3 * time.Minute); until.Before(p.Until) {
+			p.Until = until
+		}
 	}
-	if p, ok := s.DiagnosticPolls[a.InstanceID]; ok && a.State == "terminated" && !p.FinalRequested {
-		p.Next = now
-		p.FinalRequested = true
-		s.DiagnosticPolls[a.InstanceID] = p
-	}
+	s.DiagnosticPolls[a.InstanceID] = p
 	current, ok := s.Allocations[a.Spec.Job.ID]
 	if !ok {
-		return
+		return false
 	}
+	before := current
 	current.DiagnosticsScheduled = true
 	s.Allocations[a.Spec.Job.ID] = current
-	if c.Store.Save(ctx, &s) == nil {
-		a.DiagnosticsScheduled = true
+	metadata, _ := json.Marshal(s.DiagnosticPolls)
+	whole, _ := json.Marshal(s)
+	// Leave room for required lifecycle state; optional metadata cannot make its
+	// enclosing fleet exceed the store's 300 KB receipt limit.
+	if len(metadata) > 100000 || len(whole) > 280000 {
+		if pending {
+			s.DiagnosticPolls[a.InstanceID] = original
+		} else {
+			delete(s.DiagnosticPolls, a.InstanceID)
+		}
+		s.Allocations[a.Spec.Job.ID] = before
+		return false
 	}
+	return true
 }
 
 // Claim a read durably before its API call. A concurrent Lambda cannot spend
 // the same attempt while a slow console response is in flight.
 func (c *Controller) claimDiagnostic(ctx context.Context, id string) (DiagnosticPoll, bool) {
+	ctx, cancel := diagnosticContext(ctx)
+	defer cancel()
 	for attempt := 0; attempt < 4; attempt++ {
 		s, err := c.Store.Load(ctx)
 		if err != nil {
@@ -219,7 +270,14 @@ func (c *Controller) claimDiagnostic(ctx context.Context, id string) (Diagnostic
 			return p, false
 		}
 		now := c.now()
-		expired := !now.Before(p.Until) || p.Attempts >= 5
+		active := diagnosticActive(s, id, p, now)
+		// Recover the bounded final window even if the optional teardown save failed.
+		if !active && p.PostAttempts == 0 {
+			if until := now.Add(3 * time.Minute); until.Before(p.Until) {
+				p.Until = until
+			}
+		}
+		expired := !now.Before(p.Until) || !active && p.PostAttempts >= 5
 		if expired {
 			delete(s.DiagnosticPolls, id)
 		} else {
@@ -227,7 +285,12 @@ func (c *Controller) claimDiagnostic(ctx context.Context, id string) (Diagnostic
 				return p, false
 			}
 			p.Attempts++
-			p.Next = now.Add(30 * time.Second)
+			if active {
+				p.Next = now.Add(5 * time.Second)
+			} else {
+				p.PostAttempts++
+				p.Next = now.Add(30 * time.Second)
+			}
 			s.DiagnosticPolls[id] = p
 		}
 		if err = c.Store.Save(ctx, &s); errors.Is(err, ErrConflict) {
@@ -245,34 +308,50 @@ func (c *Controller) claimDiagnostic(ctx context.Context, id string) (Diagnostic
 	}
 	return DiagnosticPoll{}, false
 }
-func (c *Controller) checkpointDiagnostic(ctx context.Context, id string, claim DiagnosticPoll, digest string) {
+func (c *Controller) checkpointDiagnostic(ctx context.Context, id string, claim DiagnosticPoll, digest string, seen []string) bool {
+	ctx, cancel := diagnosticContext(ctx)
+	defer cancel()
 	for attempt := 0; attempt < 4; attempt++ {
 		s, err := c.Store.Load(ctx)
 		if err != nil {
-			return
+			return false
 		}
 		p, ok := s.DiagnosticPolls[id]
 		if !ok || p.Attempts != claim.Attempts {
-			return
+			return false
 		}
-		p.Digest = digest
+		p.Digest, p.Seen = digest, seen
 		s.DiagnosticPolls[id] = p
+		metadata, _ := json.Marshal(s.DiagnosticPolls)
+		whole, _ := json.Marshal(s)
+		if len(metadata) > 100000 || len(whole) > 280000 {
+			return false
+		}
 		if err = c.Store.Save(ctx, &s); errors.Is(err, ErrConflict) {
 			continue
 		}
-		return
+		return err == nil
 	}
+	return false
 }
-func (c *Controller) pollDiagnostics(ctx context.Context) {
+func (c *Controller) pollDiagnostics(ctx context.Context) bool {
 	cloud, ok := c.Cloud.(diagnosticCloud)
 	if !ok {
-		return
+		return false
 	}
 	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	state, err := c.Store.Load(bounded)
+	read, finish := diagnosticContext(bounded)
+	state, err := c.Store.Load(read)
+	finish()
 	if err != nil {
-		return
+		return false
+	}
+	active := false
+	for id, p := range state.DiagnosticPolls {
+		if diagnosticActive(state, id, p, c.now()) {
+			active = true
+		}
 	}
 	for id := range state.DiagnosticPolls {
 		if bounded.Err() != nil {
@@ -305,20 +384,58 @@ func (c *Controller) pollDiagnostics(ctx context.Context) {
 			sum := sha256.Sum256(encoded)
 			digest := hex.EncodeToString(sum[:])
 			if digest != p.Digest {
-				for _, record := range valid {
-					if c.PrivateHookLog != nil {
-						c.PrivateHookLog(PrivateHookDiagnostic{AllocationID: p.AllocationID, Record: record})
-					}
+				seen := append([]string{}, p.Seen...)
+				newly := []HookDiagnostic{}
+				known := map[string]bool{}
+				for _, key := range seen {
+					known[key] = true
 				}
-				c.checkpointDiagnostic(bounded, id, p, digest)
+				for _, record := range valid {
+					raw, _ := json.Marshal(record)
+					hash := sha256.Sum256(raw)
+					key := hex.EncodeToString(hash[:])
+					if known[key] || len(seen) >= 128 {
+						continue
+					}
+					newly = append(newly, record)
+					seen = append(seen, key)
+					known[key] = true
+				}
+				if c.checkpointDiagnostic(bounded, id, p, digest, seen) {
+					for _, record := range newly {
+						if c.PrivateHookLog != nil {
+							c.PrivateHookLog(PrivateHookDiagnostic{AllocationID: p.AllocationID, Record: record})
+						}
+					}
+				} else {
+					status = "checkpoint_unavailable"
+				}
 			}
 		}
 		if c.PrivateHookCaptureLog != nil {
 			c.PrivateHookCaptureLog(PrivateHookCapture{Version: 1, AllocationID: p.AllocationID, Status: status, Attempt: p.Attempts, Records: count})
 		}
 	}
+	return active
 }
 
 // CaptureDiagnostics is a separate maintenance path, never called by retirement
 // or queue reconciliation. It uses no controller mutex or queue lease.
 func (c *Controller) CaptureDiagnostics(ctx context.Context) { c.pollDiagnostics(ctx) }
+
+// RunDiagnostics keeps the independent serverless invocation alive during short
+// jobs. Durable claims coordinate overlapping stream/clock invocations. Stream
+// updates caused by claims provide continuation; the minute clock repairs gaps.
+func (c *Controller) RunDiagnostics(ctx context.Context) {
+	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	for c.pollDiagnostics(bounded) {
+		timer := time.NewTimer(2 * time.Second)
+		select {
+		case <-bounded.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}

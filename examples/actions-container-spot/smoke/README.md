@@ -38,7 +38,8 @@ references out of public upstream examples.
 
 ## Dispatch through existing trust gates
 
-1. Install matching Actions v11 AMI/dispatcher assets. Keep the shell v6 image.
+1. Install matching Actions v12 AMI/dispatcher assets and the updated optional
+   collector service. Keep the shell v6 image.
 2. Merge `worker.fragment.yml` into the existing authenticated one-job worker;
    keep its immutable repository/workflow/request/source checks. Keep the existing
    bundle config from `examples/docker-spot/bundle.example.json` and adapters.
@@ -55,7 +56,8 @@ references out of public upstream examples.
    service template parameters `HookDiagnosticsConsole=true`. The rendered infrastructure/stack-parameter
    fragments contain those explicit next-trial opt-ins; merge them into the
    existing private configuration rather than replacing it. All defaults remain
-   off. The service opt-in installs the independent collector,
+   off. The service opt-in installs a keys-only stream wake and independent
+   active collector,
    so console reads cannot delay termination. IAM only permits
    reading instances tagged for this fleet. Revert the trial flag after evidence
    is collected; no real infrastructure setting is changed by these examples.
@@ -65,18 +67,21 @@ references out of public upstream examples.
    AMD64 Spot and the reviewed image/profile; a ready runner label alone is not
    evidence of EC2 placement. Run only within the operator's approved cost/window.
 6. Verify checkout, native build/isolation, Dockerfile main, pinned image main,
-   expected exit-7 failure and their step outputs. Three post actions must write
+   expected exit-7 failure and their step outputs. Verify exact `exitCode: 7`
+   in the retained v2 hook diagnostic; the GitHub step outcome alone is insufficient. Three post actions must write
    distinct synthetic markers. The Node post verifier is registered first, so
    it runs after their posts and fails the job if any marker is absent/duplicated.
-   The earlier bundle upload alone is insufficient: completion must wait for
+   The bundle is written to `sluicework-smoke-bundle/`; upload must fail on zero
+   files. The earlier bundle upload alone is insufficient: completion must wait for
    **final worker success after posts**, then authenticate worker/source/artifact
    ID/ZIP digest/native target and run `completion.fragment.yml` on the exact
    verified binary in a fresh pinned target-runtime container. Do not bypass the
    existing protected completion/deployment gate or add deployment credentials.
 7. Verify positive runner/VM/volume cleanup externally and collect only sanitized
    lifecycle summaries. Keep raw console output, grants, account IDs and private
-   image references private. The dispatcher retries buffered console reads best
-   effort for three minutes; a missing final record cannot establish the cause
+   image references private. Confirm validated records were retained while running and remain in the
+   existing private logs after termination. The dispatcher also retries buffered
+   console reads best effort for three minutes; a missing final record cannot establish the cause
    of a SIGKILL, VM loss or GitHub cancellation.
 
 Do not merge PR #6 on a direct-hook pass, hosted fallback, successful upload or

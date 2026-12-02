@@ -97,7 +97,7 @@ func initializeCollector(ctx context.Context) (func(context.Context), error) {
 	if err != nil {
 		return nil, err
 	}
-	return collector.CaptureDiagnostics, nil
+	return collector.RunDiagnostics, nil
 }
 
 func main() {
@@ -106,20 +106,23 @@ func main() {
 	var refreshed time.Time
 	var gate clockGate
 	lambda.Start(func(ctx context.Context, event json.RawMessage) error {
-		return gate.run(event, time.Now(), func() error {
-			// Selected by protected function configuration, never event input.
-			if os.Getenv("SLUICEWORK_HOOK_DIAGNOSTICS_ONLY") == "1" {
-				if collector == nil || time.Since(refreshed) > 15*time.Minute {
-					var err error
-					collector, err = initializeCollector(ctx)
-					if err != nil {
-						return err
-					}
-					refreshed = time.Now()
-				}
-				collector(ctx)
-				return nil
+		// Selected by protected function configuration, never event input.
+		if os.Getenv("SLUICEWORK_HOOK_DIAGNOSTICS_ONLY") == "1" {
+			if err := validateDiagnosticWake(event, os.Getenv("QUEUE_TABLE")); err != nil {
+				return err
 			}
+			if collector == nil || time.Since(refreshed) > 15*time.Minute {
+				var err error
+				collector, err = initializeCollector(ctx)
+				if err != nil {
+					return err
+				}
+				refreshed = time.Now()
+			}
+			collector(ctx)
+			return nil
+		}
+		return gate.run(event, time.Now(), func() error {
 			if engine == nil || time.Since(refreshed) > 15*time.Minute {
 				var err error
 				engine, err = initialize(ctx)
