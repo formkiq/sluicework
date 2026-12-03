@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -238,8 +239,25 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 				continue
 			}
 			start := int((round / uint64(len(p.Config.Repositories))) % uint64(len(repo.Coordinators)))
-			for j := range repo.Coordinators {
-				coordinator := repo.Coordinators[(start+j)%len(repo.Coordinators)]
+			coordinators := make([]Coordinator, len(repo.Coordinators))
+			for j := range coordinators {
+				coordinators[j] = repo.Coordinators[(start+j)%len(repo.Coordinators)]
+			}
+			if pass == 1 {
+				// A newer pending kind must not wait behind an older kind's hints.
+				latest := map[string]time.Time{}
+				for _, c := range coordinators {
+					for _, run := range p.latestHints(c, recent[repo.Name]) {
+						key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, c.Kind)
+						if !p.seen[key] && !attempted[fmt.Sprintf("%s:%d:%d", repo.Name, run.ID, run.Attempt)] {
+							latest[c.File] = run.Created
+							break
+						}
+					}
+				}
+				sort.SliceStable(coordinators, func(i, j int) bool { return latest[coordinators[i].File].After(latest[coordinators[j].File]) })
+			}
+			for _, coordinator := range coordinators {
 				if (pass == 0 && !p.hasFreshCoordinator(repo, coordinator, recent[repo.Name])) || (pass == 1 && !p.hasLatestCoordinator(repo, coordinator, recent[repo.Name], attempted)) {
 					continue
 				}

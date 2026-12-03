@@ -162,11 +162,17 @@ func TestLatestOldHandoffPrecedesHistoricalScans(t *testing.T) {
 	v, _ := old("GET", "/actions/workflows/ci.yml/runs?", nil)
 	run := v.(map[string]any)["workflow_runs"].([]any)[0].(map[string]any)
 	run["created_at"] = p.now().Add(-time.Hour)
+	p.Config.Since = p.now().Add(-24 * time.Hour)
+	stale := map[string]any{}
+	for k, v := range run {
+		stale[k] = v
+	}
+	stale["id"], stale["workflow_id"], stale["path"], stale["created_at"] = 90, 90, ".github/workflows/slow.yml", p.now().Add(-2*time.Hour)
 	authenticated, historyFirst := false, false
 	m.call = func(method, path string, body any) (any, error) {
 		switch {
 		case strings.Contains(path, "/actions/runs?per_page="):
-			return map[string]any{"total_count": 1, "workflow_runs": []any{run}}, nil
+			return map[string]any{"total_count": 1, "workflow_runs": []any{stale, run}}, nil
 		case strings.HasSuffix(path, "/actions/runs/1"):
 			return run, nil
 		case strings.HasSuffix(path, "/workflows/slow.yml"):
