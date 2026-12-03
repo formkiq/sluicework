@@ -40,7 +40,7 @@ func apiCode(e error) string {
 	}
 	return "UnconfirmedRequest"
 }
-func (c *EC2Cloud) ValidateImage(ctx context.Context, image, root, platform, owner string) error {
+func (c *EC2Cloud) ValidateImage(ctx context.Context, image, root, platform, owner string, versions ...string) error {
 	out, e := c.Client.DescribeImages(ctx, &ec2.DescribeImagesInput{ImageIds: []string{image}})
 	if e != nil {
 		return errors.New("cannot validate the Spot runner image")
@@ -52,6 +52,20 @@ func (c *EC2Cloud) ValidateImage(ctx context.Context, image, root, platform, own
 	architecture := map[string]types.ArchitectureValues{"linux-arm64": types.ArchitectureValuesArm64, "linux-x64": types.ArchitectureValuesX8664}[platform]
 	if !spot.ValidPlatform(platform) || aws.ToString(v.ImageId) != image || v.Architecture != architecture || v.State != types.ImageStateAvailable || aws.ToString(v.RootDeviceName) != root || v.RootDeviceType != types.DeviceTypeEbs || (aws.ToString(v.OwnerId) != "099720109477" && aws.ToString(v.OwnerId) != c.AccountID) || (owner != "" && aws.ToString(v.OwnerId) != owner) {
 		return errors.New("Spot image owner, availability, architecture or EBS root differs from the approved allocation")
+	}
+	if len(versions) > 0 && versions[0] != "" {
+		matched := false
+		for _, tag := range v.Tags {
+			if aws.ToString(tag.Key) == "sluicework:image-version" && aws.ToString(tag.Value) == versions[0] {
+				matched = true
+			}
+		}
+		if !matched {
+			return errors.New("Spot Docker image is missing its reviewed version tag")
+		}
+		if len(v.BlockDeviceMappings) != 1 || aws.ToString(v.BlockDeviceMappings[0].DeviceName) != root || v.BlockDeviceMappings[0].Ebs == nil {
+			return errors.New("Docker image must have only its disposable EBS root disk")
+		}
 	}
 	return nil
 }
@@ -118,7 +132,7 @@ func (c *EC2Cloud) Launch(ctx context.Context, s spot.LaunchSpec) (string, error
 	if e != nil {
 		return "", fmt.Errorf("%w: invalid bootstrap", spot.ErrLaunchRejected)
 	}
-	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName, s.Job.ExecutionPlatform(), s.ImageOwnerID); e != nil {
+	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName, s.Job.ExecutionPlatform(), s.ImageOwnerID, s.ImageVersion); e != nil {
 		return "", fmt.Errorf("%w: image validation failed", spot.ErrLaunchRejected)
 	}
 	if e = c.ValidateNetwork(ctx, s.SubnetID, s.SecurityGroupID); e != nil {

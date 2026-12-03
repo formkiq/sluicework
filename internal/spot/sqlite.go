@@ -40,15 +40,12 @@ func (s *SQLiteStore) Load(ctx context.Context) (State, error) {
 	if e != nil {
 		return state, e
 	}
-	if len(body) > 300000 || json.Unmarshal([]byte(body), &state) != nil || state.Version != version || len(state.Allocations) > HardLimit {
+	if len(body) > 300000 || json.Unmarshal([]byte(body), &state) != nil || state.Version != version {
 		return State{}, errors.New("invalid persisted Spot fleet")
 	}
 	return state, nil
 }
 func (s *SQLiteStore) Save(ctx context.Context, state *State) error {
-	if len(state.Allocations) > HardLimit {
-		return errors.New("Spot fleet exceeds its hard limit")
-	}
 	next := cloneState(*state)
 	next.Version++
 	body, e := json.Marshal(next)

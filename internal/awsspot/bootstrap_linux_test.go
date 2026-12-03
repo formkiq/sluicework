@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -14,7 +15,87 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+// Native Docker compatibility regression for the generated scratch image. The
+// CI daemon is not the production rootless daemon; the live shell fixture and
+// startup gate separately run the full shipped probe as the rootless job UID.
+func TestUbuntuBootstrapDockerProbeExecutable(t *testing.T) {
+	if os.Getenv("SLUICEWORK_TEST_SPOT_BOOTSTRAP") != "1" {
+		t.Skip("requires disposable Linux Docker host")
+	}
+	if runtime.GOOS != "linux" {
+		t.Fatal("scratch execution fixture requires native Linux")
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "compiled-probe")
+	if out, err := exec.Command("cc", "-static", "-O2", "-Wall", "-Wextra", "-Werror", "docker/probe.c", "-o", binary).CombinedOutput(); err != nil {
+		t.Fatalf("compile native static probe: %v\n%s", err, out)
+	}
+	code := `import pathlib,runpy,sys
+p=pathlib.Path(sys.argv[1]);write=runpy.run_path('docker/probe.py')['write_probe_context']
+write(p,pathlib.Path(sys.argv[2]).read_bytes())
+assert not (p/'probe').stat().st_mode & 0o111, 'Source fixture must remain non-executable'
+`
+	if out, err := exec.Command("python3", "-B", "-c", code, dir, binary).CombinedOutput(); err != nil {
+		t.Fatalf("generate actual readiness context: %v\n%s", err, out)
+	}
+	work := filepath.Join(dir, "work")
+	if err := os.Mkdir(work, 0777); err != nil {
+		t.Fatal(err)
+	}
+	// Only a synthetic bind-proof directory is shared with the non-root
+	// container. No credentials, host sockets or network are mounted.
+	if err := os.Chmod(work, 0777); err != nil {
+		t.Fatal(err)
+	}
+	generated, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"generated", "old-copy-negative-control"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			image := "sluicework-scratch-executable-test:" + strconv.Itoa(os.Getpid()) + "-" + mode
+			container := "sluicework-scratch-executable-" + strconv.Itoa(os.Getpid()) + "-" + mode
+			t.Cleanup(func() {
+				cleanup, done := context.WithTimeout(context.Background(), 20*time.Second)
+				defer done()
+				_ = exec.CommandContext(cleanup, "docker", "rm", "--force", container).Run()
+				_ = exec.CommandContext(cleanup, "docker", "image", "rm", "--force", image).Run()
+			})
+			contents := string(generated)
+			if mode != "generated" {
+				contents = strings.Replace(contents, "COPY --chmod=0555 probe /probe", "COPY probe /probe", 1)
+				if contents == string(generated) {
+					t.Fatal("negative control did not remove executable mode")
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(contents), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.CommandContext(ctx, "docker", "build", "--network=none", "--tag", image, dir).CombinedOutput(); err != nil {
+				t.Fatalf("scratch build must succeed in both cases: %v\n%s", err, out)
+			}
+			out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--name", container, "--network=none", "--user", "65534:65534", "--cap-drop=ALL", "--security-opt", "no-new-privileges", "--mount", "type=bind,src="+work+",dst=/work", image).CombinedOutput()
+			if mode != "generated" {
+				if err == nil || !strings.Contains(strings.ToLower(string(out)), "permission denied") {
+					t.Fatalf("old COPY must reproduce exec permission failure: %v\n%s", err, out)
+				}
+				return
+			}
+			if err != nil || strings.TrimSpace(string(out)) != "sluicework-docker-ready" {
+				t.Fatalf("built probe must execute as non-root: %v\n%s", err, out)
+			}
+			proof, err := os.ReadFile(filepath.Join(work, "bind-proof"))
+			if err != nil || string(proof) != "workspace bind mount works\n" {
+				t.Fatal("executed probe did not write its workspace proof", err)
+			}
+		})
+	}
+}
 
 // This needs a disposable Linux Docker host, never a live Spot machine. The
 // container has no external network, no real runner grant and no host services.
@@ -80,5 +161,67 @@ func TestUbuntuBootstrapPrivilegesAndMetadataFirewall(t *testing.T) {
 				t.Log(string(out))
 			}
 		})
+	}
+}
+
+// This uses synthetic credentials and a fake worker in a disposable container.
+// It exercises the actual setuid trampoline and kernel permissions, not mocks.
+func TestUbuntuBootstrapWorkerCredentialIsolation(t *testing.T) {
+	if os.Getenv("SLUICEWORK_TEST_SPOT_BOOTSTRAP") != "1" {
+		t.Skip("requires disposable Linux Docker host")
+	}
+	dir := t.TempDir()
+	for source, dest := range map[string]string{"testdata/worker-Dockerfile": "Dockerfile", "testdata/worker-boundary-probe.py": "worker-boundary-probe.py", "docker/worker-launch.c": "worker-launch.c", "docker/prepare.py": "prepare.py"} {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(dir, dest), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := "sluicework-worker-boundary-test:" + strconv.Itoa(os.Getpid())
+	if out, err := exec.Command("docker", "build", "--tag", image, dir).CombinedOutput(); err != nil {
+		t.Fatalf("build isolation fixture: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", image).Run() })
+	if out, err := exec.Command("docker", "run", "--rm", "--network", "none", image).CombinedOutput(); err != nil {
+		t.Fatalf("worker credential isolation: %v\n%s", err, out)
+	} else {
+		t.Log(string(out))
+	}
+}
+
+// The shared bake/startup identity checks use real Ubuntu tools in a disposable
+// container. No Docker daemon, runner registration or AWS resources inside it.
+func TestUbuntuBootstrapDockerIdentityPolicy(t *testing.T) {
+	if os.Getenv("SLUICEWORK_TEST_SPOT_BOOTSTRAP") != "1" {
+		t.Skip("requires disposable Linux Docker host")
+	}
+	if runtime.GOOS != "linux" {
+		t.Fatal("identity fixture requires Linux")
+	}
+	dir := t.TempDir()
+	for source, dest := range map[string]string{
+		"testdata/identity-Dockerfile": "Dockerfile", "testdata/identity-live.py": "identity-live.py",
+		"docker/prepare.py": "prepare.py", "../../infrastructure/spot-docker-image/bake.sh": "bake.sh",
+	} {
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(dir, dest), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	image := "sluicework-identity-policy-test:" + strconv.Itoa(os.Getpid())
+	if out, err := exec.Command("docker", "build", "--tag", image, dir).CombinedOutput(); err != nil {
+		t.Fatalf("build identity fixture: %v\n%s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command("docker", "image", "rm", "--force", image).Run() })
+	if out, err := exec.Command("docker", "run", "--rm", "--network", "none", "--hostname", "sluicework-identity-fixture", "--add-host", "sluicework-identity-fixture:127.0.0.1", image).CombinedOutput(); err != nil {
+		t.Fatalf("real Ubuntu identity policy: %v\n%s", err, out)
+	} else {
+		t.Log(string(out))
 	}
 }

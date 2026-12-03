@@ -62,9 +62,11 @@ workstations and an optional Spot pool. Organization deployments retain restrict
 runner groups. See [personal account setup](docs/github-actions-admin.md#personal-github-accounts).
 
 The optional AWS Spot fleet supports native Linux ARM64 and x86-64, sharing a
-three-instance cap. Trusted repository/build-kind configuration pins execution
-architecture independently of artifact target. See the
+configurable concurrency limit (default three). Trusted repository/build-kind
+configuration pins execution architecture independently of artifact target. See the
 [native Spot trial guide](examples/native-spot/README.md).
+Opt-in Docker shell builds use a separately reviewed image and isolated job
+identity; see [Docker Spot setup and qualification](docs/spot-docker.md).
 
 Use Go 1.26.11 (or a newer fully patched Go release) and Node.js 22 or newer with npm. CI and default installer/Lambda builds select the reviewed compiler version from `go.mod`. Go 1.26 preserves macOS 12 support; [Go 1.27-built binaries require macOS 13](https://go.dev/doc/go1.26#darwin), so retain the default release toolchain when targeting macOS 12. Build the console first so Go can embed its production assets. The installer packaging script also builds the console when run on its own.
 

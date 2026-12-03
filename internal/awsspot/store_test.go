@@ -3,6 +3,7 @@ package awsspot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
 	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"sluicework/internal/spot"
@@ -53,5 +54,24 @@ func TestFleetDynamoUsesStrongAtomicPrivateRecordWithoutTTL(t *testing.T) {
 	f.conflict = true
 	if e = s.Save(ctx, &saved); !errors.Is(e, spot.ErrConflict) {
 		t.Fatal(e)
+	}
+}
+
+func TestDynamoRetainsMoreThanThreeOccupiedReservations(t *testing.T) {
+	f := &fakeDynamo{}
+	s := &DynamoStore{Client: f, Table: "queue", BackendID: "test"}
+	state, err := s.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := 0; n < 6; n++ {
+		state.Allocations[fmt.Sprint(n)] = spot.Allocation{State: "launching", LaunchUncertain: true}
+	}
+	if err = s.Save(context.Background(), &state); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Load(context.Background())
+	if err != nil || len(saved.Allocations) != 6 {
+		t.Fatal("storage retained a hidden three-runner ceiling", err)
 	}
 }

@@ -1,7 +1,9 @@
 package awsspot
 
 import (
-	_ "embed"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"sluicework/internal/spot"
@@ -12,6 +14,9 @@ import (
 //go:embed bootstrap.sh
 var bootstrap string
 
+//go:embed docker/prepare.py docker/probe.py docker/daemon.sh docker/deny-containers.js docker/worker-launch.c docker/probe.c docker/bootstrap.py docker/listen.py
+var dockerAssets embed.FS
+
 //go:embed job-start.py
 var jobStartHook string
 
@@ -20,17 +25,52 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		return "", e
 	}
 	payload := struct {
-		Platform string       `json:"platform"`
-		Job      spot.Job     `json:"job"`
-		Label    string       `json:"label"`
-		Package  spot.Package `json:"package"`
-		JIT      string       `json:"jit"`
-		CPUs     int          `json:"cpus"`
-		Expires  int64        `json:"expires"`
-	}{s.Job.ExecutionPlatform(), s.Job, s.Label, s.Package, s.JIT, s.Profile.CPUs, s.Expires.Unix()}
+		Capability   string            `json:"capability,omitempty"`
+		ImageVersion string            `json:"imageVersion,omitempty"`
+		DockerAssets map[string]string `json:"dockerAssets,omitempty"`
+		Platform     string            `json:"platform"`
+		Job          spot.Job          `json:"job"`
+		Label        string            `json:"label"`
+		Package      spot.Package      `json:"package"`
+		JIT          string            `json:"jit"`
+		CPUs         int               `json:"cpus"`
+		Expires      int64             `json:"expires"`
+	}{Capability: s.Profile.Capability, ImageVersion: s.ImageVersion, Platform: s.Job.ExecutionPlatform(), Job: s.Job, Label: s.Label, Package: s.Package, JIT: s.JIT, CPUs: s.Profile.CPUs, Expires: s.Expires.Unix()}
+	if s.Profile.Capability != "" {
+		payload.DockerAssets = map[string]string{}
+		for _, name := range []string{"prepare.py", "probe.py", "daemon.sh", "deny-containers.js", "worker-launch.c", "probe.c", "bootstrap.py", "listen.py"} {
+			data, err := dockerAssets.ReadFile("docker/" + name)
+			if err != nil {
+				return "", err
+			}
+			digest := sha256.Sum256(data)
+			payload.DockerAssets[name] = hex.EncodeToString(digest[:])
+		}
+		digest := sha256.Sum256([]byte(jobStartHook))
+		payload.DockerAssets["job-start.py"] = hex.EncodeToString(digest[:])
+	}
 	b, e := json.Marshal(payload)
 	if e != nil {
 		return "", errors.New("cannot encode one-job runner configuration")
+	}
+	if s.Profile.Capability == spot.DockerCapability {
+		// Docker runtime code is shipped in the reviewed AMI, keeping even the
+		// largest allowed JIT grant within EC2's 16 KiB user-data limit.
+		script := "#!/bin/bash\nset -Eeuo pipefail\ntrap 'systemctl poweroff --no-block' ERR\numask 077\ninstall -d -m 0700 /run/sluicework-spot\ncat > /run/sluicework-spot/config.json <<'SLUICEWORK_PRIVATE_CONFIG'\n" + string(b) + "\nSLUICEWORK_PRIVATE_CONFIG\n" + `
+remaining=$((` + strconv.FormatInt(s.Expires.Unix(), 10) + ` - $(date +%s)))
+if ((remaining <= 0)); then systemctl poweroff --no-block; exit 0; fi
+shutdown -h +$(((remaining + 59) / 60)) >/dev/null 2>&1
+python3 - <<'PY'
+import hashlib,json,pathlib,stat,subprocess
+c=json.load(open('/run/sluicework-spot/config.json'));p=pathlib.Path('/usr/local/libexec/sluicework-docker/bootstrap.py');s=p.lstat()
+if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o022 or hashlib.sha256(p.read_bytes()).hexdigest()!=c['dockerAssets']['bootstrap.py']:raise SystemExit('Unreviewed Docker bootstrap')
+subprocess.run(['/usr/bin/python3',str(p)],check=True)
+PY
+`
+		if len(script) > 16384 {
+			return "", errors.New("one-job Docker configuration exceeds bootstrap limits")
+		}
+		return script, nil
 	}
 	script := strings.ReplaceAll(strings.ReplaceAll(bootstrap, "__PRIVATE_CONFIG__", string(b)), "__EXPIRES_EPOCH__", strconv.FormatInt(s.Expires.Unix(), 10))
 	script = strings.ReplaceAll(script, "__JOB_START_HOOK__", jobStartHook)

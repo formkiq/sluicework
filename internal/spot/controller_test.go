@@ -73,13 +73,15 @@ func (f *fakeCloud) Terminate(_ context.Context, id string) error {
 }
 
 type fakeRunners struct {
-	r       map[int64]Runner
-	names   map[string]int64
-	created int
+	r        map[int64]Runner
+	names    map[string]int64
+	created  int
+	versions []string
 }
 
-func (f *fakeRunners) Create(_ context.Context, repository, name, label, platform string) (Registration, error) {
+func (f *fakeRunners) Create(_ context.Context, repository, name, label, platform, version string) (Registration, error) {
 	f.created++
+	f.versions = append(f.versions, version)
 	id := int64(f.created)
 	f.r[id] = Runner{ID: id, Online: true, Labels: []string{"self-hosted", "Linux", strings.ToUpper(RunnerArch(platform)), label}}
 	f.names[name] = id
@@ -240,9 +242,9 @@ func TestChangedRequestCannotReuseReservation(t *testing.T) {
 		t.Fatal("reservation rebound to another source")
 	}
 }
-func TestFleetSettingsRejectOverLimitAndUnapprovedRepositories(t *testing.T) {
+func TestFleetSettingsRejectNegativeLimitAndUnapprovedRepositories(t *testing.T) {
 	c, _, _, _, _ := fixture(t)
-	for _, cap := range []int{-1, 4, 100} {
+	for _, cap := range []int{-1} {
 		s := c.Settings
 		s.MaxConcurrent = cap
 		if s.Validate(c.BackendID, c.Approved) == nil {
@@ -300,7 +302,7 @@ func TestOrphanBlocksPreviouslyReservedMachineFromIncreasingPhysicalFleet(t *tes
 	if e != nil {
 		t.Fatal(e)
 	}
-	grant, e := runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label, "linux-arm64")
+	grant, e := runners.Create(ctx, a.Spec.Job.Repository, a.Spec.Name, a.Spec.Label, "linux-arm64", "")
 	if e != nil {
 		t.Fatal(e)
 	}

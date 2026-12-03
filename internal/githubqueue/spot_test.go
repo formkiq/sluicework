@@ -10,12 +10,13 @@ import (
 )
 
 type fakeFleet struct {
-	alloc      map[string]spot.PublicAllocation
-	jobs       []spot.Job
-	ready      bool
-	disabled   bool
-	noCapacity bool
-	retired    []string
+	startupFailure bool
+	alloc          map[string]spot.PublicAllocation
+	jobs           []spot.Job
+	ready          bool
+	disabled       bool
+	noCapacity     bool
+	retired        []string
 }
 
 func (f *fakeFleet) Refresh(context.Context) error   { return nil }
@@ -33,9 +34,12 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 	if len(f.alloc) >= 3 {
 		return spot.PublicAllocation{}, false, spot.ErrCapacity
 	}
-	a := spot.PublicAllocation{ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
+	a := spot.PublicAllocation{Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
 	f.alloc[j.ID] = a
 	f.jobs = append(f.jobs, j)
+	if f.startupFailure {
+		return a, false, spot.ErrUnavailable
+	}
 	if f.noCapacity {
 		a.State = "rejected"
 		a.InstanceID = ""

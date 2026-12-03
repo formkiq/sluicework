@@ -22,13 +22,20 @@ type cachedRunnerPackage struct {
 	Expires time.Time
 }
 
-func (g *GitHubRunners) runnerPackage(ctx context.Context, client *githubapp.Client, platform string) (spot.Package, error) {
+func (g *GitHubRunners) runnerPackage(ctx context.Context, client *githubapp.Client, platform, version string) (spot.Package, error) {
+	key := platform + "@" + version
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if cached, ok := g.packages[platform]; ok && time.Now().Before(cached.Expires) {
+	if cached, ok := g.packages[key]; ok && time.Now().Before(cached.Expires) {
 		return cached.Package, nil
 	}
-	p, e := client.ChecksummedLinuxRunner(ctx, platform)
+	var p githubapp.RunnerApplication
+	var e error
+	if version == "" {
+		p, e = client.ChecksummedLinuxRunner(ctx, platform)
+	} else {
+		p, e = client.ChecksummedLinuxRunnerVersion(ctx, platform, version)
+	}
 	if e != nil {
 		return spot.Package{}, errors.New("cannot verify the official Linux runner package")
 	}
@@ -36,15 +43,15 @@ func (g *GitHubRunners) runnerPackage(ctx context.Context, client *githubapp.Cli
 	if g.packages == nil {
 		g.packages = map[string]cachedRunnerPackage{}
 	}
-	g.packages[platform] = cachedRunnerPackage{Package: pkg, Expires: time.Now().Add(15 * time.Minute)}
+	g.packages[key] = cachedRunnerPackage{Package: pkg, Expires: time.Now().Add(15 * time.Minute)}
 	return pkg, nil
 }
-func (g *GitHubRunners) Create(ctx context.Context, repository, name, label, platform string) (spot.Registration, error) {
+func (g *GitHubRunners) Create(ctx context.Context, repository, name, label, platform, version string) (spot.Registration, error) {
 	client, e := g.client(repository)
 	if e != nil {
 		return spot.Registration{}, e
 	}
-	pkg, e := g.runnerPackage(ctx, client, platform)
+	pkg, e := g.runnerPackage(ctx, client, platform, version)
 	if e != nil {
 		return spot.Registration{}, fmt.Errorf("%w: package verification failed", spot.ErrRegistrationRejected)
 	}

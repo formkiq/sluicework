@@ -73,7 +73,7 @@ Verify and report:
   x86-64; free ARM64 capacity does not satisfy it.
 - Wrong AMI/package/labels/host architecture fail before build steps. Wrong target
   or artifact digest fails before any deployment credentials become available.
-- Mixed requests never exceed three reserved instances. An interruption or
+- Mixed requests never exceed the configured reservation limit (default three). An interruption or
   ambiguous launch is reconciled before a replacement/fallback starts.
 - Both the instance and runner registration disappear after success, failure and
   timeout. Confirm ephemeral disks terminate; retain no unused trial capacity.

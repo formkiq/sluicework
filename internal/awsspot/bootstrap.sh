@@ -74,6 +74,8 @@ Type=simple
 WorkingDirectory=/opt/sluicework-runner
 ExecStart=/usr/local/libexec/sluicework-spot-run
 Restart=no
+LimitCORE=0
+UMask=0077
 NoNewPrivileges=yes
 [Install]
 WantedBy=multi-user.target

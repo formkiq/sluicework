@@ -41,6 +41,8 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 	arches := map[string]string{}
 	var labelOverride []githubapp.RunnerLabel
 	downloads := 0
+	releases := 0
+	rejectPinned := false
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/app/installations/456" {
 			json.NewEncoder(w).Encode(map[string]any{"account": map[string]string{"login": "example", "type": "User"}})
@@ -58,6 +60,24 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 			json.NewEncoder(w).Encode(map[string]any{"token": "synthetic-" + body.Repositories[0], "expires_at": time.Now().Add(time.Hour)})
 			return
 		}
+		if strings.HasPrefix(r.URL.Path, "/repos/actions/runner/releases/tags/v") {
+			releases++
+			if r.Header.Get("Authorization") != "" {
+				t.Error("installation token sent to public release metadata")
+			}
+			version := strings.TrimPrefix(r.URL.Path, "/repos/actions/runner/releases/tags/v")
+			digest := "sha256:" + strings.Repeat("c", 64)
+			if rejectPinned {
+				digest = ""
+			}
+			assets := []map[string]string{}
+			for _, arch := range []string{"x64", "arm64"} {
+				name := "actions-runner-linux-" + arch + "-" + version + ".tar.gz"
+				assets = append(assets, map[string]string{"name": name, "browser_download_url": "https://github.com/actions/runner/releases/download/v" + version + "/" + name, "digest": digest})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"tag_name": "v" + version, "assets": assets})
+			return
+		}
 		parts := strings.Split(r.URL.Path, "/")
 		if len(parts) < 6 || parts[1] != "repos" || parts[2] != "example" || (parts[3] != "application" && parts[3] != "docs") {
 			t.Error("out-of-scope request", r.URL.Path)
@@ -71,7 +91,7 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/downloads"):
 			downloads++
-			json.NewEncoder(w).Encode([]githubapp.RunnerApplication{{OS: "linux", Architecture: "arm64", DownloadURL: "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz", SHA256: strings.Repeat("a", 64)}, {OS: "linux", Architecture: "x64", DownloadURL: "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz", SHA256: strings.Repeat("b", 64)}})
+			json.NewEncoder(w).Encode([]githubapp.RunnerApplication{{OS: "linux", Architecture: "arm64", DownloadURL: "https://github.com/actions/runner/releases/download/v2.339.0/actions-runner-linux-arm64-2.339.0.tar.gz", SHA256: strings.Repeat("a", 64)}, {OS: "linux", Architecture: "x64", DownloadURL: "https://github.com/actions/runner/releases/download/v2.339.0/actions-runner-linux-x64-2.339.0.tar.gz", SHA256: strings.Repeat("b", 64)}})
 		case strings.HasSuffix(r.URL.Path, "/generate-jitconfig"):
 			created = append(created, repo)
 			var body struct{ Labels []string }
@@ -112,7 +132,7 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 		g.Clients[repo] = client
 
 		for _, platform := range []string{"linux-arm64", "linux-x64", "linux-arm64"} {
-			grant, err := g.Create(context.Background(), repo, "spot-test", "sluicework-spot-example", platform)
+			grant, err := g.Create(context.Background(), repo, "spot-test", "sluicework-spot-example", platform, "")
 			if err != nil || !strings.Contains(grant.Package.URL, "linux-"+strings.TrimPrefix(platform, "linux-")+"-") {
 				t.Fatal("package cache mixed architectures", grant.Package.URL, err)
 			}
@@ -128,6 +148,27 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 	if len(created) != 6 || downloads != 2 || strings.Join(deleted, ",") != "application,application,application,docs,docs,docs" {
 		t.Fatal(created, deleted)
 	}
+	for _, platform := range []string{"linux-arm64", "linux-x64"} {
+		for _, version := range []string{"2.338.2", "2.337.0"} {
+			for _, repo := range []string{"example/application", "example/docs"} {
+				grant, err := g.Create(context.Background(), repo, "spot-test", "sluicework-spot-example", platform, version)
+				if err != nil || !strings.HasSuffix(grant.Package.URL, "-"+version+".tar.gz") || grant.Package.SHA256 != strings.Repeat("c", 64) {
+					t.Fatal("runner pin was lost", grant.Package, err)
+				}
+				if err := g.Remove(context.Background(), repo, 42); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if downloads != 2 || releases != 4 || len(created) != 14 {
+		t.Fatal("package cache is not keyed by architecture and version", downloads, releases, len(created))
+	}
+	rejectPinned = true
+	if _, err := g.Create(context.Background(), "example/application", "spot-test", "sluicework-spot-example", "linux-x64", "2.336.0"); err == nil || len(created) != 14 {
+		t.Fatal("invalid pinned checksum reached registration")
+	}
+	rejectPinned = false
 	for _, labels := range [][]string{
 		{"self-hosted", "Linux", "ARM64", "sluicework-spot-example"},
 		{"self-hosted", "Linux", "X64", "ARM64", "sluicework-spot-example"},
@@ -138,7 +179,7 @@ func TestSpotRepositoryRegistrationAndCleanupStayWithTheJobRepository(t *testing
 		for _, label := range labels {
 			labelOverride = append(labelOverride, githubapp.RunnerLabel{Name: label})
 		}
-		if _, err := g.Create(context.Background(), "example/application", "spot-test", "sluicework-spot-example", "linux-x64"); err == nil {
+		if _, err := g.Create(context.Background(), "example/application", "spot-test", "sluicework-spot-example", "linux-x64", ""); err == nil {
 			t.Fatal("mismatched registration labels accepted", labels)
 		}
 		// No JIT grant is returned, so a VM cannot launch. The controller's
