@@ -268,6 +268,7 @@ function fixture(extra = {}) {
     if (p === '/actions/runs/2/artifacts?per_page=100') return { total_count: childArtifacts.length, artifacts: childArtifacts }
     throw new Error('Unexpected API ' + p)
   }
+  const checks = [check]
   const resolve = () =>
     resolveQueuedCompletion(
       api,
@@ -281,10 +282,10 @@ function fixture(extra = {}) {
         worker: { id: 9 },
         fromChild: true,
         retry: false,
-        checks: [check],
+        checks,
       },
     )
-  return { parent, check, request, selected, artifact, child, childArtifacts, selectedPolicy, resolve }
+  return { parent, check, checks, request, selected, artifact, child, childArtifacts, selectedPolicy, resolve }
 }
 test('additional literal build branches do not grant publication eligibility', async () => {
   for (const pr of [false, true]) {
@@ -337,6 +338,28 @@ test('unselected old attempts and duplicate completion do nothing', async () => 
   const g = fixture()
   g.check.status = 'completed'
   assert.equal(await g.resolve(), null)
+})
+test('independent parents sharing a check name do not suppress authenticated completion', async () => {
+  for (const version of [1, 3]) {
+    const f = fixture()
+    f.checks.push({ ...f.check, id: 9, external_id: `sluicework-v${version}:11:1:${ID}` })
+    const result = await f.resolve()
+    assert.equal(result.check.id, f.check.id)
+    assert.equal(result.workerSuccess, true)
+    authenticateQueuedRequest(result, JSON.stringify(result.queueRequest))
+  }
+})
+test('a newer check for the same parent still supersedes its earlier attempt', async () => {
+  for (const version of [1, 3]) {
+    const f = fixture()
+    f.checks.push({ ...f.check, id: 9, external_id: `sluicework-v${version}:1:2:${ID}` })
+    assert.equal(await f.resolve(), null)
+  }
+})
+test('duplicate correlation checks for one parent attempt remain ambiguous', async () => {
+  const f = fixture()
+  f.checks.push({ ...f.check, id: 9 })
+  await assert.rejects(f.resolve(), /Ambiguous queued required check/)
 })
 test('a selected failed worker reports failure without deployment or a retry', async () => {
   const f = fixture()
