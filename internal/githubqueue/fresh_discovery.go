@@ -4,9 +4,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"sluicework/internal/githubapp"
 )
+
+// Keep the fast lane small even after a process refresh clears its seen cache.
+// Older requests remain eligible for the independently budgeted backfill.
+func (p *Peer) freshDiscoverySince() time.Time {
+	since := p.now().Add(-15 * time.Minute)
+	if configured := p.discoverySince(); configured.After(since) {
+		return configured
+	}
+	return since
+}
 
 // The unfiltered window is only a hint. Direct rereads and the unchanged
 // immutable-request authentication remain mandatory before admission.
@@ -37,7 +48,7 @@ func (p *Peer) loadRecentRuns(ctx context.Context, repo Repository, recent map[s
 func (p *Peer) hasFreshCoordinator(repo Repository, c Coordinator, runs []workflowRun) bool {
 	for _, run := range runs {
 		key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, c.Kind)
-		if run.Path == ".github/workflows/"+c.File && run.ID > 0 && run.Attempt > 0 && run.Status == "completed" && run.Conclusion == "success" && !run.Created.IsZero() && !run.Created.Before(p.discoverySince()) && !p.seen[key] {
+		if run.Path == ".github/workflows/"+c.File && run.ID > 0 && run.Attempt > 0 && run.Status == "completed" && run.Conclusion == "success" && !run.Created.IsZero() && !run.Created.Before(p.freshDiscoverySince()) && !p.seen[key] {
 			return true
 		}
 	}
@@ -47,7 +58,7 @@ func (p *Peer) hasFreshCoordinator(repo Repository, c Coordinator, runs []workfl
 func (p *Peer) freshCoordinatorRuns(ctx context.Context, repo Repository, c Coordinator, workflowID int64, recent map[string][]workflowRun, budget map[string]int, attempted map[string]bool) ([]workflowRun, error) {
 	result := []workflowRun{}
 	for _, run := range recent[repo.Name] {
-		if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+c.File || run.ID <= 0 || run.Attempt <= 0 || run.Status != "completed" || run.Conclusion != "success" || run.Created.IsZero() || run.Created.Before(p.discoverySince()) {
+		if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+c.File || run.ID <= 0 || run.Attempt <= 0 || run.Status != "completed" || run.Conclusion != "success" || run.Created.IsZero() || run.Created.Before(p.freshDiscoverySince()) {
 			continue
 		}
 		key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, c.Kind)
@@ -72,10 +83,13 @@ func (p *Peer) freshCoordinatorRuns(ctx context.Context, repo Repository, c Coor
 			}
 			continue
 		}
-		if direct.ID != run.ID || direct.Attempt != run.Attempt || direct.Created.IsZero() || direct.Created.Before(p.discoverySince()) {
+		if direct.ID != run.ID || direct.Attempt != run.Attempt || direct.Created.IsZero() || direct.Created.Before(p.freshDiscoverySince()) {
 			continue
 		}
 		result = append(result, direct)
+		// Authenticate this candidate before spending the fast-lane deadline on
+		// additional rereads. Each coordinator gets another turn next tick.
+		break
 	}
 	return result, nil
 }
