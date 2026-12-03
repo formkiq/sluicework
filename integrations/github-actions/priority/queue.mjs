@@ -10,6 +10,13 @@ const branch = (v) => typeof v === 'string' && /^[A-Za-z0-9_./-]+$/.test(v) && !
 function requireThat(value, message) {
   if (!value) throw new Error(message)
 }
+export function allowedBuildBranch(policy, name) {
+  const extra = policy.additionalBranches || []
+  requireThat(Array.isArray(extra) && extra.length <= 32 &&
+    extra.every((b) => branch(b) && b !== policy.defaultBranch) &&
+    new Set(extra).size === extra.length, 'Invalid additional build branches')
+  return name === policy.defaultBranch || extra.includes(name)
+}
 export function queueOptions(env, defaults) {
   const p = env.SLUICEWORK_ROUTING ? JSON.parse(env.SLUICEWORK_ROUTING) : defaults
   if (p?.version !== 3) return null
@@ -307,7 +314,7 @@ export async function resolveQueuedCompletion(
     requireThat(
       pr.head?.repo?.full_name === repository &&
         pr.base?.repo?.full_name === repository &&
-        pr.base.ref === policy.defaultBranch &&
+        allowedBuildBranch(policy, pr.base.ref) &&
         pr.user?.type === 'User' &&
         parent.actor?.type === 'User' &&
         ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association),
@@ -328,7 +335,7 @@ export async function resolveQueuedCompletion(
         r.sourceSha === parent.head_sha &&
         r.workflowSha === r.sourceSha &&
         r.ref === parent.head_branch &&
-        (parent.event !== 'push' || r.ref === policy.defaultBranch),
+        (parent.event !== 'push' || allowedBuildBranch(policy, r.ref)),
       'Invalid queued source',
     )
   Object.assign(receipt, { prNumber, baseSha })
