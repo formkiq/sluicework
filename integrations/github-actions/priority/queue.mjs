@@ -200,7 +200,9 @@ export async function resolveQueuedCompletion(
       (c) =>
         c.app?.slug === 'github-actions' &&
         c.name === rule.check &&
-        /^sluicework-v[13]:/.test(c.external_id || '') &&
+        // Independent coordinators can share a check name on the same commit.
+        // Only a check belonging to this parent can supersede its result.
+        new RegExp(`^sluicework-v[13]:${parent.id}:`).test(c.external_id || '') &&
         c.id > check.id,
     )
   )
