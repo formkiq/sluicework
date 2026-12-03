@@ -69,6 +69,64 @@ class Records(unittest.TestCase):
         self.assertTrue(trace.worker_exit)
 
 class Supervisor(unittest.TestCase):
+    def run_exit_race(self, hooks, late_parent=False, lifetime=100):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);root.chmod(0o700)
+            out=ack_delivery.Outbox(root/'outbox')
+            trace=lifecycle.Lifecycle(root)
+            trace.start=0;trace.worker_exit=late_parent
+            clock=[0.0];pending=[];timing={}
+            def drain():
+                for event in pending[:]:
+                    pending.remove(event)
+                    if event=='exited':
+                        trace.worker_exit=True
+                        trace.record('launcher','exited',code=0)
+                    else:trace.record('launcher','parent_exit','listener_exit',sig=15,sender='listener')
+            trace.drain=drain
+            listener=mock.Mock(pid=123)
+            def poll():
+                # Exit lands after the first drain, before poll returns.
+                if not late_parent:pending.append('exited')
+                return 0
+            listener.poll.side_effect=poll
+            uploader=mock.Mock()
+            def wait(timeout):
+                clock[0]+=timeout
+                if late_parent and clock[0]>=min(0.75,lifetime*0.75) and not timing.get('queued'):
+                    pending.append('parent_exit');timing['queued']=True
+                raise supervise.subprocess.TimeoutExpired('uploader',timeout)
+            uploader.wait.side_effect=wait
+            uploader.terminate.side_effect=lambda:timing.update(terminate=clock[0])
+            uploader.kill.side_effect=lambda:timing.update(kill=clock[0])
+            def sleep(seconds):clock[0]+=seconds
+            with mock.patch.object(supervise,'Lifecycle',return_value=trace),mock.patch.object(supervise.signal,'signal'), \
+                 mock.patch.object(supervise.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=os.getuid())), \
+                 mock.patch('pathlib.Path.read_text',return_value=json.dumps(dict(expires=lifetime,hookGrant={'synthetic':True}))), \
+                 mock.patch.object(supervise.subprocess,'Popen',side_effect=[uploader,listener]),mock.patch.object(supervise.subprocess,'run') as poweroff, \
+                 mock.patch.object(supervise.time,'time',return_value=0),mock.patch.object(supervise.time,'monotonic',side_effect=lambda:clock[0]), \
+                 mock.patch.object(supervise.time,'sleep',side_effect=sleep),mock.patch.object(supervise,'collect',return_value=[]),mock.patch('ack_delivery.Outbox',return_value=out):
+                supervise.main(hooks=hooks)
+            poweroff.assert_called_once()
+            events=[]
+            buffer=ack_delivery.Buffer('a'*64,lambda batch,_:events.extend(batch) or {},1000,clock=lambda:0,wall=lambda:1)
+            for args in ack_delivery.snapshots(out.root):buffer.add(*args)
+            buffer.pump(1)
+            records=[json.loads(v['message'])['record'] for v in events if json.loads(v['message'])['kind']=='lifecycle']
+            self.assertTrue(any(v['component']=='listener' and v['event']=='exited' and v['reason']=='listener_completed' for v in records), 'Listener classification missed the final worker exit')
+            self.assertTrue(any(v['event']=='poweroff' and v['reason']=='listener_completed' for v in records))
+            if late_parent:
+                self.assertTrue(timing.get('queued'))
+                self.assertTrue(any(v['component']=='launcher' and v['event']=='parent_exit' for v in records), 'Late parent-exit record was lost during uploader wait')
+            self.assertLessEqual(clock[0],min(1,lifetime)+0.000001)
+            self.assertLessEqual(timing['kill'],min(1,lifetime)+0.000001)
+    def test_exit_between_drain_and_poll_is_classified_after_redrain(self):
+        for hooks in (False,True):
+            with self.subTest(hooks=hooks):self.run_exit_race(hooks)
+    def test_late_parent_exit_is_drained_during_final_uploader_wait(self):
+        for hooks in (False,True):
+            for lifetime in (100,0.4):
+                with self.subTest(hooks=hooks,lifetime=lifetime):self.run_exit_race(hooks,late_parent=True,lifetime=lifetime)
     def run_case(self, mode, hooks):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);root.chmod(0o700)
@@ -90,6 +148,7 @@ class Supervisor(unittest.TestCase):
                  mock.patch.object(supervise.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=os.getuid())),mock.patch('pathlib.Path.read_text',return_value=config), \
                  mock.patch.object(supervise.subprocess,'Popen',return_value=child),mock.patch.object(supervise.subprocess,'run') as poweroff, \
                  mock.patch.object(supervise.os,'killpg') as kill,mock.patch.object(supervise.time,'time',return_value=0),mock.patch.object(supervise.time,'monotonic',side_effect=lambda:ticks[0]), \
+                 mock.patch.object(supervise.time,'sleep',side_effect=lambda seconds:ticks.__setitem__(0,ticks[0]+seconds)), \
                  mock.patch.object(supervise,'collect',side_effect=OSError('full diagnostic disk')):
                 supervise.main(hooks=hooks)
             poweroff.assert_called_once()

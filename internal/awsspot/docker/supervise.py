@@ -11,6 +11,46 @@ from collect import Delivery, collect, journal_write, serial_write
 from lifecycle import Lifecycle
 
 
+def flush_diagnostics(emit, uploader, deadline):
+    """Collect late events and flush within one shared, non-renewable budget."""
+    start = time.monotonic()
+    until = min(start+1, deadline if deadline is not None else start)
+    stop_at = start+max(0, until-start)/2
+    stopped = finished = False
+
+    def drain(final=False):
+        try: emit(final=final)
+        except Exception: pass
+
+    try:
+        drain(final=True)
+        while time.monotonic() < until:
+            drain()
+            if uploader is not None and not finished:
+                if not stopped and time.monotonic() >= stop_at:
+                    stopped = True
+                    try: uploader.terminate()
+                    except Exception: pass
+                remaining = until-time.monotonic()
+                if remaining > 0:
+                    try:
+                        uploader.wait(timeout=min(0.02, remaining))
+                        finished = True
+                    except Exception: pass
+            remaining = until-time.monotonic()
+            if remaining > 0: time.sleep(min(0.02, remaining))
+    finally:
+        # Includes events queued during the last wait, before the socket closes
+        # and before forcibly stopping a hung uploader. No fresh timeout here.
+        drain(final=True)
+        if uploader is not None and not finished:
+            if not stopped:
+                try: uploader.terminate()
+                except Exception: pass
+            try: uploader.kill()
+            except Exception: pass
+
+
 def main(hooks=False):
     assets = Path('/usr/local/libexec/sluicework-docker')
     child = uploader = None
@@ -70,6 +110,9 @@ def main(hooks=False):
             emit()
             result = child.poll()
             if result is not None:
+                # The worker may have queued its last event between drain and
+                # poll. Classify only after receiving that final observation.
+                emit()
                 reason = 'listener_completed' if result == 0 and lifecycle.worker_exit else 'unexpected_exit'
                 if stop['reason'] is None: stop.update(reason=reason, at=time.monotonic())
                 note('listener', 'exited', reason, code=result if result >= 0 else None, sig=-result if result < 0 else None)
@@ -102,15 +145,8 @@ def main(hooks=False):
             try: os.killpg(child.pid, signal.SIGKILL)
             except OSError: pass
     finally:
-        emit(final=True)
         note('supervisor', 'poweroff', stop['reason'] or 'unexpected_exit', sig=stop['signal'])
-        if uploader is not None:
-            try:
-                uploader.terminate()
-                uploader.wait(timeout=max(0.001, min(1, (deadline or time.monotonic())-time.monotonic())))
-            except Exception:
-                try: uploader.kill()
-                except OSError: pass
+        flush_diagnostics(emit, uploader, deadline)
         try: lifecycle.close()
         except Exception: pass
         subprocess.run(['/usr/bin/systemctl', 'poweroff', '--no-block'], check=False, timeout=2)

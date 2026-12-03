@@ -239,3 +239,66 @@ func TestLegacyBuildSpotReservationKeepsItsExactOptionalWorkflowBinding(t *testi
 		t.Fatal("waiting reservation was duplicated after reconciliation")
 	}
 }
+
+type supersededSpotGitHub struct{ *fakeGitHub }
+
+func (g supersededSpotGitHub) Dispatch(context.Context, Request) (int64, error) {
+	return 0, ErrSuperseded
+}
+
+func TestSupersededSpotBeforeDispatchIsRetiredAsCleanup(t *testing.T) {
+	e, s, g, f, n := fleetFixture()
+	recording := &reasonFleet{fakeFleet: f}
+	e.Fleet = recording
+	g.incoming = []Request{spotRequest("superseded", High, *n)}
+	tick(t, e)
+	if len(f.jobs) != 1 || s.rows["superseded"].Attempt != nil {
+		t.Fatal("expected an acquired VM before dispatch")
+	}
+	f.ready = true
+	e.GitHub = supersededSpotGitHub{g}
+	tick(t, e)
+	r := s.rows["superseded"]
+	if r.Attempt != nil || r.State != "failed" || r.Spot.Released {
+		t.Fatal("supersession was not isolated before retirement", r)
+	}
+	tick(t, e)
+	if recording.reason != "cleanup" || len(f.retired) != 1 || !s.rows["superseded"].Spot.Released || len(g.dispatches) != 0 {
+		t.Fatal("pre-dispatch cleanup was labelled as a finished job", recording.reason, f.retired)
+	}
+}
+
+func TestSpotRetirementDoesNotInferTerminalWorkerFromPartialState(t *testing.T) {
+	for _, mode := range []string{"missing attempt", "unknown run", "nonterminal run", "other tier", "missing conclusion"} {
+		t.Run(mode, func(t *testing.T) {
+			e, _, _, f, n := fleetFixture()
+			recording := &reasonFleet{fakeFleet: f}
+			e.Fleet = recording
+			r := spotRequest("partial", High, *n)
+			r.Policy.Spot = f.Policy(r.Repository)
+			allocation := spot.PublicAllocation{ID: r.ID}
+			r.Spot = &SpotClaim{Allocation: &allocation}
+			r.Attempt = &Attempt{RunID: 42, Tier: 2}
+			r.State = "completed"
+			r.Conclusion = "cancelled"
+			switch mode {
+			case "missing attempt":
+				r.Attempt = nil
+			case "unknown run":
+				r.Attempt.RunID = 0
+			case "nonterminal run":
+				r.State = "failed"
+			case "other tier":
+				r.Attempt.Tier = r.Policy.CloudTier()
+			case "missing conclusion":
+				r.Conclusion = ""
+			}
+			if err := e.finish(context.Background(), &r); err != nil {
+				t.Fatal(err)
+			}
+			if recording.reason != "cleanup" {
+				t.Fatal("unproven worker result became a terminal-job reason", recording.reason)
+			}
+		})
+	}
+}

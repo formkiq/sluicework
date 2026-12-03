@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install the separate experimental container overlay after the shared v7 clean bake.
+"""Install the separate experimental container overlay after the shared v8 clean bake.
 
 --output permits source/hash tests without touching a host. No AWS operations.
 """

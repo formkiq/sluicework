@@ -10,6 +10,10 @@ remain enforced. A lost listener receives a ten-second worker shutdown grace;
 the root supervisor has its own bounded shutdown and independent VM deadline.
 It begins `lifetime_expiring` shutdown two seconds before the maximum lifetime,
 reserving time to deliver that initiating event while the uploader is alive.
+The final diagnostic collection/uploader flush shares one non-renewable budget
+of at most one second, shortened by the remaining VM lifetime. Collection runs
+again after observing listener exit and throughout that final wait, including a
+last drain before closing the socket and forcing a hung uploader to stop.
 The hard deadline is not extended; an already-expired boot reports
 `lifetime_expired` and does not launch a listener.
 
@@ -51,8 +55,10 @@ hook parsers do not import the additional lifecycle lines into dispatcher logs.
 The dispatcher separately logs fixed-schema private control-plane events:
 confirmed GitHub terminal cancellation versus completed jobs, capacity retirement,
 maximum-lifetime termination, and authenticated EC2 termination observations.
-Correlate by allocation ID. `supervisor_signal` and `listener_signal` identify
-observed signals without inventing their source. `listener_completed` means a
+Correlate by allocation ID. `job_finished` and `github_cancelled` require a
+completed selected worker with its authenticated run ID and conclusion; retiring
+a superseded, un-dispatched allocation is `cleanup`. `supervisor_signal` and
+`listener_signal` identify observed signals without inventing their source. `listener_completed` means a
 worker exit and zero listener exit, not verified workflow success. Only GitHub's
 selected terminal run establishes cancellation/completion. Only EC2 Spot reason
 codes establish interruption. `Client.InstanceInitiatedShutdown` means guest
@@ -60,10 +66,12 @@ poweroff; it does not identify the first signal or establish an interruption.
 
 ## Release and receiving-organization qualification
 
-Bake **shell v7** (`ubuntu24.04-docker29.10.1-v7`) and **Actions v16**
-(`ubuntu24.04-docker29.10.1-actions-v16`) with this matching dispatcher. Drain old
+Bake **shell v8** (`ubuntu24.04-docker29.10.1-v8`) and **Actions v17**
+(`ubuntu24.04-docker29.10.1-actions-v17`) with this matching dispatcher. Drain old
 Docker allocations before upgrading; old AMIs have different asset hashes and
-must not be retagged. Existing ordinary non-Docker profiles keep their behavior.
+must not be retagged. Rebuild instead of reusing the earlier draft shell v7 /
+Actions v16 AMIs; the supervisor asset hash has changed. Existing ordinary non-Docker profiles keep
+their behavior.
 Keep the rollout experimental until the following evidence is recorded privately.
 No live acceptance has been performed by this change.
 

@@ -690,9 +690,14 @@ func (e *Engine) finish(ctx context.Context, r *Request) error {
 		if e.Fleet == nil {
 			return errors.New("Spot cleanup requires the configured fleet")
 		}
-		reason := "job_finished"
-		if r.Conclusion == "cancelled" {
-			reason = "github_cancelled"
+		reason := "cleanup"
+		// Only a completed, authenticated selected worker establishes a job
+		// result. Supersession can clear the attempt before any dispatch POST.
+		if r.State == "completed" && isSpotAttempt(*r) && r.Attempt.RunID > 0 && r.Conclusion != "" {
+			reason = "job_finished"
+			if r.Conclusion == "cancelled" {
+				reason = "github_cancelled"
+			}
 		}
 		done, err := e.retireSpot(ctx, r, reason)
 		if err != nil {

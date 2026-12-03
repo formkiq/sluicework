@@ -1,6 +1,6 @@
 # GitHub Actions containers on Spot (experimental)
 
-Current development images are **shell v7 / Actions v16**, pending the
+Current development images are **shell v8 / Actions v17**, pending the
 [long-running shutdown qualification](spot-worker-lifecycle.md). Earlier image
 revisions and live-trial reports below describe historical qualification; rebuild
 both matched images for the new dispatcher and drain older Docker allocations.
