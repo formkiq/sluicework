@@ -277,12 +277,17 @@ after the original GitHub worker has stopped; a failing test is not retried.
 | --- | --- | --- | --- |
 | Small | `c6gd.medium` | 1 CPU, 2 GiB | $0.025/hour |
 | Standard (ARM64) | `c8gn.large` | 2 CPUs, 4 GiB | $0.06/hour |
+| Memory (ARM64) | `m8g.large` | 2 CPUs, 8 GiB | $0.08/hour |
 | x64 Standard | `c6i.large` | 2 CPUs, 4 GiB | $0.06/hour |
 
 These are ceilings, not price quotes. AWS storage, public IPv4, transfer and the
 short GitHub submission/completion jobs are additional. Start with Standard and
 benchmark the repository: 4 GiB may be insufficient for large browser or Rust
-builds. No instance runs merely because Spot is enabled.
+builds. The opt-in `memory` profile offers 8 GiB for those builds, using the approved
+ARM64 image and the same shared fleet cap. Update the deployed Spot IAM template
+before selecting it for a repository. Accepted requests retain their original
+profile; submit a new request to use the larger machine. No instance runs merely
+because Spot is enabled.
 
 ### Provision once
 

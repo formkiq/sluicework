@@ -40,6 +40,7 @@ func Profiles() []Profile {
 	return []Profile{
 		{ID: "small", InstanceType: "c6gd.medium", CPUs: 1, MemoryMiB: 2048, MaxPrice: "0.025"},
 		{ID: "standard", InstanceType: "c8gn.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
+		{ID: "memory", InstanceType: "m8g.large", CPUs: 2, MemoryMiB: 8192, MaxPrice: "0.08"},
 		{ID: "x64-standard", Platform: "linux-x64", InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 		{ID: "x64-docker", DockerVersion: DockerVersion, RunnerVersion: "2.338.2", Platform: "linux-x64", Capability: DockerCapability, ImageVersion: DockerImageVersion, InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 		{ID: ContainerProfile, ContainerModes: ContainerModes, DockerVersion: DockerVersion, RunnerVersion: "2.338.2", Platform: "linux-x64", Capability: DockerCapability, ImageVersion: ContainerImageVersion, InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
