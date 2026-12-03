@@ -496,3 +496,22 @@ test('supersession cannot cancel a non-PR build or manufacture a publication res
   f.selected.output.text=JSON.stringify({version:3,backendId:'test',request:f.request});await assert.rejects(f.resolve(),/Invalid superseded PR/);
  }
 });
+
+
+test('closed PR cancellation keeps the admitted identity after GitHub removes run associations', async () => {
+  const f = fixture({ pr: true })
+  f.parent.pull_requests = []
+  Object.assign(f.request, { event: 'pull_request', prNumber: 3, superseded: true, supersededReason: 'pr-closed', conclusion: 'cancelled' })
+  f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
+  const result = await f.resolve()
+  assert.equal(result.cancelled, true)
+  assert.equal(result.shouldDeploy, false)
+  authenticateQueuedRequest(result, JSON.stringify(result.queueRequest))
+  assert.throws(() => authenticateQueuedRequest(result, JSON.stringify({ ...result.queueRequest, prNumber: 4 })))
+  f.parent.pull_requests = [{ number: 4 }]
+  await assert.rejects(f.resolve(), /Queued PR binding differs/)
+  f.parent.pull_requests = []
+  delete f.request.prNumber
+  f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
+  await assert.rejects(f.resolve(), /Missing queued PR binding/)
+})

@@ -321,8 +321,14 @@ export async function resolveQueuedCompletion(
   let prNumber = 0,
     baseSha = ''
   if (parent.event === 'pull_request') {
-    requireThat(parent.pull_requests?.length === 1, 'Missing queued PR binding')
-    prNumber = parent.pull_requests[0].number
+    const bound = parent.pull_requests || []
+    prNumber = r.prNumber || 0
+    requireThat(!r.event || r.event === parent.event, 'Queued PR event differs')
+    requireThat(Number.isSafeInteger(prNumber) && prNumber >= 0 && bound.length <= 1, 'Invalid queued PR binding')
+    if (bound.length === 1) {
+      requireThat(positive(bound[0].number) && (!prNumber || prNumber === bound[0].number), 'Queued PR binding differs')
+      prNumber = bound[0].number
+    } else requireThat(positive(prNumber) && r.event === 'pull_request', 'Missing queued PR binding')
     const pr = await api('GET', `/pulls/${prNumber}`)
     requireThat(
       pr.head?.repo?.full_name === repository &&
