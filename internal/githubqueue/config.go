@@ -10,11 +10,13 @@ import (
 )
 
 type Coordinator struct {
-	Execution *Execution `json:"execution,omitempty"`
-	File      string     `json:"file"`
-	Kind      string     `json:"kind"`
-	Check     string     `json:"check"`
-	Deploy    bool       `json:"deploy"`
+	WorkerWorkflow string           `json:"workerWorkflow,omitempty"`
+	Publication    *PublicationRule `json:"publication,omitempty"`
+	Execution      *Execution       `json:"execution,omitempty"`
+	File           string           `json:"file"`
+	Kind           string           `json:"kind"`
+	Check          string           `json:"check"`
+	Deploy         bool             `json:"deploy"`
 }
 type Repository struct {
 	AdditionalBranches []string      `json:"additionalBranches,omitempty"`
@@ -94,6 +96,17 @@ func (c Config) Validate() error {
 			branches[branch] = true
 		}
 		for _, coordinator := range r.Coordinators {
+			if coordinator.WorkerWorkflow != "" && (!strings.HasSuffix(coordinator.WorkerWorkflow, ".yml") || !namePattern.MatchString(coordinator.WorkerWorkflow)) {
+				return errors.New("invalid trusted worker workflow")
+			}
+			if coordinator.Publication != nil {
+				if coordinator.WorkerWorkflow == "" || coordinator.WorkerWorkflow == "sluicework-build.yml" {
+					return errors.New("publication requires a separate reviewed worker workflow")
+				}
+				if err := coordinator.Publication.Validate(r); err != nil {
+					return err
+				}
+			}
 			if _, err := resolvedExecution(r, coordinator); err != nil {
 				return err
 			}

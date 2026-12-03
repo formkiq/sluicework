@@ -261,6 +261,12 @@ export async function resolveQueuedCompletion(
     'Dispatcher receipt differs from parent',
   )
   const execution = r.policy?.execution
+  if (r.publication) {
+    requireThat(rule.publication && rule.workerWorkflow === r.workerWorkflow && parent.event !== 'pull_request' &&
+      (rule.publication.branches || [policy.defaultBranch]).includes(r.ref) &&
+      rule.publication.targets?.[r.publication.upstream?.kind || 'direct'] === r.publication.target,
+      'Publication receipt differs from approved target')
+  } else requireThat(!rule.publication, 'Publication coordinator returned an ordinary build')
   if (execution) {
     requireThat(policy.executionContract === 1 && ['linux-x64', 'linux-arm64'].includes(execution.platform), 'Unsupported execution contract')
     if (execution.capability || ['x64-docker', 'x64-actions-containers'].includes(execution.spotProfile)) requireThat(execution.capability === 'docker-shell-v1' && execution.platform === 'linux-x64' && ['x64-docker', 'x64-actions-containers'].includes(execution.spotProfile) && policy.capabilities?.includes(execution.capability), 'Unsupported or unapproved runner capability')
@@ -339,8 +345,9 @@ export async function resolveQueuedCompletion(
       'Invalid queued source',
     )
   Object.assign(receipt, { prNumber, baseSha })
+  if (r.publication) receipt.publication = r.publication
   const queueRequest = {
-    version: 3,
+    version: r.publication ? 4 : 3,
     backendId: binding.backendId,
     id,
     parentId: r.parentId,
@@ -355,6 +362,10 @@ export async function resolveQueuedCompletion(
     prNumber,
     baseSha,
   }
+  if (r.publication?.upstream) {
+    const up = r.publication.upstream
+    queueRequest.upstream = {parentId:up.parentId,parentAttempt:up.parentAttempt,kind:up.kind}
+  } else if (r.publication) queueRequest.operationKey = r.publication.operationKey
   if (parent.status !== 'completed') return null
   if (r.state === 'failed' || !r.attempt?.runId)
     return { check, receipt, parent, parentArtifact, queueRequest, rule, workerSuccess: false, shouldDeploy: false }
@@ -385,7 +396,7 @@ export async function resolveQueuedCompletion(
   const pool = a.target.platform === 'linux' && a.target.label === 'self-hosted'
   const os = pool || a.target.platform.startsWith('linux-') ? 'Linux' : 'macOS',
     arch = a.target.platform.endsWith('-arm64') ? 'ARM64' : 'X64'
-  const pattern = policy.artifactPattern || (execution ? 'sluicework-{kind}-{os}-{arch}' : 'sluicework-arm64-{os}-{arch}')
+  const pattern = r.publication ? 'sluicework-publication-{os}-{arch}' : policy.artifactPattern || (execution ? 'sluicework-{kind}-{os}-{arch}' : 'sluicework-arm64-{os}-{arch}')
   let artifactName = pattern.replace('{kind}', r.kind).replace('{os}', os).replace('{arch}', arch)
   if (pool && child.conclusion === 'success') {
     const uploaded = await api('GET', `/actions/runs/${child.id}/artifacts?per_page=100`)

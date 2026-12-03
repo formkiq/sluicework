@@ -473,3 +473,77 @@ and same-architecture hosted fallback; ordinary pools and Macs are not Docker
 capacity. Existing profiles stay unchanged. See [setup, supported modes and
 qualification](spot-docker.md). All profiles share the admin-configured concurrency
 limit (default 3, zero pauses admissions), including uncertain/terminating slots.
+
+
+## Optional isolated publication
+
+Build-only integrations keep request version 3 and `sluicework-build.yml`.
+Publication is opt-in: configure a separate reviewed `workerWorkflow` and a
+`publication` rule on the coordinator in the dispatcher's private repository
+allowlist. The repository's event policy must contain the same rule. For example:
+
+```json
+{
+  "file": "publish-request.yml",
+  "kind": "publish",
+  "check": "publication",
+  "deploy": false,
+  "workerWorkflow": "sluicework-publish.yml",
+  "publication": {"targets": {"site": "website"}}
+}
+```
+
+`targets` maps a verified upstream build kind to one approved publication target.
+An optional `branches` list must be a subset of the repository's approved build
+branches; omission permits only the default branch. Additional build branches do
+not implicitly gain publication privileges. A `direct` target instead permits a
+manual packaging operation with a bounded `operationKey` (for example a release
+version or customer build ID). Direct publication still requires the current
+approved branch and cannot originate from a PR.
+
+Vendor `publication.mjs` and, optionally, `publication-cli.mjs` beside the existing
+queue, events and GitHub API adapters. The coordinator uploads request version 4
+and a bounded context artifact containing only explicitly selected non-secret
+values. It exits immediately. The request uses the existing authenticated parent
+artifact and App receipt, plus either a verified successful upstream build or the
+explicit direct operation identity. The enqueue helper requires dispatcher
+heartbeat `publicationContract: 1`; enabling it against an older runtime fails
+before submission. Keep an existing publication path until a no-write canary
+has verified selection, OIDC, artifact authentication and cleanup. Enable only
+one path per target.
+
+The selected worker must call `selectedPublication` before credentials, validate
+the immutable context artifact, independently authenticate its upstream handoff
+and artifact, verify the repository's source-bound bundle, and call
+`publicationCurrent` immediately before production writes. The CLI supports
+these stages and emits artifact IDs for digest-enforcing downloads. The
+`inspect` mode is only for a read-only management job that determines a protected
+GitHub environment; the credentialed worker must call normal `select` again on
+its actual selected runner. Keep environment approvals and existing release,
+overwrite and account guards in the reviewed worker.
+
+Publication skips shared persistent build runners. It selects an approved
+ephemeral Spot runner, then the configured GitHub-hosted fallback. With no
+eligible isolated capacity, local-only placement fails closed. A future
+isolated persistent publisher pool would require an explicit capability and
+access policy; build labels alone do not grant publication eligibility.
+
+The durable identity is repository, target, source SHA and operation key.
+Repeated coordinator runs cannot replay it. At most one publisher prepares or
+executes each repository target. Once a publisher is assigned, a failed,
+interrupted or uncertain outcome blocks the target across dispatcher restarts;
+it never automatically retries a potentially completed production write on
+another runner. Reconcile the target and selected run before resolving that
+record. A positively authenticated successful worker releases the reservation;
+a stale worker emits a `superseded` receipt without writes. Publication produces
+only a small source/run/target-bound `publication.json`, verified separately from
+the original successful build check. Build success remains independent of a
+later publication failure.
+
+
+A large private Lambda allowlist may use `QueueConfig` / `QUEUE_CONFIG` encoded as
+`gzip:` followed by standard base64 of gzip-compressed JSON. Existing plain JSON
+continues to work. The runtime limits decoded input to 128 KiB and rejects
+truncated or oversized archives. Deploy a runtime supporting this format before
+changing the configuration value; retain the original private JSON for review
+and rollback. Compression does not encrypt configuration or grant permissions.
