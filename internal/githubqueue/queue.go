@@ -243,14 +243,18 @@ type Engine struct {
 	Now    func() time.Time
 }
 
+func (e *Engine) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now().UTC()
+}
+
 func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 	defer cancel()
 	owner := e.ID + ":" + uuid.NewString()
-	now := time.Now().UTC()
-	if e.Now != nil {
-		now = e.Now()
-	}
+	now := e.now()
 	ok, err := e.Store.Lease(ctx, owner, now, 2*time.Minute)
 	if err != nil || !ok {
 		return err
@@ -370,18 +374,29 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			return errors.New("worker identity changed")
 		}
 		if isSpotAttempt(*r) && e.Fleet != nil {
+			failedBuild := r.Publication == nil && !r.Attempt.CancelRequested && o.Found && o.Status == "completed" && o.Conclusion == "failure"
+			if failedBuild && r.Attempt.SpotFailure == nil {
+				if r.Spot.Allocation.ID != r.ID || r.Spot.Allocation.InstanceID == "" {
+					return errors.New("failed Spot worker has no bound allocation")
+				}
+				// Persist the authenticated failure before EC2 I/O. Even the first
+				// failed or slow lookup must consume this same bounded window.
+				observedAt := e.now()
+				r.Attempt.RunID = o.ID
+				r.Attempt.SpotFailure = &SpotFailureReconciliation{Version: 1, ObservedAt: observedAt, Deadline: observedAt.Add(SpotFailureReconciliationWindow), InstanceID: r.Spot.Allocation.InstanceID, RunID: o.ID, Assigned: o.Assigned, JobCount: o.JobCount}
+				r.State, r.Conclusion = "reconciling-spot-failure", ""
+				if err = e.Store.Save(ctx, r); err != nil {
+					return err
+				}
+			}
 			allocation, found, err := e.Fleet.Allocation(ctx, r.ID)
 			if err != nil {
-				pending := r.Attempt.SpotFailure
-				if pending == nil {
+				if r.Attempt.SpotFailure == nil {
 					return err
 				}
 				requestErrors = append(requestErrors, fmt.Errorf("%s parent %d Spot reconciliation: %w", r.Repository, r.ParentID, err))
-				if now.Before(pending.Deadline) {
-					continue
-				}
-				// A read outage cannot renew the decision window. Preserve the
-				// original failure; retirement still enforces its own safety checks.
+				// An unread result cannot confirm interruption. Continue the same
+				// window or finalize the original failure when it has expired.
 				found = false
 			}
 			if found {
@@ -398,7 +413,11 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			// if EC2 subsequently reports interruption. Dispatcher-requested
 			// interruption cancellation retains its existing fallback behavior.
 			finalBuild := r.Publication == nil && o.Found && o.Status == "completed" && (o.Conclusion == "success" || (o.Conclusion == "cancelled" && !r.Attempt.CancelRequested))
-			if found && allocation.State == "terminated" && interrupted(allocation.EndReason) && !finalBuild {
+			// Evaluate after the lookup: a response that first confirms interruption
+			// at or after the durable deadline must not authorize another build.
+			pending := r.Attempt.SpotFailure
+			withinWindow := pending == nil || e.now().Before(pending.Deadline)
+			if found && allocation.State == "terminated" && interrupted(allocation.EndReason) && !finalBuild && withinWindow {
 				if r.Publication != nil && (o.Assigned || o.JobCount == 0) && !(o.Status == "completed" && o.Conclusion == "success") {
 					r.State = "blocked"
 					r.Error = "Publication was interrupted after assignment; reconcile the target before another publisher runs"
@@ -453,26 +472,17 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 				}
 				continue
 			}
-			if r.Publication == nil && !r.Attempt.CancelRequested && o.Found && o.Status == "completed" && o.Conclusion == "failure" {
+			if failedBuild {
 				terminalReason := found && allocation.State == "terminated" && allocation.EndReason != ""
-				if !terminalReason {
-					if r.Attempt.SpotFailure == nil {
-						if r.Spot.Allocation == nil || r.Spot.Allocation.ID != r.ID || r.Spot.Allocation.InstanceID == "" {
-							return errors.New("failed Spot worker has no bound allocation")
-						}
-						r.Attempt.RunID = o.ID
-						r.Attempt.SpotFailure = &SpotFailureReconciliation{Version: 1, ObservedAt: now, Deadline: now.Add(SpotFailureReconciliationWindow), InstanceID: r.Spot.Allocation.InstanceID, RunID: o.ID, Assigned: o.Assigned, JobCount: o.JobCount}
+				if !terminalReason && withinWindow {
+					r.State, r.Conclusion = "reconciling-spot-failure", ""
+					if err = e.Store.Save(ctx, r); err != nil {
+						return err
 					}
-					if now.Before(r.Attempt.SpotFailure.Deadline) {
-						r.State, r.Conclusion = "reconciling-spot-failure", ""
-						if err = e.Store.Save(ctx, r); err != nil {
-							return err
-						}
-						if err = e.GitHub.Publish(ctx, *r); err != nil {
-							return err
-						}
-						continue
+					if err = e.GitHub.Publish(ctx, *r); err != nil {
+						return err
 					}
+					continue
 				}
 			}
 		}

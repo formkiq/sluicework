@@ -270,6 +270,15 @@ func (f allocationReadFailure) Allocation(context.Context, string) (spot.PublicA
 	return spot.PublicAllocation{}, false, errors.New("temporary EC2 read error")
 }
 
+type allocationLookupFleet struct {
+	*fakeFleet
+	lookup func(context.Context, string) (spot.PublicAllocation, bool, error)
+}
+
+func (f allocationLookupFleet) Allocation(ctx context.Context, id string) (spot.PublicAllocation, bool, error) {
+	return f.lookup(ctx, id)
+}
+
 func TestPendingSpotFailureRetainsAuthenticationChecks(t *testing.T) {
 	for _, changed := range []Observation{{Found: true, ID: 43, Status: "completed", Conclusion: "failure"}, {Found: true, ID: 42, Status: "in_progress"}, {Found: true, ID: 42, Status: "completed", Conclusion: "success"}} {
 		e, s, g, f, _, r := runningFailure(t, "running")
@@ -320,5 +329,112 @@ func TestSupersessionOverridesPendingSpotFailureWithoutFallback(t *testing.T) {
 	saved := s.rows[r.ID]
 	if !saved.Superseded || saved.Conclusion != "cancelled" || !saved.Terminal() || len(g.dispatches) != 1 || len(g.callbacks) != 1 || *saved.Attempt.SpotFailure != original {
 		t.Fatal("pending interruption replayed superseded work", saved)
+	}
+}
+
+func TestSpotInterruptionMustBeObservedBeforeFailureDeadline(t *testing.T) {
+	for _, offset := range []time.Duration{-time.Second, 0, time.Second} {
+		for _, reason := range []string{"Server.SpotInstanceShutdown", "Server.SpotInstanceTermination"} {
+			t.Run(reason+"/"+offset.String(), func(t *testing.T) {
+				e, s, g, f, n, r := runningFailure(t, "running")
+				original := *r.Attempt.SpotFailure
+				// Reload the persisted state into another dispatcher before the
+				// first observation of an interruption, including at the boundary.
+				s.rows[r.ID] = clone(s.rows[r.ID])
+				restarted := *e
+				restarted.ID = "deadline-restart"
+				*n = original.Deadline.Add(offset)
+				a := f.alloc[r.ID]
+				a.State, a.EndReason = "terminated", reason
+				f.alloc[r.ID] = a
+				tick(t, &restarted)
+				tick(t, &restarted)
+				final := s.rows[r.ID]
+				if offset < 0 {
+					if len(g.dispatches) != 2 || final.Attempt.Target.Host != "cloud" || len(final.History) != 1 || *final.History[0].SpotFailure != original {
+						t.Fatal("in-window interruption lost its fallback", final)
+					}
+				} else if !final.Terminal() || final.Conclusion != "failure" || len(g.dispatches) != 1 || len(g.callbacks) != 1 || len(final.History) != 0 || *final.Attempt.SpotFailure != original || !final.Spot.Released {
+					t.Fatal("late interruption replaced the original failure", final)
+				}
+			})
+		}
+	}
+}
+
+func TestFirstEC2ReadFailureStartsDurableFailureDeadline(t *testing.T) {
+	for _, recoverBeforeDeadline := range []bool{true, false} {
+		t.Run(map[bool]string{true: "recovers", false: "expires"}[recoverBeforeDeadline], func(t *testing.T) {
+			e, s, g, f, n := fleetFixture()
+			f.ready = true
+			g.incoming = []Request{spotRequest("first-read-error", High, *n)}
+			tick(t, e)
+			r := s.rows["first-read-error"]
+			observe(g, r, Observation{Found: true, ID: 42, Status: "completed", Conclusion: "failure", Assigned: true, JobCount: 1})
+			firstObservation := *n
+			e.Fleet = allocationLookupFleet{fakeFleet: f, lookup: func(_ context.Context, id string) (spot.PublicAllocation, bool, error) {
+				saved := s.rows[id]
+				if saved.Attempt.SpotFailure == nil || saved.Attempt.SpotFailure.ObservedAt != firstObservation || saved.Attempt.RunID != 42 || saved.State != "reconciling-spot-failure" {
+					t.Fatal("EC2 lookup started before persisting the authenticated failure", saved)
+				}
+				return spot.PublicAllocation{}, false, errors.New("temporary EC2 read error")
+			}}
+			for i := range 4 {
+				*n = firstObservation.Add(time.Duration(i) * 30 * time.Second)
+				if e.Tick(context.Background()) == nil {
+					t.Fatal("EC2 error was not reported")
+				}
+				saved := s.rows[r.ID]
+				p := saved.Attempt.SpotFailure
+				if saved.State != "reconciling-spot-failure" || p == nil || p.RunID != 42 || p.InstanceID != r.Spot.Allocation.InstanceID || p.ObservedAt != firstObservation || p.Deadline != firstObservation.Add(SpotFailureReconciliationWindow) || len(g.callbacks) != 0 || len(f.retired) != 0 || len(g.dispatches) != 1 {
+					t.Fatal("first read error lost or renewed the authenticated failure", saved)
+				}
+				// Exercise a new dispatcher with deserialized state between errors.
+				s.rows[r.ID] = clone(saved)
+				restarted := *e
+				restarted.ID = "first-error-restart"
+				e = &restarted
+			}
+			if recoverBeforeDeadline {
+				e.Fleet = f
+				*n = firstObservation.Add(SpotFailureReconciliationWindow - time.Second)
+				a := f.alloc[r.ID]
+				a.State, a.EndReason = "terminated", "Server.SpotInstanceTermination"
+				f.alloc[r.ID] = a
+				tick(t, e)
+				tick(t, e)
+				if len(g.dispatches) != 2 || s.rows[r.ID].Attempt.Target.Host != "cloud" || len(g.callbacks) != 0 {
+					t.Fatal("read recovery within the original deadline did not fall back")
+				}
+			} else {
+				*n = firstObservation.Add(SpotFailureReconciliationWindow)
+				if e.Tick(context.Background()) == nil {
+					t.Fatal("EC2 error was not reported at expiry")
+				}
+				tick(t, e)
+				final := s.rows[r.ID]
+				if !final.Terminal() || final.Conclusion != "failure" || len(g.callbacks) != 1 || len(g.dispatches) != 1 || !final.Spot.Released {
+					t.Fatal("read outage extended the failure decision indefinitely", final)
+				}
+			}
+		})
+	}
+}
+
+func TestEC2LookupCrossingFailureDeadlineCannotAuthorizeFallback(t *testing.T) {
+	e, s, g, f, n, r := runningFailure(t, "running")
+	original := *r.Attempt.SpotFailure
+	*n = original.Deadline.Add(-time.Second)
+	e.Fleet = allocationLookupFleet{fakeFleet: f, lookup: func(_ context.Context, id string) (spot.PublicAllocation, bool, error) {
+		*n = original.Deadline.Add(time.Second)
+		a := f.alloc[id]
+		a.State, a.EndReason = "terminated", "Server.SpotInstanceTermination"
+		return a, true, nil
+	}}
+	tick(t, e)
+	tick(t, e)
+	final := s.rows[r.ID]
+	if !final.Terminal() || final.Conclusion != "failure" || len(g.dispatches) != 1 || len(g.callbacks) != 1 || *final.Attempt.SpotFailure != original || !final.Spot.Released {
+		t.Fatal("stale tick time allowed an interruption response after expiry", final)
 	}
 }
