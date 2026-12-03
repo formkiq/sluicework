@@ -767,7 +767,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, false, e.Store.Save(ctx, r)
 	}
 	branch := strings.TrimPrefix(r.Ref, "refs/heads/")
-	j := spot.Job{WorkflowFile: r.Worker(), CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/" + r.Worker() + "@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
+	j := spot.Job{WorkflowFile: r.WorkerWorkflow, CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/" + r.Worker() + "@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
 	if r.Policy.Execution != nil {
 		j.ContainerModes, j.ServiceNames = strings.Join(r.Policy.Execution.ContainerCapabilities, ","), strings.Join(r.Policy.Execution.ServiceNames, ",")
 		j.Platform, j.ArtifactTarget, j.Capability = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget, r.Policy.Execution.Capability
