@@ -20,20 +20,22 @@ import (
 // RequestFile is uploaded by the actual parent run, not supplied to a public API.
 // Policy and repository identity come from the dispatcher's allowlist instead.
 type RequestFile struct {
-	Version       int    `json:"version"`
-	BackendID     string `json:"backendId"`
-	ID            string `json:"id"`
-	ParentID      int64  `json:"parentId"`
-	ParentAttempt int    `json:"parentAttempt"`
-	CheckID       int64  `json:"checkId"`
-	CheckSHA      string `json:"checkSha"`
-	SourceSHA     string `json:"sourceSha"`
-	WorkflowSHA   string `json:"workflowSha"`
-	Ref           string `json:"ref"`
-	Kind          string `json:"kind"`
-	Placement     string `json:"placement"`
-	PR            int    `json:"prNumber"`
-	BaseSHA       string `json:"baseSha"`
+	Upstream      *BuildReference `json:"upstream,omitempty"`
+	OperationKey  string          `json:"operationKey,omitempty"`
+	Version       int             `json:"version"`
+	BackendID     string          `json:"backendId"`
+	ID            string          `json:"id"`
+	ParentID      int64           `json:"parentId"`
+	ParentAttempt int             `json:"parentAttempt"`
+	CheckID       int64           `json:"checkId"`
+	CheckSHA      string          `json:"checkSha"`
+	SourceSHA     string          `json:"sourceSha"`
+	WorkflowSHA   string          `json:"workflowSha"`
+	Ref           string          `json:"ref"`
+	Kind          string          `json:"kind"`
+	Placement     string          `json:"placement"`
+	PR            int             `json:"prNumber"`
+	BaseSHA       string          `json:"baseSha"`
 }
 type RepositoryAPI interface {
 	QueueRequest(context.Context, string, string, any, any) error
@@ -106,6 +108,7 @@ type workflowRun struct {
 	} `json:"pull_requests"`
 }
 type checkRun struct {
+	Conclusion string `json:"conclusion"`
 	ID         int64  `json:"id"`
 	Name       string `json:"name"`
 	SHA        string `json:"head_sha"`
@@ -253,7 +256,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 					p.seen[key] = true
 					continue
 				}
-				if file.Version != 3 || file.BackendID != p.Config.BackendID {
+				if (file.Version != 3 && file.Version != 4) || file.BackendID != p.Config.BackendID {
 					p.seen[key] = true
 					continue
 				}
@@ -274,6 +277,18 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 					return nil, err
 				}
 				var check checkRun
+				publication, pubErr := p.publication(ctx, repo, coordinator, run, file)
+				if pubErr != nil {
+					if errors.Is(pubErr, errPublicationPending) {
+						continue
+					}
+					if errors.Is(pubErr, errRejected) || errors.Is(pubErr, ErrNotFound) {
+						p.seen[key] = true
+						continue
+					}
+					return nil, pubErr
+				}
+
 				if err = p.api(ctx, repo.Name, "GET", fmt.Sprintf("/check-runs/%d", file.CheckID), nil, &check); err != nil {
 					if errors.Is(err, githubapp.HTTPError(404)) {
 						p.seen[key] = true
@@ -289,9 +304,28 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 					p.seen[key] = true
 					continue
 				}
+				if publication != nil {
+					if existing, err := p.Store.Get(ctx, publicationSourceKey(repo.ID, publication, file.SourceSHA)); err == nil {
+						if existing.ID == file.ID && existing.ParentID == run.ID && existing.ParentAttempt == run.Attempt {
+							p.seen[key] = true
+							continue
+						}
+						if err := p.api(ctx, repo.Name, "PATCH", fmt.Sprintf("/check-runs/%d", file.CheckID), map[string]any{
+							"status": "completed", "conclusion": "neutral", "output": map[string]string{
+								"title": "Publication already queued", "summary": fmt.Sprintf("The same target, source and operation already belong to parent %d. No duplicate publisher was dispatched.", existing.ParentID),
+							},
+						}, nil); err != nil {
+							return nil, err
+						}
+						p.seen[key] = true
+						continue
+					} else if !errors.Is(err, ErrNotFound) {
+						return nil, err
+					}
+				}
 				selectedPolicy := policy
 				selectedPolicy.Execution = execution
-				result = append(result, Request{ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy})
+				result = append(result, Request{WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy})
 			}
 
 		}
@@ -459,7 +493,7 @@ func (p *Peer) authenticate(ctx context.Context, repo Repository, parent workflo
 }
 
 func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
-	workerID, err := p.workflowID(ctx, r.Repository, "sluicework-build.yml")
+	workerID, err := p.workflowID(ctx, r.Repository, r.Worker())
 	if err != nil {
 		return Observation{}, err
 	}
@@ -473,7 +507,7 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 				Total *int          `json:"total_count"`
 				Runs  []workflowRun `json:"workflow_runs"`
 			}
-			path := fmt.Sprintf("/actions/workflows/sluicework-build.yml/runs?event=workflow_dispatch&head_sha=%s&branch=%s&per_page=100&page=%d", url.QueryEscape(r.WorkflowSHA), url.QueryEscape(r.Ref), page)
+			path := fmt.Sprintf("/actions/workflows/%s/runs?event=workflow_dispatch&head_sha=%s&branch=%s&per_page=100&page=%d", r.Worker(), url.QueryEscape(r.WorkflowSHA), url.QueryEscape(r.Ref), page)
 			if err := p.api(ctx, r.Repository, "GET", path, nil, &list); err != nil {
 				return Observation{}, err
 			}
@@ -629,6 +663,9 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 	return count, nil
 }
 func (p *Peer) Dispatch(ctx context.Context, r Request) (int64, error) {
+	if !p.publicationStillApproved(r) {
+		return 0, ErrSuperseded
+	}
 	var parent workflowRun
 	if err := p.api(ctx, r.Repository, "GET", fmt.Sprintf("/actions/runs/%d", r.ParentID), nil, &parent); err != nil {
 		return 0, err
@@ -656,7 +693,7 @@ func (p *Peer) Dispatch(ctx context.Context, r Request) (int64, error) {
 	var dispatched struct {
 		ID int64 `json:"workflow_run_id"`
 	}
-	err := p.api(ctx, r.Repository, "POST", "/actions/workflows/sluicework-build.yml/dispatches", map[string]any{"ref": r.Ref, "inputs": inputs, "return_run_details": true}, &dispatched)
+	err := p.api(ctx, r.Repository, "POST", "/actions/workflows/"+r.Worker()+"/dispatches", map[string]any{"ref": r.Ref, "inputs": inputs, "return_run_details": true}, &dispatched)
 	// Older GitHub servers may still return 204. Keep the durable dispatch
 	// intent and recover by exact correlation; never repeat the POST blindly.
 	if errors.Is(err, io.EOF) {
@@ -835,7 +872,7 @@ func (p *Peer) heartbeat(ctx context.Context) error {
 			p.heartbeatNext[key] = previous.At.Add(5 * time.Minute)
 			continue
 		}
-		encoded, _ := json.Marshal(map[string]any{"version": 3, "backendId": p.Config.BackendID, "at": now, "ready": true})
+		encoded, _ := json.Marshal(map[string]any{"version": 3, "backendId": p.Config.BackendID, "at": now, "ready": true, "publicationContract": 1})
 		body := map[string]any{"name": "Sluicework dispatcher", "head_sha": repo.HeartbeatSHA, "external_id": external, "status": "completed", "conclusion": "neutral", "output": map[string]string{"title": "Priority dispatcher available", "summary": "Queue decisions run without keeping a GitHub-hosted runner waiting.", "text": string(encoded)}}
 		path := "/check-runs"
 		method := "POST"

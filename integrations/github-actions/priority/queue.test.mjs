@@ -225,6 +225,10 @@ function fixture(extra = {}) {
     request.sourceSha = 'c'.repeat(40); request.ref = 'feature'; parent.head_branch = 'feature'
   }
   if (extra.branch) parent.head_branch = request.ref = extra.branch
+  if (extra.publication) {
+    request.kind='publish'; request.workerWorkflow='publish.yml'
+    request.publication={target:'site',upstream:{parentId:90,parentAttempt:1,kind:'site'}}
+  }
   const selected = {
     app: { id: 55 },
     head_sha: S,
@@ -272,7 +276,7 @@ function fixture(extra = {}) {
       { id: 2, run_attempt: 1 },
       {
         parent,
-        rule: policy.coordinators['ci.yml'],
+        rule: extra.publication ? {kind:'publish',check:'build',deploy:false,workerWorkflow:'publish.yml',publication:{targets:{site:'site'}}} : policy.coordinators['ci.yml'],
         file: 'ci.yml',
         worker: { id: 9 },
         fromChild: true,
@@ -441,4 +445,14 @@ test('container handoff requires each manifest capability on Spot and same-archi
     f.selectedPolicy.capabilities = ['docker-shell-v1', 'docker-job-v1']
     await assert.rejects(f.resolve(), /container capability/)
   }
+})
+
+test('publication completion reconstructs version 4 without altering the build contract',async()=>{
+ const f=fixture({publication:true}),result=await f.resolve()
+ assert.equal(result.queueRequest.version,4)
+ assert.deepEqual(result.queueRequest.upstream,{parentId:90,parentAttempt:1,kind:'site'})
+ assert.equal(result.receipt.child.artifactName,'sluicework-publication-Linux-X64')
+ assert.equal(result.shouldDeploy,false)
+ authenticateQueuedRequest(result,JSON.stringify(result.queueRequest))
+ assert.throws(()=>authenticateQueuedRequest(result,JSON.stringify({...result.queueRequest,version:3})))
 })

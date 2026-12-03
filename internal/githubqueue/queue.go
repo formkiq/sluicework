@@ -134,36 +134,47 @@ type SpotClaim struct {
 	Released         bool                   `json:"released,omitempty"`
 }
 type Request struct {
-	QueueDeadline  time.Time  `json:"queueDeadline,omitempty"`
-	Spot           *SpotClaim `json:"spot,omitempty"`
-	ID             string     `json:"id"`
-	Repository     string     `json:"repository"`
-	RepositoryID   int64      `json:"repositoryId"`
-	ParentID       int64      `json:"parentId"`
-	ParentAttempt  int        `json:"parentAttempt"`
-	ParentWorkflow string     `json:"parentWorkflow"`
-	CheckID        int64      `json:"checkId"`
-	CheckSHA       string     `json:"checkSha"`
-	SourceSHA      string     `json:"sourceSha"`
-	WorkflowSHA    string     `json:"workflowSha"`
-	Ref            string     `json:"ref"`
-	Kind           string     `json:"kind"`
-	ArtifactID     int64      `json:"artifactId"`
-	Created        time.Time  `json:"created"`
-	Policy         Policy     `json:"policy"`
-	Placement      string     `json:"placement"`
-	Attempt        *Attempt   `json:"attempt,omitempty"`
-	History        []Attempt  `json:"history,omitempty"`
-	NextTier       int        `json:"nextTier"`
-	State          string     `json:"state"`
-	Error          string     `json:"error,omitempty"`
-	Conclusion     string     `json:"conclusion,omitempty"`
-	CallbackSent   bool       `json:"callbackSent,omitempty"`
-	Version        int64      `json:"version"`
+	WorkerWorkflow string       `json:"workerWorkflow,omitempty"`
+	Publication    *Publication `json:"publication,omitempty"`
+	QueueDeadline  time.Time    `json:"queueDeadline,omitempty"`
+	Spot           *SpotClaim   `json:"spot,omitempty"`
+	ID             string       `json:"id"`
+	Repository     string       `json:"repository"`
+	RepositoryID   int64        `json:"repositoryId"`
+	ParentID       int64        `json:"parentId"`
+	ParentAttempt  int          `json:"parentAttempt"`
+	ParentWorkflow string       `json:"parentWorkflow"`
+	CheckID        int64        `json:"checkId"`
+	CheckSHA       string       `json:"checkSha"`
+	SourceSHA      string       `json:"sourceSha"`
+	WorkflowSHA    string       `json:"workflowSha"`
+	Ref            string       `json:"ref"`
+	Kind           string       `json:"kind"`
+	ArtifactID     int64        `json:"artifactId"`
+	Created        time.Time    `json:"created"`
+	Policy         Policy       `json:"policy"`
+	Placement      string       `json:"placement"`
+	Attempt        *Attempt     `json:"attempt,omitempty"`
+	History        []Attempt    `json:"history,omitempty"`
+	NextTier       int          `json:"nextTier"`
+	State          string       `json:"state"`
+	Error          string       `json:"error,omitempty"`
+	Conclusion     string       `json:"conclusion,omitempty"`
+	CallbackSent   bool         `json:"callbackSent,omitempty"`
+	Version        int64        `json:"version"`
 }
 
 func (r Request) Key() string {
+	if r.Publication != nil {
+		return publicationSourceKey(r.RepositoryID, r.Publication, r.SourceSHA)
+	}
 	return fmt.Sprintf("%d:%d:%d:%s", r.RepositoryID, r.ParentID, r.ParentAttempt, r.Kind)
+}
+func (r Request) Worker() string {
+	if r.WorkerWorkflow != "" {
+		return r.WorkerWorkflow
+	}
+	return "sluicework-build.yml"
 }
 func (r Request) Active() bool {
 	return !r.Terminal() || !r.CallbackSent || (r.Spot != nil && r.Spot.Allocation != nil && !r.Spot.Released)
@@ -292,6 +303,24 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 				r.Spot.Allocation = &allocation
 			}
 			if found && allocation.State == "terminated" && interrupted(allocation.EndReason) {
+				if r.Publication != nil && (o.Assigned || o.JobCount == 0) && !(o.Status == "completed" && o.Conclusion == "success") {
+					r.State = "blocked"
+					r.Error = "Publication was interrupted after assignment; reconcile the target before another publisher runs"
+					if err = e.Store.Save(ctx, r); err != nil {
+						return err
+					}
+					if err = e.cleanupBlockedPublication(ctx, r, o); err != nil {
+						return err
+					}
+					continue
+				}
+				if r.Publication != nil && o.Status == "completed" && o.Conclusion == "success" {
+					r.State, r.Conclusion = "completed", "success"
+					if err = e.Store.Save(ctx, r); err != nil {
+						return err
+					}
+					continue
+				}
 				if !o.Found {
 					r.State = "blocked"
 					r.Error = "Spot interruption occurred before dispatch could be authenticated"
@@ -342,6 +371,11 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			switch {
 			case r.Attempt.CancelRequested:
 				if o.Status == "completed" {
+					if r.Publication != nil && (o.Assigned || o.JobCount == 0) {
+						r.State = "blocked"
+						r.Error = "Publication cancellation raced assignment; target requires reconciliation"
+						break
+					}
 					if o.Conclusion != "cancelled" || o.Assigned || o.JobCount == 0 {
 						fail(r, "Cancellation raced assignment; refusing duplicate execution")
 					} else {
@@ -360,8 +394,13 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 					r.Error = "Cancellation was not confirmed; refusing fallback"
 				}
 			case o.Status == "completed":
-				r.State = "completed"
-				r.Conclusion = o.Conclusion
+				if r.Publication != nil && (o.Assigned || o.JobCount == 0) && o.Conclusion != "success" {
+					r.State = "blocked"
+					r.Error = "Publication did not finish successfully after assignment; reconcile the target before retrying"
+				} else {
+					r.State = "completed"
+					r.Conclusion = o.Conclusion
+				}
 			case o.Assigned:
 				r.State = "running"
 			default:
@@ -369,6 +408,9 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			}
 		}
 		if err = e.Store.Save(ctx, r); err != nil {
+			return err
+		}
+		if err = e.cleanupBlockedPublication(ctx, r, o); err != nil {
 			return err
 		}
 		if err = e.GitHub.Publish(ctx, *r); err != nil {
@@ -429,7 +471,11 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	// At most one unassigned dispatch per physical target. Running jobs continue;
 	// priority only affects work that has not started.
 	occupied := map[string]int{}
+	publishers := map[string]string{}
 	for _, r := range requests {
+		if r.Publication != nil && (r.Attempt != nil || r.Spot != nil) && !r.Terminal() {
+			publishers[r.PublicationKey()] = r.Key()
+		}
 		if r.Attempt != nil && !r.Terminal() && r.State != "running" && r.Attempt.Target.Host == "local" {
 			occupied[r.Attempt.Target.Key()]++
 		}
@@ -437,6 +483,9 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	for i := range requests {
 		r := &requests[i]
 		if r.Terminal() {
+			continue
+		}
+		if r.Publication != nil && publishers[r.PublicationKey()] != "" && publishers[r.PublicationKey()] != r.Key() {
 			continue
 		}
 		if r.Attempt != nil {
@@ -481,6 +530,11 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			return err
 		}
 		tier := r.NextTier
+		// Publication never uses the shared persistent build pool. An ephemeral
+		// approved Spot worker is eligible; hosted capacity remains the fallback.
+		if r.Publication != nil && tier < 2 {
+			tier = 2
+		}
 		if r.Placement == "cloud-only" && tier < 2 {
 			tier = 2
 		}
@@ -514,6 +568,9 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 				return err
 			}
 			continue
+		}
+		if r.Publication != nil {
+			publishers[r.PublicationKey()] = r.Key()
 		}
 		if tier == 2 && r.Policy.Spot != nil {
 			selected, wait, err := e.spotTarget(ctx, r, now, fleetErr)
@@ -564,6 +621,9 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		if err = e.Store.Save(ctx, r); err != nil {
 			return err
 		}
+		if r.Publication != nil {
+			publishers[r.PublicationKey()] = r.Key()
+		}
 		if target.Host == "local" {
 			occupied[target.Key()]++
 		}
@@ -577,6 +637,9 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			fail(r, "Source or parent attempt changed before dispatch")
 			if err = e.Store.Save(ctx, r); err != nil {
 				return err
+			}
+			if r.Publication != nil {
+				delete(publishers, r.PublicationKey())
 			}
 		} else if runID > 0 {
 			// Save the returned ID before publishing the receipt. Subsequent ticks
@@ -592,6 +655,18 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	}
 	return fleetErr
 }
+func (e *Engine) cleanupBlockedPublication(ctx context.Context, r *Request, o Observation) error {
+	if r.Publication == nil || r.State != "blocked" || !o.Found || o.Status != "completed" || r.Spot == nil || r.Spot.Allocation == nil || r.Spot.Released || e.Fleet == nil {
+		return nil
+	}
+	done, err := e.Fleet.Retire(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	r.Spot.Released = done
+	return e.Store.Save(ctx, r)
+}
+
 func (e *Engine) finish(ctx context.Context, r *Request) error {
 	if r.Spot != nil && r.Spot.Allocation != nil && !r.Spot.Released {
 		if e.Fleet == nil {
@@ -692,7 +767,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, false, e.Store.Save(ctx, r)
 	}
 	branch := strings.TrimPrefix(r.Ref, "refs/heads/")
-	j := spot.Job{CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/sluicework-build.yml@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
+	j := spot.Job{CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/" + r.Worker() + "@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
 	if r.Policy.Execution != nil {
 		j.ContainerModes, j.ServiceNames = strings.Join(r.Policy.Execution.ContainerCapabilities, ","), strings.Join(r.Policy.Execution.ServiceNames, ",")
 		j.Platform, j.ArtifactTarget, j.Capability = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget, r.Policy.Execution.Capability
