@@ -13,8 +13,8 @@ import (
 const DefaultMaxConcurrent = 3
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
-const DockerImageVersion = "ubuntu24.04-docker29.10.1-v8"
-const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v17"
+const DockerImageVersion = "ubuntu24.04-docker29.10.1-v9"
+const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v18"
 const ContainerProfile = "x64-actions-containers"
 const ContainerModes = "docker-job-v1,docker-service-v1,docker-action-v1"
 const DockerVersion = "29.10.1"

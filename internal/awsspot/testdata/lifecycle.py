@@ -69,64 +69,30 @@ class Records(unittest.TestCase):
         self.assertTrue(trace.worker_exit)
 
 class Supervisor(unittest.TestCase):
-    def run_exit_race(self, hooks, late_parent=False, lifetime=100):
-        with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp);root.chmod(0o700)
-            out=ack_delivery.Outbox(root/'outbox')
-            trace=lifecycle.Lifecycle(root)
-            trace.start=0;trace.worker_exit=late_parent
-            clock=[0.0];pending=[];timing={}
-            def drain():
-                for event in pending[:]:
-                    pending.remove(event)
-                    if event=='exited':
-                        trace.worker_exit=True
-                        trace.record('launcher','exited',code=0)
-                    else:trace.record('launcher','parent_exit','listener_exit',sig=15,sender='listener')
-            trace.drain=drain
-            listener=mock.Mock(pid=123)
-            def poll():
-                # Exit lands after the first drain, before poll returns.
-                if not late_parent:pending.append('exited')
-                return 0
-            listener.poll.side_effect=poll
-            uploader=mock.Mock()
-            def wait(timeout):
-                clock[0]+=timeout
-                if late_parent and clock[0]>=min(0.75,lifetime*0.75) and not timing.get('queued'):
-                    pending.append('parent_exit');timing['queued']=True
-                raise supervise.subprocess.TimeoutExpired('uploader',timeout)
-            uploader.wait.side_effect=wait
-            uploader.terminate.side_effect=lambda:timing.update(terminate=clock[0])
-            uploader.kill.side_effect=lambda:timing.update(kill=clock[0])
-            def sleep(seconds):clock[0]+=seconds
-            with mock.patch.object(supervise,'Lifecycle',return_value=trace),mock.patch.object(supervise.signal,'signal'), \
-                 mock.patch.object(supervise.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=os.getuid())), \
-                 mock.patch('pathlib.Path.read_text',return_value=json.dumps(dict(expires=lifetime,hookGrant={'synthetic':True}))), \
-                 mock.patch.object(supervise.subprocess,'Popen',side_effect=[uploader,listener]),mock.patch.object(supervise.subprocess,'run') as poweroff, \
-                 mock.patch.object(supervise.time,'time',return_value=0),mock.patch.object(supervise.time,'monotonic',side_effect=lambda:clock[0]), \
-                 mock.patch.object(supervise.time,'sleep',side_effect=sleep),mock.patch.object(supervise,'collect',return_value=[]),mock.patch('ack_delivery.Outbox',return_value=out):
-                supervise.main(hooks=hooks)
-            poweroff.assert_called_once()
-            events=[]
-            buffer=ack_delivery.Buffer('a'*64,lambda batch,_:events.extend(batch) or {},1000,clock=lambda:0,wall=lambda:1)
-            for args in ack_delivery.snapshots(out.root):buffer.add(*args)
-            buffer.pump(1)
-            records=[json.loads(v['message'])['record'] for v in events if json.loads(v['message'])['kind']=='lifecycle']
-            self.assertTrue(any(v['component']=='listener' and v['event']=='exited' and v['reason']=='listener_completed' for v in records), 'Listener classification missed the final worker exit')
-            self.assertTrue(any(v['event']=='poweroff' and v['reason']=='listener_completed' for v in records))
-            if late_parent:
-                self.assertTrue(timing.get('queued'))
-                self.assertTrue(any(v['component']=='launcher' and v['event']=='parent_exit' for v in records), 'Late parent-exit record was lost during uploader wait')
-            self.assertLessEqual(clock[0],min(1,lifetime)+0.000001)
-            self.assertLessEqual(timing['kill'],min(1,lifetime)+0.000001)
     def test_exit_between_drain_and_poll_is_classified_after_redrain(self):
         for hooks in (False,True):
-            with self.subTest(hooks=hooks):self.run_exit_race(hooks)
-    def test_late_parent_exit_is_drained_during_final_uploader_wait(self):
-        for hooks in (False,True):
-            for lifetime in (100,0.4):
-                with self.subTest(hooks=hooks,lifetime=lifetime):self.run_exit_race(hooks,late_parent=True,lifetime=lifetime)
+            with self.subTest(hooks=hooks), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp);root.chmod(0o700)
+                records=[];pending=[];clock=[0.0]
+                trace=lifecycle.Lifecycle(root,sink=records.append);trace.start=0
+                def drain():
+                    if pending:
+                        pending.clear();trace.worker_exit=True
+                        trace.record('launcher','exited',code=0)
+                trace.drain=drain
+                listener=mock.Mock(pid=123)
+                def poll():pending.append(True);return 0
+                listener.poll.side_effect=poll
+                with mock.patch.object(supervise,'Lifecycle',return_value=trace),mock.patch.object(supervise.signal,'signal'), \
+                     mock.patch.object(supervise.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=os.getuid())), \
+                     mock.patch('pathlib.Path.read_text',return_value=json.dumps(dict(expires=100))), \
+                     mock.patch.object(supervise.subprocess,'Popen',return_value=listener),mock.patch.object(supervise.subprocess,'run') as poweroff, \
+                     mock.patch.object(supervise.time,'time',return_value=0),mock.patch.object(supervise.time,'monotonic',side_effect=lambda:clock[0]), \
+                     mock.patch.object(supervise.time,'sleep',side_effect=lambda seconds:clock.__setitem__(0,clock[0]+seconds)),mock.patch.object(supervise,'collect',return_value=[]):
+                    supervise.main(hooks=hooks)
+                poweroff.assert_called_once()
+                self.assertTrue(any(v['component']=='listener' and v['event']=='exited' and v['reason']=='listener_completed' for v in records))
+                self.assertTrue(any(v['event']=='poweroff' and v['reason']=='listener_completed' for v in records))
     def run_case(self, mode, hooks):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);root.chmod(0o700)
@@ -167,5 +133,51 @@ class Supervisor(unittest.TestCase):
         for hooks in (False,True):
             for mode in ('completed','listener_exit','cancel','expiry'):
                 with self.subTest(hooks=hooks,mode=mode):self.run_case(mode,hooks)
+
+class LiveUploader(unittest.TestCase):
+    def run_delivery(self,mode='healthy',budget=1):
+        import subprocess,time
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);root.chmod(0o700)
+            out=ack_delivery.Outbox(root/'outbox')
+            ready,receipt=root/'ready',root/'receipt'
+            child=subprocess.Popen([sys.executable,'-B',str(assets/'testdata/live-uploader-child.py'),str(out.root),str(ready),str(receipt),mode],stdout=subprocess.DEVNULL,stderr=subprocess.PIPE)
+            try:
+                limit=time.monotonic()+5
+                while not ready.exists() and child.poll() is None and time.monotonic()<limit:time.sleep(0.01)
+                self.assertTrue(ready.exists(),'Uploader failed to install its handlers')
+                calls=[0]
+                record=dict(version=1,sequence=1,elapsedMs=1,component='launcher',event='parent_exit',reason='listener_exit',exitCode=None,signal=15,sender='listener')
+                def emit(final=False):
+                    if final:
+                        calls[0]+=1
+                        if calls[0]==2:out.put_lifecycle(record)  # Last collection, not an after-teardown reconstruction.
+                start=time.monotonic()
+                acknowledged=supervise.flush_diagnostics(emit,child,start+budget,seal=out.seal)
+                teardown=time.monotonic()
+                accepted=[json.loads(line) for line in receipt.read_text().splitlines()] if receipt.exists() else []
+                parent=[v for v in accepted if v['envelope']['kind']=='lifecycle' and v['envelope']['record']['event']=='parent_exit']
+                if mode=='healthy':
+                    self.assertTrue(parent,'Running uploader never received CloudWatch acknowledgment for final parent_exit')
+                    self.assertTrue(acknowledged)
+                    self.assertEqual(child.returncode,0)
+                    self.assertLess(parent[0]['at'],teardown)
+                else:
+                    self.assertFalse(acknowledged)
+                    self.assertEqual(parent,[],'Rejected/unavailable delivery was treated as accepted')
+                self.assertLess(teardown-start,budget+0.2,'Delivery extended the shutdown budget')
+                self.assertTrue(out.sealed)
+                before=set(out.keys);out.put_lifecycle(dict(record,sequence=2));self.assertEqual(set(out.keys),before)
+            finally:
+                if child.poll() is None:child.kill()
+                _,errors=child.communicate(timeout=3)
+                self.assertEqual(errors,b'','Uploader leaked raw diagnostics')
+    def test_last_collection_is_acknowledged_by_running_uploader_before_teardown(self):
+        self.run_delivery()
+    def test_short_deadline_still_reserves_upload_time(self):
+        self.run_delivery(budget=0.4)
+    def test_partial_200_network_outage_and_expired_grant_never_claim_ack(self):
+        for mode in ('partial','offline','expired'):
+            with self.subTest(mode=mode):self.run_delivery(mode)
 
 if __name__=='__main__':unittest.main()

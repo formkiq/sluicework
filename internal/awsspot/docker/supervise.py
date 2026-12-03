@@ -11,12 +11,13 @@ from collect import Delivery, collect, journal_write, serial_write
 from lifecycle import Lifecycle
 
 
-def flush_diagnostics(emit, uploader, deadline):
-    """Collect late events and flush within one shared, non-renewable budget."""
+def flush_diagnostics(emit, uploader, deadline, seal=None):
+    """Collect, seal, then reserve upload time within one fixed budget."""
     start = time.monotonic()
     until = min(start+1, deadline if deadline is not None else start)
-    stop_at = start+max(0, until-start)/2
-    stopped = finished = False
+    collect_until = until if uploader is None else start+max(0, until-start)/4
+    finished = sealed = False
+    result = None
 
     def drain(final=False):
         try: emit(final=final)
@@ -24,36 +25,42 @@ def flush_diagnostics(emit, uploader, deadline):
 
     try:
         drain(final=True)
-        while time.monotonic() < until:
+        while time.monotonic() < collect_until:
             drain()
-            if uploader is not None and not finished:
-                if not stopped and time.monotonic() >= stop_at:
-                    stopped = True
-                    try: uploader.terminate()
-                    except Exception: pass
-                remaining = until-time.monotonic()
-                if remaining > 0:
-                    try:
-                        uploader.wait(timeout=min(0.02, remaining))
-                        finished = True
-                    except Exception: pass
-            remaining = until-time.monotonic()
+            remaining = collect_until-time.monotonic()
             if remaining > 0: time.sleep(min(0.02, remaining))
-    finally:
-        # Includes events queued during the last wait, before the socket closes
-        # and before forcibly stopping a hung uploader. No fresh timeout here.
+        # This is the last publishable batch. Do not stage a new batch at the
+        # end of the upload window, when it cannot possibly be acknowledged.
         drain(final=True)
-        if uploader is not None and not finished:
-            if not stopped:
-                try: uploader.terminate()
+        if seal is not None:
+            try: sealed = seal() is True
+            except Exception: pass
+        if uploader is not None:
+            try: uploader.terminate()
+            except Exception: pass
+        while uploader is not None and not finished and time.monotonic() < until:
+            # The sealed outbox rejects new writes; subsequent observations
+            # remain VM-local/best-effort console records, outside the fence.
+            drain()
+            remaining = until-time.monotonic()
+            if remaining > 0:
+                try:
+                    result = uploader.wait(timeout=min(0.02, remaining))
+                    finished = True
                 except Exception: pass
+            remaining = until-time.monotonic()
+            if not finished and remaining > 0: time.sleep(min(0.02, remaining))
+        return sealed and finished and result == 0
+    finally:
+        drain()
+        if uploader is not None and not finished:
             try: uploader.kill()
             except Exception: pass
 
 
 def main(hooks=False):
     assets = Path('/usr/local/libexec/sluicework-docker')
-    child = uploader = None
+    child = uploader = outbox = None
     delivery, seen = Delivery(), set()
     lifecycle = Lifecycle(journal=journal_write)
     stop = {'reason': None, 'signal': None, 'at': None}
@@ -146,7 +153,7 @@ def main(hooks=False):
             except OSError: pass
     finally:
         note('supervisor', 'poweroff', stop['reason'] or 'unexpected_exit', sig=stop['signal'])
-        flush_diagnostics(emit, uploader, deadline)
+        flush_diagnostics(emit, uploader, deadline, outbox.seal if outbox is not None else None)
         try: lifecycle.close()
         except Exception: pass
         subprocess.run(['/usr/bin/systemctl', 'poweroff', '--no-block'], check=False, timeout=2)

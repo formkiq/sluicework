@@ -65,7 +65,7 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		// bootstrap failures; no listener starts on an already-expired VM.
 		script := "#!/bin/bash\nset -Eeuo pipefail\ntrap 'systemctl poweroff --no-block' ERR\numask 077\ninstall -d -m 0700 /run/sluicework-spot\ncat > /run/sluicework-spot/config.json <<'SW'\n" + string(b) + "\nSW\n" + `
 remaining=$((` + strconv.FormatInt(s.Expires.Unix(), 10) + ` - $(date +%s)))
-((remaining>0))
+[ "$remaining" -gt 0 ]
 shutdown -h +$(((remaining + 59) / 60)) >/dev/null 2>&1
 python3 - <<'PY'
 import hashlib as h,json as j,pathlib as p,stat as s,runpy

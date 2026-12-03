@@ -23,6 +23,31 @@ def trace(v=record):
                 journal='accepted',serial='disabled',journalAttempts=1,serialAttempts=0,expectedBytes=0,writtenBytes=0)
 
 class Policies(unittest.TestCase):
+    def test_seal_freezes_exact_snapshot_and_rejects_invalid_fences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out=m.Outbox(Path(tmp)/'private')
+            self.assertFalse(out.seal())  # Empty staging cannot claim delivery.
+            out=m.Outbox(Path(tmp)/'second')
+            out.put(record,trace())
+            self.assertTrue(out.seal())
+            expected={kind+':'+m.hashlib.sha256(m.canonical(value)).hexdigest() for _,kind,value in m.snapshots(out.root)}
+            self.assertEqual(m.sealed_keys(out.root),expected)
+            out.put(dict(record,exitCode=9))
+            self.assertEqual(len(m.snapshots(out.root)),2)
+            fence=out.root/'sealed.json'
+            for bad in ['{"version":1,"version":1,"keys":[]}',json.dumps(dict(version=True,keys=list(expected))),
+                        json.dumps(dict(version=1,keys=list(expected)*2)),json.dumps(dict(version=1,keys=['synthetic-secret']))]:
+                fence.write_text(bad)
+                self.assertIsNone(m.sealed_keys(out.root))
+            fence.unlink();fence.symlink_to(out.root/'missing')
+            self.assertIsNone(m.sealed_keys(out.root))
+    def test_failed_seal_never_reports_a_flush_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out=m.Outbox(Path(tmp)/'private');out.put(record)
+            with mock.patch.object(m.os,'open',side_effect=OSError('full disk')):
+                self.assertFalse(out.seal())
+            self.assertIsNone(m.sealed_keys(out.root))
+            self.assertTrue(out.sealed)
     def buffer(self, send=lambda *_: {}, expires=100, wall=lambda:1, clock=lambda:0):
         return m.Buffer('a'*64, send, expires, clock=clock, wall=wall)
     def test_only_validated_complete_records_and_reports_leave_outbox(self):
@@ -120,7 +145,7 @@ class Policies(unittest.TestCase):
                     handlers[signal.SIGTERM](signal.SIGTERM,None)
                 return 0
             listener.poll.side_effect=poll
-            sink=mock.Mock(); outbox=SimpleNamespace(put=sink,put_lifecycle=mock.Mock())
+            sink=mock.Mock(); outbox=SimpleNamespace(put=sink,put_lifecycle=mock.Mock(),seal=lambda:True)
             delivery=Delivery(journal=lambda _:True)
             config=json.dumps(dict(expires=int(time.time())+60,hookGrant={'synthetic':True}))
             with mock.patch('pathlib.Path.read_text',return_value=config), mock.patch.object(supervise.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=os.getuid())), \

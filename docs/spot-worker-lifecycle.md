@@ -10,10 +10,20 @@ remain enforced. A lost listener receives a ten-second worker shutdown grace;
 the root supervisor has its own bounded shutdown and independent VM deadline.
 It begins `lifetime_expiring` shutdown two seconds before the maximum lifetime,
 reserving time to deliver that initiating event while the uploader is alive.
-The final diagnostic collection/uploader flush shares one non-renewable budget
-of at most one second, shortened by the remaining VM lifetime. Collection runs
-again after observing listener exit and throughout that final wait, including a
-last drain before closing the socket and forcing a hung uploader to stop.
+The final collection/upload shares one non-renewable budget of at most one
+second, shortened by the remaining VM lifetime. With private upload enabled,
+the first quarter (at most 250 ms) collects late observations and performs a
+last publishable drain. The root producer then atomically seals a bounded list
+of the staged record fingerprints. No further records enter that snapshot.
+The remaining three quarters (up to 750 ms) are reserved for the running uploader
+to obtain CloudWatch acknowledgments. Its exit status is successful only when
+every sealed fingerprint has been accepted, including HTTP 200 partial-rejection
+handling. A failed seal, expired grant, unavailable network or timeout never
+counts as acknowledgment; teardown still proceeds at the original deadline.
+Observations seen after the collection cutoff remain VM-local/best-effort
+console evidence, outside the acknowledged snapshot. Arbitrarily late arrival
+or network failure cannot be guaranteed within a fixed shutdown deadline.
+Without an uploader, local collection can use the full budget.
 The hard deadline is not extended; an already-expired boot reports
 `lifetime_expired` and does not launch a listener.
 
@@ -66,11 +76,11 @@ poweroff; it does not identify the first signal or establish an interruption.
 
 ## Release and receiving-organization qualification
 
-Bake **shell v8** (`ubuntu24.04-docker29.10.1-v8`) and **Actions v17**
-(`ubuntu24.04-docker29.10.1-actions-v17`) with this matching dispatcher. Drain old
+Bake **shell v9** (`ubuntu24.04-docker29.10.1-v9`) and **Actions v18**
+(`ubuntu24.04-docker29.10.1-actions-v18`) with this matching dispatcher. Drain old
 Docker allocations before upgrading; old AMIs have different asset hashes and
-must not be retagged. Rebuild instead of reusing the earlier draft shell v7 /
-Actions v16 AMIs; the supervisor asset hash has changed. Existing ordinary non-Docker profiles keep
+must not be retagged. Rebuild instead of reusing the earlier draft shell v8 /
+Actions v17 AMIs; the supervisor asset hash has changed. Existing ordinary non-Docker profiles keep
 their behavior.
 Keep the rollout experimental until the following evidence is recorded privately.
 No live acceptance has been performed by this change.
