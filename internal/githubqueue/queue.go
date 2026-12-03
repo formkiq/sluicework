@@ -210,7 +210,8 @@ type Store interface {
 	Save(context.Context, *Request) error // compare-and-swap on Version
 }
 type GitHub interface {
-	Discover(context.Context) ([]Request, error) // authenticated, allowlisted parent artifacts
+	// Discover may return an authenticated prefix alongside a scan error.
+	Discover(context.Context) ([]Request, error)
 	Observe(context.Context, Request) (Observation, error)
 	Available(context.Context, Request, Target) (int, error)
 	Dispatch(context.Context, Request) (int64, error)
@@ -432,10 +433,21 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			}
 		}
 	}
-	incoming, err := e.GitHub.Discover(ctx)
-	if err != nil {
-		return errors.Join(fleetErr, err)
+	// Leave time to persist authenticated discoveries and dispatch accepted work.
+	// Discovery gets at most half the remaining tick, capped at twenty seconds.
+	end, _ := ctx.Deadline()
+	budget := min(20*time.Second, time.Until(end)/2)
+	discoveryCtx, done := context.WithTimeout(ctx, budget)
+	incoming, discoveryErr := e.GitHub.Discover(discoveryCtx)
+	budgetExpired := errors.Is(discoveryCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+	done()
+	if discoveryErr != nil && !(budgetExpired && githubapp.RetryAt(discoveryErr).IsZero()) {
+		requestErrors = append(requestErrors, discoveryErr)
 	}
+	if ctx.Err() != nil {
+		return errors.Join(fleetErr, ctx.Err())
+	}
+	backoff := !githubapp.RetryAt(discoveryErr).IsZero()
 	for i := range incoming {
 		candidate := incoming[i]
 		candidate.Version = 0
@@ -454,10 +466,16 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		}
 		if err == nil {
 			requests = append(requests, candidate)
-			if err = e.GitHub.Publish(ctx, candidate); err != nil {
-				return err
+			if !backoff {
+				if err = e.GitHub.Publish(ctx, candidate); err != nil {
+					return err
+				}
 			}
 		}
+	}
+	if backoff {
+		// Saving verified requests is local; no further GitHub calls are allowed.
+		return fleetErr
 	}
 	sort.SliceStable(requests, func(i, j int) bool {
 		if requests[i].Policy.Priority != requests[j].Policy.Priority {

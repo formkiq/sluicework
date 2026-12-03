@@ -46,16 +46,18 @@ type RecordReader interface {
 	Get(context.Context, string) (Request, error)
 }
 type Peer struct {
-	Config        Config
-	Clients       map[string]RepositoryAPI
-	Store         RecordReader
-	Now           func() time.Time
-	inventory     map[string][]githubapp.Runner
-	seen          map[string]bool
-	placements    map[string]string
-	receiptIDs    map[string]int64
-	workflowIDs   map[string]cachedWorkflowID
-	heartbeatNext map[string]time.Time
+	Config           Config
+	Clients          map[string]RepositoryAPI
+	Store            RecordReader
+	Now              func() time.Time
+	inventory        map[string][]githubapp.Runner
+	seen             map[string]bool
+	placements       map[string]string
+	receiptIDs       map[string]int64
+	workflowIDs      map[string]cachedWorkflowID
+	heartbeatNext    map[string]time.Time
+	discoveryRound   uint64
+	discoveryStarted bool
 }
 
 type cachedWorkflowID struct {
@@ -164,26 +166,36 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 	result := []Request{}
 	recent := map[string][]workflowRun{}
 	directBudget := map[string]int{}
-	for _, repo := range p.Config.Repositories {
+	// Advance before scanning so a slow or broken repository cannot monopolize
+	// every tick. Seed from the clock so serverless cold starts rotate too.
+	round := p.discoveryRound
+	if !p.discoveryStarted {
+		round = uint64(p.now().Unix() / 60)
+	}
+	p.discoveryRound, p.discoveryStarted = round+1, true
+	for i := range p.Config.Repositories {
+		repo := p.Config.Repositories[(int(round%uint64(len(p.Config.Repositories)))+i)%len(p.Config.Repositories)]
 		policy, enabled, err := p.repositoryPolicy(ctx, repo)
 		if err != nil {
-			return nil, err
+			return result, err
 		}
 		if !enabled {
 			continue
 		}
-		for _, coordinator := range repo.Coordinators {
+		for j := range repo.Coordinators {
+			start := int((round / uint64(len(p.Config.Repositories))) % uint64(len(repo.Coordinators)))
+			coordinator := repo.Coordinators[(start+j)%len(repo.Coordinators)]
 			execution, err := resolvedExecution(repo, coordinator)
 			if err != nil {
-				return nil, err
+				return result, err
 			}
 			workflowID, err := p.workflowID(ctx, repo.Name, coordinator.File)
 			if err != nil {
-				return nil, err
+				return result, err
 			}
 			runs, err := p.coordinatorRuns(ctx, repo, coordinator, workflowID, recent, directBudget)
 			if err != nil {
-				return nil, err
+				return result, err
 			}
 			for _, run := range runs {
 				if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+coordinator.File || run.Status != "completed" || run.Conclusion != "success" || run.Repository.FullName != repo.Name || run.Repository.ID != repo.ID || !run.Repository.Private || run.HeadRepository.FullName != repo.Name || !shaPattern.MatchString(run.SHA) {
@@ -203,14 +215,14 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 					p.seen[key] = true
 					continue
 				} else if !errors.Is(err, ErrNotFound) {
-					return nil, err
+					return result, err
 				}
 				var list struct {
 					Total     int        `json:"total_count"`
 					Artifacts []artifact `json:"artifacts"`
 				}
 				if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", run.ID), nil, &list); err != nil {
-					return nil, err
+					return result, err
 				}
 				if list.Total > 100 {
 					continue
@@ -274,7 +286,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 						p.seen[key] = true
 						continue
 					}
-					return nil, err
+					return result, err
 				}
 				var check checkRun
 				publication, pubErr := p.publication(ctx, repo, coordinator, run, file)
@@ -286,7 +298,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 						p.seen[key] = true
 						continue
 					}
-					return nil, pubErr
+					return result, pubErr
 				}
 
 				if err = p.api(ctx, repo.Name, "GET", fmt.Sprintf("/check-runs/%d", file.CheckID), nil, &check); err != nil {
@@ -294,7 +306,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 						p.seen[key] = true
 						continue
 					}
-					return nil, err
+					return result, err
 				}
 				if check.Status == "completed" {
 					p.seen[key] = true
@@ -315,12 +327,12 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 								"title": "Publication already queued", "summary": fmt.Sprintf("The same target, source and operation already belong to parent %d. No duplicate publisher was dispatched.", existing.ParentID),
 							},
 						}, nil); err != nil {
-							return nil, err
+							return result, err
 						}
 						p.seen[key] = true
 						continue
 					} else if !errors.Is(err, ErrNotFound) {
-						return nil, err
+						return result, err
 					}
 				}
 				selectedPolicy := policy
