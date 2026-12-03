@@ -143,6 +143,11 @@ func TestSpotFailureDoesNotRetryButVerifiedInterruptionDoes(t *testing.T) {
 				a.State = "terminated"
 				a.EndReason = "Server.SpotInstanceTermination"
 				f.alloc[r.ID] = a
+			} else {
+				a := f.alloc[r.ID]
+				a.State = "terminated"
+				a.EndReason = "Client.InstanceInitiatedShutdown"
+				f.alloc[r.ID] = a
 			}
 			tick(t, e)
 			if interruption {
@@ -215,6 +220,10 @@ func TestAuthenticatedCancellationAndCompletionRetainDistinctRetirementEvidence(
 		g.incoming = []Request{spotRequest("evidence", High, *n)}
 		tick(t, e)
 		r := g.dispatches[0]
+		a := f.alloc[r.ID]
+		a.State = "terminated"
+		a.EndReason = "Client.InstanceInitiatedShutdown"
+		f.alloc[r.ID] = a
 		observe(g, r, Observation{Found: true, ID: 42, Status: "completed", Conclusion: conclusion, Assigned: true, JobCount: 1})
 		tick(t, e)
 		expected := "job_finished"

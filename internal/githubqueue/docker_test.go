@@ -77,6 +77,10 @@ func TestDockerStartupFailureRetiresBeforeHostedButBuildFailureIsTerminal(t *tes
 				}
 				return
 			}
+			a := f.alloc[r.ID]
+			a.State = "terminated"
+			a.EndReason = "Client.InstanceInitiatedShutdown"
+			f.alloc[r.ID] = a
 			observe(g, r, Observation{Found: true, ID: 42, Status: "completed", Conclusion: "failure", Assigned: true, JobCount: 1})
 			tick(t, e)
 			if !s.rows["docker"].Terminal() || s.rows["docker"].Conclusion != "failure" || len(g.dispatches) != 1 {

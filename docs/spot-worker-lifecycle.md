@@ -83,7 +83,13 @@ must not be retagged. Rebuild instead of reusing the earlier draft shell v8 /
 Actions v17 AMIs; the supervisor asset hash has changed. Existing ordinary non-Docker profiles keep
 their behavior.
 Keep the rollout experimental until the following evidence is recorded privately.
-No live acceptance has been performed by this change.
+The receiving organization reports three consecutive 20-minute native AMD64
+builds per profile, with verified artifacts, retained private lifecycle records
+and complete resource cleanup. Its report also identified the delayed EC2
+interruption-reason race now addressed by the dispatcher follow-up documented
+in [priority routing](priority-routing.md#delayed-ec2-interruption-reasons-after-a-failed-build).
+That queue-only change does not alter the trialed VM assets. Separate cancellation,
+listener-exit and expiry qualification remains governed by the checklist below.
 
 1. On fresh native AMD64 Spot workers, run **three consecutive builds per
    profile**, each active for at least **20 minutes**. Use a representative

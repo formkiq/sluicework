@@ -112,14 +112,15 @@ func (p Policy) Validate() error {
 }
 
 type Attempt struct {
-	RequestID       string    `json:"requestId"`
-	Target          Target    `json:"target"`
-	Tier            int       `json:"tier"`
-	RunID           int64     `json:"runId,omitempty"`
-	Started         time.Time `json:"started"`
-	CancelRequested bool      `json:"cancelRequested,omitempty"`
-	CancelReason    string    `json:"cancelReason,omitempty"`
-	CancelAt        time.Time `json:"cancelAt,omitempty"`
+	SpotFailure     *SpotFailureReconciliation `json:"spotFailure,omitempty"`
+	RequestID       string                     `json:"requestId"`
+	Target          Target                     `json:"target"`
+	Tier            int                        `json:"tier"`
+	RunID           int64                      `json:"runId,omitempty"`
+	Started         time.Time                  `json:"started"`
+	CancelRequested bool                       `json:"cancelRequested,omitempty"`
+	CancelReason    string                     `json:"cancelReason,omitempty"`
+	CancelAt        time.Time                  `json:"cancelAt,omitempty"`
 }
 
 const MaxContainerStartupFailures = 2
@@ -277,6 +278,19 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			continue
 		}
 		o, observeErr := e.GitHub.Observe(ctx, *r)
+		if observeErr == nil && r.Attempt.SpotFailure != nil {
+			// Preserve the authenticated original result, while retaining the
+			// adapter's same-run, source and run-attempt checks on every tick.
+			original, pendingErr := r.Attempt.SpotFailure.observation(*r)
+			if pendingErr == nil && (!o.Found || o.ID != original.ID || o.Status != original.Status || o.Conclusion != original.Conclusion) {
+				pendingErr = errors.New("selected worker result changed during Spot reconciliation")
+			}
+			if pendingErr != nil {
+				observeErr = pendingErr
+			} else {
+				o = original
+			}
+		}
 		if observeErr != nil {
 			r.State = "blocked"
 			r.Error = "Worker could not be authenticated; reservation retained without another dispatch"
@@ -295,15 +309,39 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			continue
 		}
 		r.Error = ""
+		if o.Found && (o.ID <= 0 || (r.Attempt.RunID != 0 && r.Attempt.RunID != o.ID)) {
+			return errors.New("worker identity changed")
+		}
 		if isSpotAttempt(*r) && e.Fleet != nil {
 			allocation, found, err := e.Fleet.Allocation(ctx, r.ID)
 			if err != nil {
-				return err
+				pending := r.Attempt.SpotFailure
+				if pending == nil {
+					return err
+				}
+				requestErrors = append(requestErrors, fmt.Errorf("%s parent %d Spot reconciliation: %w", r.Repository, r.ParentID, err))
+				if now.Before(pending.Deadline) {
+					continue
+				}
+				// A read outage cannot renew the decision window. Preserve the
+				// original failure; retirement still enforces its own safety checks.
+				found = false
 			}
 			if found {
+				if pending := r.Attempt.SpotFailure; pending != nil && (allocation.ID != r.ID || allocation.InstanceID != pending.InstanceID) {
+					r.State, r.Error = "blocked", "Spot allocation changed during interruption reconciliation; reservation retained"
+					if err = e.Store.Save(ctx, r); err != nil {
+						return err
+					}
+					continue
+				}
 				r.Spot.Allocation = &allocation
 			}
-			if found && allocation.State == "terminated" && interrupted(allocation.EndReason) {
+			// Successful builds and explicit GitHub cancellations are final even
+			// if EC2 subsequently reports interruption. Dispatcher-requested
+			// interruption cancellation retains its existing fallback behavior.
+			finalBuild := r.Publication == nil && o.Found && o.Status == "completed" && (o.Conclusion == "success" || (o.Conclusion == "cancelled" && !r.Attempt.CancelRequested))
+			if found && allocation.State == "terminated" && interrupted(allocation.EndReason) && !finalBuild {
 				if r.Publication != nil && (o.Assigned || o.JobCount == 0) && !(o.Status == "completed" && o.Conclusion == "success") {
 					r.State = "blocked"
 					r.Error = "Publication was interrupted after assignment; reconcile the target before another publisher runs"
@@ -357,6 +395,28 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 					return err
 				}
 				continue
+			}
+			if r.Publication == nil && !r.Attempt.CancelRequested && o.Found && o.Status == "completed" && o.Conclusion == "failure" {
+				terminalReason := found && allocation.State == "terminated" && allocation.EndReason != ""
+				if !terminalReason {
+					if r.Attempt.SpotFailure == nil {
+						if r.Spot.Allocation == nil || r.Spot.Allocation.ID != r.ID || r.Spot.Allocation.InstanceID == "" {
+							return errors.New("failed Spot worker has no bound allocation")
+						}
+						r.Attempt.RunID = o.ID
+						r.Attempt.SpotFailure = &SpotFailureReconciliation{Version: 1, ObservedAt: now, Deadline: now.Add(SpotFailureReconciliationWindow), InstanceID: r.Spot.Allocation.InstanceID, RunID: o.ID, Assigned: o.Assigned, JobCount: o.JobCount}
+					}
+					if now.Before(r.Attempt.SpotFailure.Deadline) {
+						r.State, r.Conclusion = "reconciling-spot-failure", ""
+						if err = e.Store.Save(ctx, r); err != nil {
+							return err
+						}
+						if err = e.GitHub.Publish(ctx, *r); err != nil {
+							return err
+						}
+						continue
+					}
+				}
 			}
 		}
 		if !o.Found {
@@ -507,7 +567,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			continue
 		}
 		if r.Attempt != nil {
-			if r.State == "running" || r.State == "blocked" || r.Attempt.CancelRequested || r.Attempt.RunID == 0 || r.Attempt.Target.Host == "cloud" {
+			if r.State == "running" || r.State == "blocked" || r.Attempt.SpotFailure != nil || r.Attempt.CancelRequested || r.Attempt.RunID == 0 || r.Attempt.Target.Host == "cloud" {
 				continue
 			}
 			preempt := false

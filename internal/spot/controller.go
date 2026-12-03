@@ -646,15 +646,21 @@ func (c *Controller) Observe(ctx context.Context, id string) (PublicAllocation, 
 	if !ok {
 		return PublicAllocation{}, false, nil
 	}
-	if a.InstanceID != "" && a.State != "terminated" {
+	refreshReason := a.State == "terminated" && a.EndReason == ""
+	if a.InstanceID != "" && (a.State != "terminated" || refreshReason) {
 		v, e := c.Cloud.Inspect(ctx, a.InstanceID)
 		if e != nil {
+			// Reason enrichment is best-effort after positive termination. Keep
+			// that evidence if EC2 ages out the instance or a read fails.
+			if refreshReason {
+				return a.Public(), true, nil
+			}
 			return a.Public(), true, e
 		}
 		if !v.Owned || v.ID != a.InstanceID {
 			return a.Public(), true, errors.New("Spot instance ownership changed")
 		}
-		if v.State == "terminated" {
+		if v.State == "terminated" && (!refreshReason || v.Reason != "") {
 			a = observeTermination(a, v, c.now())
 			c.terminationObserved(a)
 			if e = c.update(ctx, a); e != nil {
