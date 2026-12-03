@@ -189,7 +189,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 				if run.Event != "push" && run.Event != "pull_request" && run.Event != "workflow_dispatch" {
 					continue
 				}
-				if run.Event == "push" && run.Branch != repo.Branch {
+				if run.Event == "push" && !repo.allowsBranch(run.Branch) {
 					continue
 				}
 				key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, coordinator.Kind)
@@ -430,7 +430,7 @@ func (p *Peer) authenticate(ctx context.Context, repo Repository, parent workflo
 		if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/pulls/%d", file.PR), nil, &pr); err != nil {
 			return err
 		}
-		if pr.State != "open" || pr.Head.Repo.FullName != repo.Name || pr.Base.Repo.FullName != repo.Name || pr.Base.Ref != repo.Branch || pr.Head.SHA != parent.SHA || pr.User.Type != "User" || parent.Actor.Type != "User" || (pr.Association != "OWNER" && pr.Association != "MEMBER" && pr.Association != "COLLABORATOR") || file.WorkflowSHA != pr.Head.SHA || file.Ref != pr.Head.Ref || !shaPattern.MatchString(file.BaseSHA) {
+		if pr.State != "open" || pr.Head.Repo.FullName != repo.Name || pr.Base.Repo.FullName != repo.Name || !repo.allowsBranch(pr.Base.Ref) || pr.Head.SHA != parent.SHA || pr.User.Type != "User" || parent.Actor.Type != "User" || (pr.Association != "OWNER" && pr.Association != "MEMBER" && pr.Association != "COLLABORATOR") || file.WorkflowSHA != pr.Head.SHA || file.Ref != pr.Head.Ref || !shaPattern.MatchString(file.BaseSHA) {
 			return fmt.Errorf("%w: untrusted PR queue request", errRejected)
 		}
 		var commit struct{ Parents []struct{ SHA string } }

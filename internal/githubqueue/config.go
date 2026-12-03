@@ -17,15 +17,31 @@ type Coordinator struct {
 	Deploy    bool       `json:"deploy"`
 }
 type Repository struct {
-	Execution     *Execution    `json:"execution,omitempty"`
-	Name          string        `json:"name"`
-	ID            int64         `json:"id"`
-	Branch        string        `json:"branch"`
-	HeartbeatSHA  string        `json:"heartbeatSha"`
-	Priority      Priority      `json:"priority"`
-	Coordinators  []Coordinator `json:"coordinators"`
-	CloudPlatform string        `json:"cloudPlatform"`
+	AdditionalBranches []string      `json:"additionalBranches,omitempty"`
+	Execution          *Execution    `json:"execution,omitempty"`
+	Name               string        `json:"name"`
+	ID                 int64         `json:"id"`
+	Branch             string        `json:"branch"`
+	HeartbeatSHA       string        `json:"heartbeatSha"`
+	Priority           Priority      `json:"priority"`
+	Coordinators       []Coordinator `json:"coordinators"`
+	CloudPlatform      string        `json:"cloudPlatform"`
 }
+
+// Additional branches are literal, operator-approved build branches. They do
+// not grant deployment eligibility or change the default completion workflow.
+func (r Repository) allowsBranch(branch string) bool {
+	if branch == r.Branch {
+		return true
+	}
+	for _, allowed := range r.AdditionalBranches {
+		if branch == allowed {
+			return true
+		}
+	}
+	return false
+}
+
 type Config struct {
 	AccountType     string               `json:"accountType,omitempty"`
 	Spot            *spot.Infrastructure `json:"spot,omitempty"`
@@ -67,6 +83,16 @@ func (c Config) Validate() error {
 			return errors.New("dispatcher repositories must belong to the same installation owner")
 		}
 		seen[strings.ToLower(r.Name)] = true
+		branches := map[string]bool{r.Branch: true}
+		if len(r.AdditionalBranches) > 32 {
+			return errors.New("at most 32 additional build branches are supported")
+		}
+		for _, branch := range r.AdditionalBranches {
+			if !branchPattern.MatchString(branch) || strings.Contains(branch, "..") || strings.HasPrefix(branch, "/") || branches[branch] {
+				return errors.New("additional build branches must be unique literal branch names")
+			}
+			branches[branch] = true
+		}
 		for _, coordinator := range r.Coordinators {
 			if _, err := resolvedExecution(r, coordinator); err != nil {
 				return err

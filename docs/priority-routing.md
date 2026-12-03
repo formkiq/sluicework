@@ -48,6 +48,15 @@ check. Default-branch completion code authenticates both records and verifies th
 worker, immutable artifact digest and bundle hashes. Only a current default-branch
 source can deploy through the existing hosted AWS OIDC job. PRs cannot deploy.
 
+Repositories may opt in to builds on additional release branches using an
+`additionalBranches` array in the private dispatcher repository entry and the
+repository's `.github/sluicework-events.json` policy. Entries are explicit
+literal branch names, such as `release/1.0`; wildcard patterns are rejected.
+The reviewed coordinator must use the same list when admitting push and PR
+events. Both sides must approve the branch: changing workflow YAML alone does
+not expand the dispatcher's allowlist. Completion still runs from the default
+branch, and additional build branches do not become eligible for publication.
+
 The dispatcher needs Actions write, Checks write and Pull requests read in
 addition to existing content/runner visibility. Prepare the infrastructure and
 repository workflows before activating these grants and the queue policies.
