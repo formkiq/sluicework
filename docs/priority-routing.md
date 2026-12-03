@@ -539,3 +539,11 @@ a stale worker emits a `superseded` receipt without writes. Publication produces
 only a small source/run/target-bound `publication.json`, verified separately from
 the original successful build check. Build success remains independent of a
 later publication failure.
+
+
+A large private Lambda allowlist may use `QueueConfig` / `QUEUE_CONFIG` encoded as
+`gzip:` followed by standard base64 of gzip-compressed JSON. Existing plain JSON
+continues to work. The runtime limits decoded input to 128 KiB and rejects
+truncated or oversized archives. Deploy a runtime supporting this format before
+changing the configuration value; retain the original private JSON for review
+and rollback. Compression does not encrypt configuration or grant permissions.
