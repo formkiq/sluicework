@@ -19,15 +19,16 @@ type Coordinator struct {
 	Deploy         bool             `json:"deploy"`
 }
 type Repository struct {
-	AdditionalBranches []string      `json:"additionalBranches,omitempty"`
-	Execution          *Execution    `json:"execution,omitempty"`
-	Name               string        `json:"name"`
-	ID                 int64         `json:"id"`
-	Branch             string        `json:"branch"`
-	HeartbeatSHA       string        `json:"heartbeatSha"`
-	Priority           Priority      `json:"priority"`
-	Coordinators       []Coordinator `json:"coordinators"`
-	CloudPlatform      string        `json:"cloudPlatform"`
+	CancelSupersededPRs bool          `json:"cancelSupersededPRs,omitempty"`
+	AdditionalBranches  []string      `json:"additionalBranches,omitempty"`
+	Execution           *Execution    `json:"execution,omitempty"`
+	Name                string        `json:"name"`
+	ID                  int64         `json:"id"`
+	Branch              string        `json:"branch"`
+	HeartbeatSHA        string        `json:"heartbeatSha"`
+	Priority            Priority      `json:"priority"`
+	Coordinators        []Coordinator `json:"coordinators"`
+	CloudPlatform       string        `json:"cloudPlatform"`
 }
 
 // Additional branches are literal, operator-approved build branches. They do

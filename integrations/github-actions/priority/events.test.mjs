@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveCompletion } from './events.mjs'
+import { resolveCompletion, reportCompletion } from './events.mjs'
 const S = 'a'.repeat(40),
   repository = 'o/r',
   policy = {
@@ -57,3 +57,9 @@ test('wrong workflow identity and repository refuse completion', async () => {
   ])
     await assert.rejects(resolveCompletion(apiFor(bad), policy, repository, bad))
 })
+
+test('authenticated cancellation reports cancelled even when verification steps are skipped', async () => {
+ let request;
+ await reportCompletion(async(method,path,body)=>{request={method,path,body}}, {check:{id:8},receipt:{},cancelled:true}, false);
+ assert.equal(request.method,'PATCH');assert.equal(request.path,'/check-runs/8');assert.equal(request.body.conclusion,'cancelled');
+});

@@ -216,6 +216,7 @@ export async function resolveQueuedCompletion(
       parent,
       rule,
       workerSuccess: false,
+      cancelled: parent.conclusion === 'cancelled',
       shouldDeploy: false,
       receipt: {
         version: 1,
@@ -280,6 +281,10 @@ export async function resolveQueuedCompletion(
     if (r.attempt) requireThat(r.attempt.target.platform === execution.platform, 'Selected runner differs from accepted platform')
     if (r.policy.spot) requireThat(r.policy.spot.platform === execution.platform && r.policy.spot.profile === execution.spotProfile, 'Spot policy differs from accepted platform/profile')
   }
+  const cancelled = r.superseded === true
+  if (cancelled) requireThat(parent.event === 'pull_request' && !r.publication && r.state === 'completed' &&
+    r.conclusion === 'cancelled' && ['pr-head-changed', 'pr-base-changed', 'pr-closed', 'coordinator-rerun', 'coordinator-cancelled'].includes(r.supersededReason),
+    'Invalid superseded PR receipt')
   if (!['completed', 'failed'].includes(r.state)) return null
   const list = await api('GET', `/actions/runs/${parent.id}/artifacts?per_page=100`)
   const matches = list.artifacts.filter((a) => a.name === `sluicework-request-${parent.run_attempt}`)
@@ -322,14 +327,15 @@ export async function resolveQueuedCompletion(
     requireThat(
       pr.head?.repo?.full_name === repository &&
         pr.base?.repo?.full_name === repository &&
-        allowedBuildBranch(policy, pr.base.ref) &&
+        allowedBuildBranch(policy, cancelled && r.prBaseRef ? r.prBaseRef : pr.base.ref) &&
         pr.user?.type === 'User' &&
         parent.actor?.type === 'User' &&
         ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association),
       'Untrusted queued PR',
     )
-    if (pr.head.sha !== r.checkSha) return null
-    requireThat(r.workflowSha === pr.head.sha && r.ref === pr.head.ref, 'Queued PR workflow differs')
+    if (!cancelled && pr.head.sha !== r.checkSha) return null
+    requireThat(cancelled ? r.workflowSha === r.checkSha && r.ref === parent.head_branch
+      : r.workflowSha === pr.head.sha && r.ref === pr.head.ref, 'Queued PR workflow differs')
     const commit = await api('GET', `/git/commits/${r.sourceSha}`)
     requireThat(
       commit.parents?.some((p) => p.sha === r.checkSha) && commit.parents.length === 2,
@@ -369,6 +375,9 @@ export async function resolveQueuedCompletion(
     queueRequest.upstream = {parentId:up.parentId,parentAttempt:up.parentAttempt,kind:up.kind}
   } else if (r.publication) queueRequest.operationKey = r.publication.operationKey
   if (parent.status !== 'completed') return null
+  const cancellation = () => ({ check, receipt, parent, parentArtifact, queueRequest, rule,
+    cancelled: true, workerSuccess: false, shouldDeploy: false })
+  if (cancelled && !r.attempt?.runId) return cancellation()
   if (r.state === 'failed' || !r.attempt?.runId)
     return { check, receipt, parent, parentArtifact, queueRequest, rule, workerSuccess: false, shouldDeploy: false }
   const a = r.attempt
@@ -395,6 +404,10 @@ export async function resolveQueuedCompletion(
   )
   if (fromChild && trigger.id !== child.id) return null
   if (child.status !== 'completed') return null
+  if (cancelled) {
+    receipt.child = { id: child.id, attempt: 1, title, artifactName: '' }
+    return { ...cancellation(), child }
+  }
   const pool = a.target.platform === 'linux' && a.target.label === 'self-hosted'
   const os = pool || a.target.platform.startsWith('linux-') ? 'Linux' : 'macOS',
     arch = a.target.platform.endsWith('-arm64') ? 'ARM64' : 'X64'
