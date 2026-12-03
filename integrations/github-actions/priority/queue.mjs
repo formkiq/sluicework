@@ -115,6 +115,22 @@ export async function enqueue({ api, manifest, policy, env, event, config, ref, 
     positive(request.parentId) && positive(request.parentAttempt) && sha(request.checkSha),
     'Invalid queue parent identity',
   )
+  if (event.pull_request) {
+    requireThat(
+      positive(request.prNumber) && request.sourceSha === env.GITHUB_SHA &&
+        request.workflowSha === request.checkSha,
+      'Invalid queued PR source',
+    )
+    // The event's base SHA can lag the base used for GitHub's test merge.
+    // Bind the request to that immutable merge before creating a pending check.
+    const commit = await api('GET', `/git/commits/${request.sourceSha}`)
+    requireThat(
+      commit.parents?.length === 2 && commit.parents.every((p) => sha(p.sha)) &&
+        commit.parents.filter((p) => p.sha === request.checkSha).length === 1,
+      'Queued source is not the requested PR merge',
+    )
+    request.baseSha = commit.parents.find((p) => p.sha !== request.checkSha).sha
+  }
   const check = await api('POST', '/check-runs', {
     name: rule.check,
     head_sha: request.checkSha,

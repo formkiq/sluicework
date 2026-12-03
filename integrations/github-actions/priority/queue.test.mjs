@@ -120,6 +120,63 @@ test('enqueue uploads only identity and exits with a pending required check; no 
     rmSync(dir, { recursive: true, force: true })
   }
 })
+test('PR enqueue uses the actual merge base when the event base is stale', async () => {
+  for (const eventBase of [BASE, 'c'.repeat(40)]) {
+    const dir = mkdtempSync(join(tmpdir(), 'sw-queue-'))
+    try {
+      const env = { GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_WORKFLOW_REF: 'o/r/.github/workflows/ci.yml@refs/pull/7/merge',
+        GITHUB_SHA: 'd'.repeat(40), RUNNER_TEMP: dir }
+      const calls = []
+      const request = await enqueue({
+        api: async (m, p, b) => {
+          calls.push([m, p, b])
+          if (p === `/git/commits/${env.GITHUB_SHA}`) return { parents: [{ sha: BASE }, { sha: S }] }
+          return readyAPI(m, p, b)
+        }, manifest, policy, env,
+        event: { pull_request: { number: 7, head: { sha: S }, base: { sha: eventBase } } },
+        config: { ...queueOptions(env, routing), workflowSha: S }, ref: 'feature', id: ID,
+      })
+      assert.equal(request.baseSha, BASE)
+      assert.equal(request.sourceSha, env.GITHUB_SHA)
+      assert.equal(request.checkSha, S)
+      assert.equal(request.workflowSha, S)
+      assert.ok(calls.findIndex((c) => c[1].startsWith('/git/commits/')) <
+        calls.findIndex((c) => c[0] === 'POST'))
+      assert.deepEqual(JSON.parse(readFileSync(join(dir, 'sluicework-request.json'))), request)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
+})
+test('PR enqueue rejects unbound sources before creating a pending check', async () => {
+  const badParents = [undefined, [], [{ sha: S }], [{ sha: S }, { sha: S }],
+    [{ sha: BASE }, { sha: BASE }], [{ sha: S }, { sha: 'invalid' }],
+    [{ sha: BASE }, { sha: S }, { sha: 'c'.repeat(40) }]]
+  for (const change of [
+    ...badParents.map((parents) => ({ parents })),
+    { parents: [{ sha: BASE }, { sha: S }], sourceSha: 'e'.repeat(40) },
+    { parents: [{ sha: BASE }, { sha: S }], workflowSha: BASE },
+  ]) {
+    const dir = mkdtempSync(join(tmpdir(), 'sw-queue-'))
+    try {
+      const env = { GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_WORKFLOW_REF: 'o/r/.github/workflows/ci.yml@refs/pull/7/merge',
+        GITHUB_SHA: 'd'.repeat(40), RUNNER_TEMP: dir }
+      const writes = []
+      await assert.rejects(enqueue({
+        api: async (m, p, b) => {
+          if (m !== 'GET') writes.push([m, p, b])
+          if (p.startsWith('/git/commits/')) return { parents: change.parents }
+          return readyAPI(m, p, b)
+        }, manifest, policy, env,
+        event: { pull_request: { number: 7, head: { sha: S }, base: { sha: BASE } } },
+        config: { ...queueOptions(env, routing), sha: change.sourceSha || env.GITHUB_SHA,
+          workflowSha: change.workflowSha || S }, ref: 'feature', id: ID,
+      }), /Invalid queued PR source|Queued source is not the requested PR merge/)
+      assert.deepEqual(writes, [])
+      assert.throws(() => readFileSync(join(dir, 'sluicework-request.json')), { code: 'ENOENT' })
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
+})
 function fixture(extra = {}) {
   const selectedPolicy = { ...policy, ...(extra.execution ? { executionContract: 1 } : {}) }
   const parent = {
