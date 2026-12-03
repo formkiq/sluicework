@@ -573,11 +573,13 @@ non-PR release operations are excluded. Successful build and publication results
 retain all receipt, source, artifact and runner checks. Cancelled work produces
 no verified output and cannot publish.
 
-Fresh handoffs in the bounded unfiltered run window are authenticated before
+Handoffs created in the last fifteen minutes of the bounded unfiltered run window are authenticated before
 historical workflow scans. Direct rereads, immutable request digests, exact check
 and source bindings, repository priority, and configured runner policies remain
 mandatory. The rotating historical scan retains a reserved share of the discovery
-budget; API backoff still stops provider calls. PR freshness checks also have a
+budget; older handoffs remain eligible through backfill. One candidate per coordinator
+is reread and authenticated before spending time on another candidate, and idle
+repositories skip policy reads in the fast lane. API backoff still stops provider calls. PR freshness checks also have a
 separate bounded budget so a slow PR API cannot starve worker completion.
 
 Terminal receipts are published before completion dispatch, including retries

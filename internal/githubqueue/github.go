@@ -191,6 +191,28 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 		}
 		for i := range p.Config.Repositories {
 			repo := p.Config.Repositories[(int(round%uint64(len(p.Config.Repositories)))+i)%len(p.Config.Repositories)]
+			if pass == 0 {
+				if err := p.loadRecentRuns(scan, repo, recent); err != nil {
+					if fast.Err() != nil && ctx.Err() == nil {
+						break
+					}
+					if !githubapp.RetryAt(err).IsZero() || ctx.Err() != nil {
+						return result, err
+					}
+					// A recent-list outage must not disable authenticated filtered backfill.
+					continue
+				}
+				fresh := false
+				for _, c := range repo.Coordinators {
+					if p.hasFreshCoordinator(repo, c, recent[repo.Name]) {
+						fresh = true
+						break
+					}
+				}
+				if !fresh {
+					continue
+				}
+			}
 			policy, loaded := policies[repo.Name]
 			if !loaded {
 				var err error
@@ -205,18 +227,6 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 			}
 			if !enabled[repo.Name] {
 				continue
-			}
-			if pass == 0 {
-				if err := p.loadRecentRuns(scan, repo, recent); err != nil {
-					if fast.Err() != nil && ctx.Err() == nil {
-						break
-					}
-					if !githubapp.RetryAt(err).IsZero() || ctx.Err() != nil {
-						return result, err
-					}
-					// A recent-list outage must not disable authenticated filtered backfill.
-					continue
-				}
 			}
 			start := int((round / uint64(len(p.Config.Repositories))) % uint64(len(repo.Coordinators)))
 			for j := range repo.Coordinators {

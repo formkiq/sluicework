@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFreshHandoffPrecedesSlowHistoricalCoordinator(t *testing.T) {
@@ -15,12 +16,17 @@ func TestFreshHandoffPrecedesSlowHistoricalCoordinator(t *testing.T) {
 	v, _ := old("GET", "/actions/workflows/ci.yml/runs?", nil)
 	run := v.(map[string]any)["workflow_runs"].([]any)[0].(map[string]any)
 	run["created_at"] = p.now()
+	stale := map[string]any{}
+	for k, v := range run {
+		stale[k] = v
+	}
+	stale["id"], stale["workflow_id"], stale["path"], stale["created_at"] = 90, 90, ".github/workflows/slow.yml", p.now().Add(-time.Hour)
 	calls := []string{}
 	m.call = func(method, path string, body any) (any, error) {
 		calls = append(calls, path)
 		switch {
 		case strings.Contains(path, "/actions/runs?per_page="):
-			return map[string]any{"total_count": 1, "workflow_runs": []any{run}}, nil
+			return map[string]any{"total_count": 1, "workflow_runs": []any{stale, run}}, nil
 		case strings.HasSuffix(path, "/actions/runs/1"):
 			return run, nil
 		case strings.HasSuffix(path, "/actions/workflows/slow.yml"):
@@ -93,5 +99,55 @@ func TestRecentListingOutageRetainsFilteredBackfill(t *testing.T) {
 	rows, err := p.Discover(context.Background())
 	if err != nil || len(rows) != 1 {
 		t.Fatal("optional fast lane disabled backfill", rows, err)
+	}
+}
+
+func TestFreshCandidateAuthenticatesBeforeOlderDirectReread(t *testing.T) {
+	p, m, _ := peerFixture(t)
+	old := m.call
+	v, _ := old("GET", "/actions/workflows/ci.yml/runs?", nil)
+	run := v.(map[string]any)["workflow_runs"].([]any)[0].(map[string]any)
+	run["created_at"] = p.now()
+	older := map[string]any{}
+	for k, v := range run {
+		older[k] = v
+	}
+	older["id"], older["created_at"] = 2, p.now().Add(-time.Minute)
+	authenticated, raced := false, false
+	m.call = func(method, path string, body any) (any, error) {
+		switch {
+		case strings.Contains(path, "/actions/runs?per_page="):
+			return map[string]any{"total_count": 2, "workflow_runs": []any{run, older}}, nil
+		case strings.HasSuffix(path, "/actions/runs/1"):
+			return run, nil
+		case strings.HasSuffix(path, "/actions/runs/2"):
+			raced = !authenticated
+			return nil, context.DeadlineExceeded
+		case strings.HasSuffix(path, "/check-runs/8"):
+			authenticated = true
+		}
+		return old(method, path, body)
+	}
+	rows, err := p.Discover(context.Background())
+	if err != nil || len(rows) != 1 || !authenticated || raced {
+		t.Fatal("older reads crowded out admission", rows, err, authenticated, raced)
+	}
+}
+
+func TestOlderHandoffRemainsEligibleForBackfill(t *testing.T) {
+	p, m, _ := peerFixture(t)
+	old := m.call
+	v, _ := old("GET", "/actions/workflows/ci.yml/runs?", nil)
+	run := v.(map[string]any)["workflow_runs"].([]any)[0].(map[string]any)
+	run["created_at"] = p.now().Add(-time.Hour)
+	m.call = func(method, path string, body any) (any, error) {
+		if strings.Contains(path, "/actions/runs?per_page=") {
+			return map[string]any{"total_count": 1, "workflow_runs": []any{run}}, nil
+		}
+		return old(method, path, body)
+	}
+	rows, err := p.Discover(context.Background())
+	if err != nil || len(rows) != 1 {
+		t.Fatal("fast-lane age limit discarded older work", rows, err)
 	}
 }
