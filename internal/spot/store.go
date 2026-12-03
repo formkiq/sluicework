@@ -16,6 +16,7 @@ var ErrDisabled = errors.New("Spot runner admission is paused")
 var ErrUncertain = errors.New("Spot launch outcome is not confirmed; reservation retained")
 
 type Job struct {
+	WorkflowFile    string `json:"workflowFile,omitempty"`
 	ContainerModes  string `json:"containerModes,omitempty"`
 	ServiceNames    string `json:"serviceNames,omitempty"`
 	Capability      string `json:"capability,omitempty"`
