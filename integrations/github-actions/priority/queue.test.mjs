@@ -260,7 +260,7 @@ function fixture(extra = {}) {
   const api = async (m, p) => {
     if (extra.execution && p === '/actions/runs/2/jobs?filter=latest&per_page=100') return { total_count: 1, jobs: [{ runner_id: 42, status: 'completed', labels: extra.labels || (extra.cloud ? ['ubuntu-24.04'] : ['self-hosted', 'Linux', 'X64', 'sluicework-spot-native']) }] }
     if (p === '/git/ref/heads/main') return { object: { sha: extra.currentDefaultSHA || S } }
-    if (extra.pr && p === '/pulls/3') return { head: { sha: S, ref: 'feature', repo: { full_name: 'o/r' } }, base: { ref: extra.baseBranch || 'main', repo: { full_name: 'o/r' } }, user: { type: 'User' }, author_association: 'MEMBER' }
+    if (extra.pr && p === '/pulls/3') return { head: { sha: extra.currentPrSHA || S, ref: 'feature', repo: { full_name: 'o/r' } }, base: { ref: extra.baseBranch || 'main', repo: { full_name: 'o/r' } }, user: { type: 'User' }, author_association: 'MEMBER' }
     if (extra.pr && p.startsWith('/git/commits/')) return { parents: [{ sha: S }, { sha: BASE }] }
     if (p.includes('check_name=Sluicework%20queue')) return { total_count: 1, check_runs: [selected] }
     if (p === '/actions/runs/1/artifacts?per_page=100') return { total_count: 1, artifacts: [artifact] }
@@ -479,3 +479,20 @@ test('publication completion reconstructs version 4 without altering the build c
  authenticateQueuedRequest(result,JSON.stringify(result.queueRequest))
  assert.throws(()=>authenticateQueuedRequest(result,JSON.stringify({...result.queueRequest,version:3})))
 })
+
+for (const selected of [true, false]) test(`authenticated superseded PR reports cancellation without artifacts (worker=${selected})`, async () => {
+ const f = fixture({pr:true,currentPrSHA:BASE});
+ Object.assign(f.request,{superseded:true,supersededReason:'pr-head-changed',conclusion:'cancelled'});
+ if (!selected) delete f.request.attempt;
+ f.selected.output.text=JSON.stringify({version:3,backendId:'test',request:f.request});
+ const result=await f.resolve();assert.equal(result.cancelled,true);assert.equal(result.workerSuccess,false);assert.equal(result.shouldDeploy,false);
+ authenticateQueuedRequest(result,JSON.stringify(result.queueRequest));
+ if(selected){f.child.status='in_progress';assert.equal(await f.resolve(),null);f.child.status='completed';f.child.head_sha=BASE;await assert.rejects(f.resolve(),/Worker differs/);}
+ f.selected.app.id=99;assert.equal(await f.resolve(),null);
+});
+test('supersession cannot cancel a non-PR build or manufacture a publication result',async()=>{
+ for(const pr of [false,true]){
+  const f=fixture({pr});Object.assign(f.request,{superseded:true,supersededReason:'pr-head-changed',conclusion:pr?'success':'cancelled'});
+  f.selected.output.text=JSON.stringify({version:3,backendId:'test',request:f.request});await assert.rejects(f.resolve(),/Invalid superseded PR/);
+ }
+});

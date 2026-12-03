@@ -552,3 +552,35 @@ continues to work. The runtime limits decoded input to 128 KiB and rejects
 truncated or oversized archives. Deploy a runtime supporting this format before
 changing the configuration value; retain the original private JSON for review
 and rollback. Compression does not encrypt configuration or grant permissions.
+
+## PR cancellation and request admission
+
+After installing a completion adapter that recognizes authenticated PR cancellation,
+operators can set `cancelSupersededPRs: true` on individual repository entries in
+the private dispatcher configuration. It defaults to false for compatibility.
+The dispatcher rechecks the accepted PR identity, head, target branch and parent
+attempt. A closed or superseded PR cancels only its exact App-selected worker.
+A coordinator cancellation is also propagated after a detached handoff. Parent
+workflow concurrency should cancel in-progress PR runs while retaining the
+existing serialization of default-branch builds.
+
+Cancellation retains its durable intent and reservation until the worker's
+completion is authenticated. An unconfirmed dispatch or VM launch remains
+reserved; cancellation is retried rather than starting a fallback. Existing
+requests without PR metadata recover their PR number from the original parent;
+target-branch changes are detected for newly accepted requests. Publications and
+non-PR release operations are excluded. Successful build and publication results
+retain all receipt, source, artifact and runner checks. Cancelled work produces
+no verified output and cannot publish.
+
+Fresh handoffs in the bounded unfiltered run window are authenticated before
+historical workflow scans. Direct rereads, immutable request digests, exact check
+and source bindings, repository priority, and configured runner policies remain
+mandatory. The rotating historical scan retains a reserved share of the discovery
+budget; API backoff still stops provider calls. PR freshness checks also have a
+separate bounded budget so a slow PR API cannot starve worker completion.
+
+Terminal receipts are published before completion dispatch, including retries
+after a failed receipt update. Keep the producer, completion adapter and private
+configuration changes staged in that order; enable cancellation only once every
+applicable default and release branch has the new adapter.

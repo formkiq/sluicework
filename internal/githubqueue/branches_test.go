@@ -46,7 +46,7 @@ func TestPRAuthenticationAcceptsOnlyApprovedBaseBranches(t *testing.T) {
 					return nil, nil
 				}
 			}
-			err := p.authenticate(context.Background(), repo, parent, *f)
+			err := p.authenticate(context.Background(), repo, parent, f)
 			if (err == nil) != (baseBranch != "unapproved") {
 				t.Fatal(err)
 			}
