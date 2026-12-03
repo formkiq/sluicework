@@ -61,9 +61,11 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 	if s.Profile.Capability == spot.DockerCapability {
 		// Docker runtime code is shipped in the reviewed AMI, keeping even the
 		// largest allowed JIT grant within EC2's 16 KiB user-data limit.
-		script := "#!/bin/bash\nset -Eeuo pipefail\ntrap 'systemctl poweroff --no-block' ERR\numask 077\ninstall -d -m 0700 /run/sluicework-spot\ncat > /run/sluicework-spot/config.json <<'SW_CONFIG'\n" + string(b) + "\nSW_CONFIG\n" + `
+		// The positive-lifetime guard uses the same ERR poweroff trap as other
+		// bootstrap failures; no listener starts on an already-expired VM.
+		script := "#!/bin/bash\nset -Eeuo pipefail\ntrap 'systemctl poweroff --no-block' ERR\numask 077\ninstall -d -m 0700 /run/sluicework-spot\ncat > /run/sluicework-spot/config.json <<'SW'\n" + string(b) + "\nSW\n" + `
 remaining=$((` + strconv.FormatInt(s.Expires.Unix(), 10) + ` - $(date +%s)))
-if ((remaining <= 0)); then systemctl poweroff --no-block; exit 0; fi
+((remaining>0))
 shutdown -h +$(((remaining + 59) / 60)) >/dev/null 2>&1
 python3 - <<'PY'
 import hashlib as h,json as j,pathlib as p,stat as s,runpy
