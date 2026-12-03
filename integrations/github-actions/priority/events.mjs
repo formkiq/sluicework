@@ -67,10 +67,10 @@ export async function resolveCompletion(api, policy, repository, trigger, { retr
 export async function reportCompletion(api, result, success) {
   await api('PATCH', `/check-runs/${result.check.id}`, {
     status: 'completed',
-    conclusion: success ? (result.publicationStatus === 'superseded' ? 'neutral' : 'success') : 'failure',
+    conclusion: result.cancelled ? 'cancelled' : success ? (result.publicationStatus === 'superseded' ? 'neutral' : 'success') : 'failure',
     output: {
       title: result.receipt.publication ? 'Sluicework publication' : 'Sluicework build',
-      summary: success
+      summary: result.cancelled ? 'Superseded PR work cancelled; no publication or fallback.' : success
         ? 'Selected worker and immutable artifact verified.'
         : 'Build or artifact verification failed. Inspect completion logs.',
     },

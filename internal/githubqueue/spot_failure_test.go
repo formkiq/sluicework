@@ -306,3 +306,19 @@ func TestUpgradeDoesNotReopenAlreadyTerminalSpotFailures(t *testing.T) {
 		t.Fatal("upgrade replayed a previously finalized build")
 	}
 }
+
+func TestSupersessionOverridesPendingSpotFailureWithoutFallback(t *testing.T) {
+	e, s, g, f, _, r := runningFailure(t, "running")
+	original := *r.Attempt.SpotFailure
+	a := f.alloc[r.ID]
+	a.State = "terminated"
+	a.EndReason = "Server.SpotInstanceTermination"
+	f.alloc[r.ID] = a
+	e.GitHub = &supersedingGitHub{fakeGitHub: g, reason: "pr-head-changed"}
+	tick(t, e)
+	tick(t, e)
+	saved := s.rows[r.ID]
+	if !saved.Superseded || saved.Conclusion != "cancelled" || !saved.Terminal() || len(g.dispatches) != 1 || len(g.callbacks) != 1 || *saved.Attempt.SpotFailure != original {
+		t.Fatal("pending interruption replayed superseded work", saved)
+	}
+}

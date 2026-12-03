@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 // RequestFile is uploaded by the actual parent run, not supplied to a public API.
 // Policy and repository identity come from the dispatcher's allowlist instead.
 type RequestFile struct {
+	baseRef       string          // populated only by authenticated PR API data, never decoded from JSON
 	Upstream      *BuildReference `json:"upstream,omitempty"`
 	OperationKey  string          `json:"operationKey,omitempty"`
 	Version       int             `json:"version"`
@@ -163,187 +165,312 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 	if err := p.heartbeat(ctx); err != nil {
 		return nil, err
 	}
-	result := []Request{}
-	recent := map[string][]workflowRun{}
-	directBudget := map[string]int{}
-	// Advance before scanning so a slow or broken repository cannot monopolize
-	// every tick. Seed from the clock so serverless cold starts rotate too.
 	round := p.discoveryRound
 	if !p.discoveryStarted {
 		round = uint64(p.now().Unix() / 60)
 	}
 	p.discoveryRound, p.discoveryStarted = round+1, true
-	for i := range p.Config.Repositories {
-		repo := p.Config.Repositories[(int(round%uint64(len(p.Config.Repositories)))+i)%len(p.Config.Repositories)]
-		policy, enabled, err := p.repositoryPolicy(ctx, repo)
-		if err != nil {
-			return result, err
+	recent := map[string][]workflowRun{}
+	directBudget := map[string]int{}
+	attempted := map[string]bool{}
+	processed := map[string]bool{}
+	policies := map[string]Policy{}
+	enabled := map[string]bool{}
+	result := []Request{}
+	// Fresh handoffs across all coordinator kinds precede historical scans.
+	// Reserve half the remaining budget for the original rotating backfill.
+	budget := 10 * time.Second
+	if end, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(end)/2)
+	}
+	fast, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	for pass := 0; pass < 3; pass++ {
+		scan := ctx
+		if pass == 0 {
+			scan = fast
+		} else if pass == 1 {
+			// A small latest-handoff lane preserves time for historical backfill.
+			latestBudget := 5 * time.Second
+			if end, ok := ctx.Deadline(); ok {
+				latestBudget = min(latestBudget, time.Until(end)/2)
+			}
+			latest, cancelLatest := context.WithTimeout(ctx, latestBudget)
+			defer cancelLatest()
+			scan = latest
 		}
-		if !enabled {
-			continue
-		}
-		for j := range repo.Coordinators {
-			start := int((round / uint64(len(p.Config.Repositories))) % uint64(len(repo.Coordinators)))
-			coordinator := repo.Coordinators[(start+j)%len(repo.Coordinators)]
-			execution, err := resolvedExecution(repo, coordinator)
-			if err != nil {
-				return result, err
-			}
-			workflowID, err := p.workflowID(ctx, repo.Name, coordinator.File)
-			if err != nil {
-				return result, err
-			}
-			runs, err := p.coordinatorRuns(ctx, repo, coordinator, workflowID, recent, directBudget)
-			if err != nil {
-				return result, err
-			}
-			for _, run := range runs {
-				if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+coordinator.File || run.Status != "completed" || run.Conclusion != "success" || run.Repository.FullName != repo.Name || run.Repository.ID != repo.ID || !run.Repository.Private || run.HeadRepository.FullName != repo.Name || !shaPattern.MatchString(run.SHA) {
-					continue
-				}
-				if run.Event != "push" && run.Event != "pull_request" && run.Event != "workflow_dispatch" {
-					continue
-				}
-				if run.Event == "push" && !repo.allowsBranch(run.Branch) {
-					continue
-				}
-				key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, coordinator.Kind)
-				if p.seen[key] {
-					continue
-				}
-				if _, err := p.Store.Get(ctx, key); err == nil {
-					p.seen[key] = true
-					continue
-				} else if !errors.Is(err, ErrNotFound) {
-					return result, err
-				}
-				var list struct {
-					Total     int        `json:"total_count"`
-					Artifacts []artifact `json:"artifacts"`
-				}
-				if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", run.ID), nil, &list); err != nil {
-					return result, err
-				}
-				if list.Total > 100 {
-					continue
-				}
-				var found *artifact
-				duplicate := false
-				for i := range list.Artifacts {
-					a := &list.Artifacts[i]
-					if a.Name != fmt.Sprintf("sluicework-request-%d", run.Attempt) {
-						continue
-					}
-					if found != nil {
-						duplicate = true
+		for i := range p.Config.Repositories {
+			repo := p.Config.Repositories[(int(round%uint64(len(p.Config.Repositories)))+i)%len(p.Config.Repositories)]
+			if pass < 2 {
+				if err := p.loadRecentRuns(scan, repo, recent); err != nil {
+					if scan.Err() != nil && ctx.Err() == nil {
 						break
 					}
-					found = a
-				}
-				if duplicate {
-					p.seen[key] = true
-					continue
-				}
-				if found == nil {
-					// The completed-run listing can become visible before its
-					// request artifact. Do not poison the negative cache while
-					// this terminal run is inside its visibility grace period.
-					if !p.retryMissingRequestArtifact(run) {
-						p.seen[key] = true
-					}
-					continue
-				}
-				if found.Expired || found.ID <= 0 || found.Run.ID != run.ID || found.Run.SHA != run.SHA || found.Size <= 0 || found.Size > 32768 || found.Created.IsZero() {
-					p.seen[key] = true
-					continue
-				}
-				data, err := p.Clients[repo.Name].QueueArtifact(ctx, found.ID, found.Digest)
-				if err != nil {
-					continue
-				} // retry downloads next tick without blocking other requests
-				var file RequestFile
-				decoder := json.NewDecoder(bytes.NewReader(data))
-				decoder.DisallowUnknownFields()
-				if err = decoder.Decode(&file); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
-					p.seen[key] = true
-					continue
-				}
-				if (file.Version != 3 && file.Version != 4) || file.BackendID != p.Config.BackendID {
-					p.seen[key] = true
-					continue
-				}
-				if !uuidPattern.MatchString(file.ID) || file.ParentID != run.ID || file.ParentAttempt != run.Attempt || file.Kind != coordinator.Kind || file.CheckID <= 0 || file.CheckSHA != run.SHA || !shaPattern.MatchString(file.SourceSHA) || !shaPattern.MatchString(file.WorkflowSHA) || !branchPattern.MatchString(file.Ref) || strings.Contains(file.Ref, "..") || !validPlacement(file.Placement) {
-					p.seen[key] = true
-					continue
-				}
-				// Trusted coordinators may remove cloud fallback, never grant local
-				// execution when the administrator selected cloud-only placement.
-				if run.Event != "workflow_dispatch" && file.Placement != p.placements[repo.Name] && !(file.Placement == "local-only" && p.placements[repo.Name] == "prefer-local") {
-					continue
-				}
-				if err = p.authenticate(ctx, repo, run, file); err != nil {
-					if errors.Is(err, errRejected) || errors.Is(err, githubapp.HTTPError(404)) {
-						p.seen[key] = true
-						continue
-					}
-					return result, err
-				}
-				var check checkRun
-				publication, pubErr := p.publication(ctx, repo, coordinator, run, file)
-				if pubErr != nil {
-					if errors.Is(pubErr, errPublicationPending) {
-						continue
-					}
-					if errors.Is(pubErr, errRejected) || errors.Is(pubErr, ErrNotFound) {
-						p.seen[key] = true
-						continue
-					}
-					return result, pubErr
-				}
-
-				if err = p.api(ctx, repo.Name, "GET", fmt.Sprintf("/check-runs/%d", file.CheckID), nil, &check); err != nil {
-					if errors.Is(err, githubapp.HTTPError(404)) {
-						p.seen[key] = true
-						continue
-					}
-					return result, err
-				}
-				if check.Status == "completed" {
-					p.seen[key] = true
-					continue
-				}
-				if check.ID != file.CheckID || check.Name != coordinator.Check || check.SHA != run.SHA || check.App.Slug != "github-actions" || check.ExternalID != fmt.Sprintf("sluicework-v3:%d:%d:%s", run.ID, run.Attempt, file.ID) {
-					p.seen[key] = true
-					continue
-				}
-				if publication != nil {
-					if existing, err := p.Store.Get(ctx, publicationSourceKey(repo.ID, publication, file.SourceSHA)); err == nil {
-						if existing.ID == file.ID && existing.ParentID == run.ID && existing.ParentAttempt == run.Attempt {
-							p.seen[key] = true
-							continue
-						}
-						if err := p.api(ctx, repo.Name, "PATCH", fmt.Sprintf("/check-runs/%d", file.CheckID), map[string]any{
-							"status": "completed", "conclusion": "neutral", "output": map[string]string{
-								"title": "Publication already queued", "summary": fmt.Sprintf("The same target, source and operation already belong to parent %d. No duplicate publisher was dispatched.", existing.ParentID),
-							},
-						}, nil); err != nil {
-							return result, err
-						}
-						p.seen[key] = true
-						continue
-					} else if !errors.Is(err, ErrNotFound) {
+					if !githubapp.RetryAt(err).IsZero() || ctx.Err() != nil {
 						return result, err
 					}
+					// A recent-list outage must not disable authenticated filtered backfill.
+					continue
 				}
-				selectedPolicy := policy
-				selectedPolicy.Execution = execution
-				result = append(result, Request{WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy})
+				fresh := false
+				for _, c := range repo.Coordinators {
+					if (pass == 0 && p.hasFreshCoordinator(repo, c, recent[repo.Name])) || (pass == 1 && p.hasLatestCoordinator(repo, c, recent[repo.Name], attempted)) {
+						fresh = true
+						break
+					}
+				}
+				if !fresh {
+					continue
+				}
 			}
-
+			policy, loaded := policies[repo.Name]
+			if !loaded {
+				var err error
+				policy, enabled[repo.Name], err = p.repositoryPolicy(scan, repo)
+				if err != nil {
+					if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
+						break
+					}
+					return result, err
+				}
+				policies[repo.Name] = policy
+			}
+			if !enabled[repo.Name] {
+				continue
+			}
+			start := int((round / uint64(len(p.Config.Repositories))) % uint64(len(repo.Coordinators)))
+			coordinators := make([]Coordinator, len(repo.Coordinators))
+			for j := range coordinators {
+				coordinators[j] = repo.Coordinators[(start+j)%len(repo.Coordinators)]
+			}
+			if pass == 1 {
+				// A newer pending kind must not wait behind an older kind's hints.
+				latest := map[string]time.Time{}
+				for _, c := range coordinators {
+					for _, run := range p.latestHints(c, recent[repo.Name]) {
+						key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, c.Kind)
+						if !p.seen[key] && !attempted[fmt.Sprintf("%s:%d:%d", repo.Name, run.ID, run.Attempt)] {
+							latest[c.File] = run.Created
+							break
+						}
+					}
+				}
+				sort.SliceStable(coordinators, func(i, j int) bool { return latest[coordinators[i].File].After(latest[coordinators[j].File]) })
+			}
+			for _, coordinator := range coordinators {
+				if (pass == 0 && !p.hasFreshCoordinator(repo, coordinator, recent[repo.Name])) || (pass == 1 && !p.hasLatestCoordinator(repo, coordinator, recent[repo.Name], attempted)) {
+					continue
+				}
+				execution, err := resolvedExecution(repo, coordinator)
+				if err != nil {
+					return result, err
+				}
+				workflowID, err := p.workflowID(scan, repo.Name, coordinator.File)
+				if err != nil {
+					if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
+						break
+					}
+					return result, err
+				}
+				var runs []workflowRun
+				if pass == 0 {
+					runs, err = p.freshCoordinatorRuns(scan, repo, coordinator, workflowID, recent, directBudget, attempted)
+				} else if pass == 1 {
+					runs, err = p.latestCoordinatorRuns(scan, repo, coordinator, workflowID, recent, directBudget, attempted)
+				} else {
+					runs, err = p.coordinatorRuns(scan, repo, coordinator, workflowID, recent, directBudget)
+				}
+				if err != nil {
+					if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
+						break
+					}
+					return result, err
+				}
+				for _, run := range runs {
+					key := fmt.Sprintf("%s:%d:%d", repo.Name, run.ID, run.Attempt)
+					if processed[key] {
+						continue
+					}
+					candidate, err := p.discoverCandidate(scan, repo, coordinator, policy, execution, workflowID, run)
+					if err != nil {
+						if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
+							break
+						}
+						return result, err
+					}
+					processed[key] = true
+					if candidate != nil {
+						result = append(result, *candidate)
+					}
+				}
+				if pass < 2 && scan.Err() != nil {
+					break
+				}
+			}
+			if pass < 2 && scan.Err() != nil {
+				break
+			}
+		}
+		if pass == 1 {
+			// Do not repeat direct reads already attempted by the fast lane. Filtered
+			// backfill may still retry a candidate whose authentication timed out.
+			for name, runs := range recent {
+				kept := []workflowRun{}
+				for _, run := range runs {
+					if !attempted[fmt.Sprintf("%s:%d:%d", name, run.ID, run.Attempt)] {
+						kept = append(kept, run)
+					}
+				}
+				recent[name] = kept
+			}
 		}
 	}
 	return result, nil
 }
+
+func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinator Coordinator, policy Policy, execution *Execution, workflowID int64, run workflowRun) (*Request, error) {
+	if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+coordinator.File || run.Status != "completed" || run.Conclusion != "success" || run.Repository.FullName != repo.Name || run.Repository.ID != repo.ID || !run.Repository.Private || run.HeadRepository.FullName != repo.Name || !shaPattern.MatchString(run.SHA) {
+		return nil, nil
+	}
+	if run.Event != "push" && run.Event != "pull_request" && run.Event != "workflow_dispatch" {
+		return nil, nil
+	}
+	if run.Event == "push" && !repo.allowsBranch(run.Branch) {
+		return nil, nil
+	}
+	key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, coordinator.Kind)
+	if p.seen[key] {
+		return nil, nil
+	}
+	if _, err := p.Store.Get(ctx, key); err == nil {
+		p.seen[key] = true
+		return nil, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	var list struct {
+		Total     int        `json:"total_count"`
+		Artifacts []artifact `json:"artifacts"`
+	}
+	if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", run.ID), nil, &list); err != nil {
+		return nil, err
+	}
+	if list.Total > 100 {
+		return nil, nil
+	}
+	var found *artifact
+	duplicate := false
+	for i := range list.Artifacts {
+		a := &list.Artifacts[i]
+		if a.Name != fmt.Sprintf("sluicework-request-%d", run.Attempt) {
+			return nil, nil
+		}
+		if found != nil {
+			duplicate = true
+			break
+		}
+		found = a
+	}
+	if duplicate {
+		p.seen[key] = true
+		return nil, nil
+	}
+	if found == nil {
+		// The completed-run listing can become visible before its
+		// request artifact. Do not poison the negative cache while
+		// this terminal run is inside its visibility grace period.
+		if !p.retryMissingRequestArtifact(run) {
+			p.seen[key] = true
+		}
+		return nil, nil
+	}
+	if found.Expired || found.ID <= 0 || found.Run.ID != run.ID || found.Run.SHA != run.SHA || found.Size <= 0 || found.Size > 32768 || found.Created.IsZero() {
+		p.seen[key] = true
+		return nil, nil
+	}
+	data, err := p.Clients[repo.Name].QueueArtifact(ctx, found.ID, found.Digest)
+	if err != nil {
+		return nil, nil
+	} // retry downloads next tick without blocking other requests
+	var file RequestFile
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&file); err != nil || decoder.Decode(&struct{}{}) != io.EOF {
+		p.seen[key] = true
+		return nil, nil
+	}
+	if (file.Version != 3 && file.Version != 4) || file.BackendID != p.Config.BackendID {
+		p.seen[key] = true
+		return nil, nil
+	}
+	if !uuidPattern.MatchString(file.ID) || file.ParentID != run.ID || file.ParentAttempt != run.Attempt || file.Kind != coordinator.Kind || file.CheckID <= 0 || file.CheckSHA != run.SHA || !shaPattern.MatchString(file.SourceSHA) || !shaPattern.MatchString(file.WorkflowSHA) || !branchPattern.MatchString(file.Ref) || strings.Contains(file.Ref, "..") || !validPlacement(file.Placement) {
+		p.seen[key] = true
+		return nil, nil
+	}
+	// Trusted coordinators may remove cloud fallback, never grant local
+	// execution when the administrator selected cloud-only placement.
+	if run.Event != "workflow_dispatch" && file.Placement != p.placements[repo.Name] && !(file.Placement == "local-only" && p.placements[repo.Name] == "prefer-local") {
+		return nil, nil
+	}
+	if err = p.authenticate(ctx, repo, run, &file); err != nil {
+		if errors.Is(err, errRejected) || errors.Is(err, githubapp.HTTPError(404)) {
+			p.seen[key] = true
+			return nil, nil
+		}
+		return nil, err
+	}
+	var check checkRun
+	publication, pubErr := p.publication(ctx, repo, coordinator, run, file)
+	if pubErr != nil {
+		if errors.Is(pubErr, errPublicationPending) {
+			return nil, nil
+		}
+		if errors.Is(pubErr, errRejected) || errors.Is(pubErr, ErrNotFound) {
+			p.seen[key] = true
+			return nil, nil
+		}
+		return nil, pubErr
+	}
+
+	if err = p.api(ctx, repo.Name, "GET", fmt.Sprintf("/check-runs/%d", file.CheckID), nil, &check); err != nil {
+		if errors.Is(err, githubapp.HTTPError(404)) {
+			p.seen[key] = true
+			return nil, nil
+		}
+		return nil, err
+	}
+	if check.Status == "completed" {
+		p.seen[key] = true
+		return nil, nil
+	}
+	if check.ID != file.CheckID || check.Name != coordinator.Check || check.SHA != run.SHA || check.App.Slug != "github-actions" || check.ExternalID != fmt.Sprintf("sluicework-v3:%d:%d:%s", run.ID, run.Attempt, file.ID) {
+		p.seen[key] = true
+		return nil, nil
+	}
+	if publication != nil {
+		if existing, err := p.Store.Get(ctx, publicationSourceKey(repo.ID, publication, file.SourceSHA)); err == nil {
+			if existing.ID == file.ID && existing.ParentID == run.ID && existing.ParentAttempt == run.Attempt {
+				p.seen[key] = true
+				return nil, nil
+			}
+			if err := p.api(ctx, repo.Name, "PATCH", fmt.Sprintf("/check-runs/%d", file.CheckID), map[string]any{
+				"status": "completed", "conclusion": "neutral", "output": map[string]string{
+					"title": "Publication already queued", "summary": fmt.Sprintf("The same target, source and operation already belong to parent %d. No duplicate publisher was dispatched.", existing.ParentID),
+				},
+			}, nil); err != nil {
+				return nil, err
+			}
+			p.seen[key] = true
+			return nil, nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return nil, err
+		}
+	}
+	selectedPolicy := policy
+	selectedPolicy.Execution = execution
+	return &Request{PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
+}
+
 func validPlacement(s string) bool {
 	return s == "prefer-local" || s == "local-only" || s == "cloud-only"
 }
@@ -449,7 +576,7 @@ func (p *Peer) coordinatorRuns(ctx context.Context, repo Repository, coordinator
 	return result, nil
 }
 
-func (p *Peer) authenticate(ctx context.Context, repo Repository, parent workflowRun, file RequestFile) error {
+func (p *Peer) authenticate(ctx context.Context, repo Repository, parent workflowRun, file *RequestFile) error {
 	if parent.Event == "pull_request" {
 		bound := false
 		for _, pr := range parent.PRs {
@@ -479,6 +606,7 @@ func (p *Peer) authenticate(ctx context.Context, repo Repository, parent workflo
 		if pr.State != "open" || pr.Head.Repo.FullName != repo.Name || pr.Base.Repo.FullName != repo.Name || !repo.allowsBranch(pr.Base.Ref) || pr.Head.SHA != parent.SHA || pr.User.Type != "User" || parent.Actor.Type != "User" || (pr.Association != "OWNER" && pr.Association != "MEMBER" && pr.Association != "COLLABORATOR") || file.WorkflowSHA != pr.Head.SHA || file.Ref != pr.Head.Ref || !shaPattern.MatchString(file.BaseSHA) {
 			return fmt.Errorf("%w: untrusted PR queue request", errRejected)
 		}
+		file.baseRef = pr.Base.Ref
 		var commit struct{ Parents []struct{ SHA string } }
 		if err := p.api(ctx, repo.Name, "GET", "/git/commits/"+file.SourceSHA, nil, &commit); err != nil {
 			return err

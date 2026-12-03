@@ -260,7 +260,7 @@ function fixture(extra = {}) {
   const api = async (m, p) => {
     if (extra.execution && p === '/actions/runs/2/jobs?filter=latest&per_page=100') return { total_count: 1, jobs: [{ runner_id: 42, status: 'completed', labels: extra.labels || (extra.cloud ? ['ubuntu-24.04'] : ['self-hosted', 'Linux', 'X64', 'sluicework-spot-native']) }] }
     if (p === '/git/ref/heads/main') return { object: { sha: extra.currentDefaultSHA || S } }
-    if (extra.pr && p === '/pulls/3') return { head: { sha: S, ref: 'feature', repo: { full_name: 'o/r' } }, base: { ref: extra.baseBranch || 'main', repo: { full_name: 'o/r' } }, user: { type: 'User' }, author_association: 'MEMBER' }
+    if (extra.pr && p === '/pulls/3') return { head: { sha: extra.currentPrSHA || S, ref: 'feature', repo: { full_name: 'o/r' } }, base: { ref: extra.baseBranch || 'main', repo: { full_name: 'o/r' } }, user: { type: 'User' }, author_association: 'MEMBER' }
     if (extra.pr && p.startsWith('/git/commits/')) return { parents: [{ sha: S }, { sha: BASE }] }
     if (p.includes('check_name=Sluicework%20queue')) return { total_count: 1, check_runs: [selected] }
     if (p === '/actions/runs/1/artifacts?per_page=100') return { total_count: 1, artifacts: [artifact] }
@@ -268,6 +268,7 @@ function fixture(extra = {}) {
     if (p === '/actions/runs/2/artifacts?per_page=100') return { total_count: childArtifacts.length, artifacts: childArtifacts }
     throw new Error('Unexpected API ' + p)
   }
+  const checks = [check]
   const resolve = () =>
     resolveQueuedCompletion(
       api,
@@ -281,10 +282,10 @@ function fixture(extra = {}) {
         worker: { id: 9 },
         fromChild: true,
         retry: false,
-        checks: [check],
+        checks,
       },
     )
-  return { parent, check, request, selected, artifact, child, childArtifacts, selectedPolicy, resolve }
+  return { parent, check, checks, request, selected, artifact, child, childArtifacts, selectedPolicy, resolve }
 }
 test('additional literal build branches do not grant publication eligibility', async () => {
   for (const pr of [false, true]) {
@@ -337,6 +338,28 @@ test('unselected old attempts and duplicate completion do nothing', async () => 
   const g = fixture()
   g.check.status = 'completed'
   assert.equal(await g.resolve(), null)
+})
+test('independent parents sharing a check name do not suppress authenticated completion', async () => {
+  for (const version of [1, 3]) {
+    const f = fixture()
+    f.checks.push({ ...f.check, id: 9, external_id: `sluicework-v${version}:11:1:${ID}` })
+    const result = await f.resolve()
+    assert.equal(result.check.id, f.check.id)
+    assert.equal(result.workerSuccess, true)
+    authenticateQueuedRequest(result, JSON.stringify(result.queueRequest))
+  }
+})
+test('a newer check for the same parent still supersedes its earlier attempt', async () => {
+  for (const version of [1, 3]) {
+    const f = fixture()
+    f.checks.push({ ...f.check, id: 9, external_id: `sluicework-v${version}:1:2:${ID}` })
+    assert.equal(await f.resolve(), null)
+  }
+})
+test('duplicate correlation checks for one parent attempt remain ambiguous', async () => {
+  const f = fixture()
+  f.checks.push({ ...f.check, id: 9 })
+  await assert.rejects(f.resolve(), /Ambiguous queued required check/)
 })
 test('a selected failed worker reports failure without deployment or a retry', async () => {
   const f = fixture()
@@ -455,4 +478,40 @@ test('publication completion reconstructs version 4 without altering the build c
  assert.equal(result.shouldDeploy,false)
  authenticateQueuedRequest(result,JSON.stringify(result.queueRequest))
  assert.throws(()=>authenticateQueuedRequest(result,JSON.stringify({...result.queueRequest,version:3})))
+})
+
+for (const selected of [true, false]) test(`authenticated superseded PR reports cancellation without artifacts (worker=${selected})`, async () => {
+ const f = fixture({pr:true,currentPrSHA:BASE});
+ Object.assign(f.request,{superseded:true,supersededReason:'pr-head-changed',conclusion:'cancelled'});
+ if (!selected) delete f.request.attempt;
+ f.selected.output.text=JSON.stringify({version:3,backendId:'test',request:f.request});
+ const result=await f.resolve();assert.equal(result.cancelled,true);assert.equal(result.workerSuccess,false);assert.equal(result.shouldDeploy,false);
+ authenticateQueuedRequest(result,JSON.stringify(result.queueRequest));
+ if(selected){f.child.status='in_progress';assert.equal(await f.resolve(),null);f.child.status='completed';f.child.head_sha=BASE;await assert.rejects(f.resolve(),/Worker differs/);}
+ f.selected.app.id=99;assert.equal(await f.resolve(),null);
+});
+test('supersession cannot cancel a non-PR build or manufacture a publication result',async()=>{
+ for(const pr of [false,true]){
+  const f=fixture({pr});Object.assign(f.request,{superseded:true,supersededReason:'pr-head-changed',conclusion:pr?'success':'cancelled'});
+  f.selected.output.text=JSON.stringify({version:3,backendId:'test',request:f.request});await assert.rejects(f.resolve(),/Invalid superseded PR/);
+ }
+});
+
+
+test('closed PR cancellation keeps the admitted identity after GitHub removes run associations', async () => {
+  const f = fixture({ pr: true })
+  f.parent.pull_requests = []
+  Object.assign(f.request, { event: 'pull_request', prNumber: 3, superseded: true, supersededReason: 'pr-closed', conclusion: 'cancelled' })
+  f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
+  const result = await f.resolve()
+  assert.equal(result.cancelled, true)
+  assert.equal(result.shouldDeploy, false)
+  authenticateQueuedRequest(result, JSON.stringify(result.queueRequest))
+  assert.throws(() => authenticateQueuedRequest(result, JSON.stringify({ ...result.queueRequest, prNumber: 4 })))
+  f.parent.pull_requests = [{ number: 4 }]
+  await assert.rejects(f.resolve(), /Queued PR binding differs/)
+  f.parent.pull_requests = []
+  delete f.request.prNumber
+  f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
+  await assert.rejects(f.resolve(), /Missing queued PR binding/)
 })

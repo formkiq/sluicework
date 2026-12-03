@@ -277,12 +277,17 @@ after the original GitHub worker has stopped; a failing test is not retried.
 | --- | --- | --- | --- |
 | Small | `c6gd.medium` | 1 CPU, 2 GiB | $0.025/hour |
 | Standard (ARM64) | `c8gn.large` | 2 CPUs, 4 GiB | $0.06/hour |
+| Memory (ARM64) | `m8g.large` | 2 CPUs, 8 GiB | $0.08/hour |
 | x64 Standard | `c6i.large` | 2 CPUs, 4 GiB | $0.06/hour |
 
 These are ceilings, not price quotes. AWS storage, public IPv4, transfer and the
 short GitHub submission/completion jobs are additional. Start with Standard and
 benchmark the repository: 4 GiB may be insufficient for large browser or Rust
-builds. No instance runs merely because Spot is enabled.
+builds. The opt-in `memory` profile offers 8 GiB for those builds, using the approved
+ARM64 image and the same shared fleet cap. Update the deployed Spot IAM template
+before selecting it for a repository. Accepted requests retain their original
+profile; submit a new request to use the larger machine. No instance runs merely
+because Spot is enabled.
 
 ### Provision once
 
@@ -574,3 +579,39 @@ explicit GitHub cancellation, and already-started publication safeguards retain
 their final/blocking behavior. This does not reopen previously finalized builds.
 The queue receipt displays the reconciliation deadline while completion is
 deferred; no GitHub-hosted runner waits for it.
+
+## PR cancellation and request admission
+
+After installing a completion adapter that recognizes authenticated PR cancellation,
+operators can set `cancelSupersededPRs: true` on individual repository entries in
+the private dispatcher configuration. It defaults to false for compatibility.
+The dispatcher rechecks the accepted PR identity, head, target branch and parent
+attempt. A closed or superseded PR cancels only its exact App-selected worker.
+A coordinator cancellation is also propagated after a detached handoff. Parent
+workflow concurrency should cancel in-progress PR runs while retaining the
+existing serialization of default-branch builds.
+
+Cancellation retains its durable intent and reservation until the worker's
+completion is authenticated. An unconfirmed dispatch or VM launch remains
+reserved; cancellation is retried rather than starting a fallback. Existing
+requests without PR metadata recover their PR number from the original parent;
+target-branch changes are detected for newly accepted requests. Publications and
+non-PR release operations are excluded. Successful build and publication results
+retain all receipt, source, artifact and runner checks. Cancelled work produces
+no verified output and cannot publish.
+
+Handoffs created in the last fifteen minutes of the bounded unfiltered run window are authenticated before
+historical workflow scans. Direct rereads, immutable request digests, exact check
+and source bindings, repository priority, and configured runner policies remain
+mandatory. The rotating historical scan retains a reserved share of the discovery
+budget. A second bounded pass authenticates the latest two successful run hints
+per coordinator regardless of their age, before historical scans. It reserves
+at least half its remaining time for backfill, so older handoffs remain eligible. One candidate per coordinator
+is reread and authenticated before spending time on another candidate, and idle
+repositories skip policy reads in the fast lane. API backoff still stops provider calls. PR freshness checks also have a
+separate bounded budget so a slow PR API cannot starve worker completion.
+
+Terminal receipts are published before completion dispatch, including retries
+after a failed receipt update. Keep the producer, completion adapter and private
+configuration changes staged in that order; enable cancellation only once every
+applicable default and release branch has the new adapter.

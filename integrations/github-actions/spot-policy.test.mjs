@@ -39,7 +39,7 @@ test('Spot infrastructure is optional, outbound-only and never provisions a stan
   assert.equal(template.Parameters.ContainerImageId.Default, '')
   assert.deepEqual(template.Conditions.HasX64Capacity, { 'Fn::Or': [{ Condition: 'HasX64Image' }, { Condition: 'HasDockerImage' }, { Condition: 'HasContainerImage' }] })
   assert.deepEqual(instance.Condition.StringEquals['ec2:InstanceType']['Fn::If'], [
-    'HasX64Capacity', ['c6gd.medium', 'c8gn.large', 'c6i.large'], ['c6gd.medium', 'c8gn.large'],
+    'HasX64Capacity', ['c6gd.medium', 'c8gn.large', 'm8g.large', 'c6i.large'], ['c6gd.medium', 'c8gn.large', 'm8g.large'],
   ])
   const images = statements.find((s) => s.Sid === 'ApprovedImageAndNetwork').Resource
   assert.ok(images.some((r) => r['Fn::If']?.[0] === 'HasX64Image' && r['Fn::If'][1]['Fn::Sub'].endsWith('image/${X64ImageId}') && r['Fn::If'][2].Ref === 'AWS::NoValue'))

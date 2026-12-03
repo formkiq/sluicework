@@ -90,11 +90,25 @@ test('upstream publication requires independently verified source, check and wor
  }
 })
 test('artifact admission rejects replacement, missing digest and expiry',async()=>{
- const f=fixture(),r={workerSuccess:true,receipt:{repository,workflowSha:S,ref:'main'},child:{id:200,artifactName:'output'}}
+ const f=fixture(),r={workerSuccess:true,receipt:{repository,workflowSha:S,ref:'main',child:{id:200,attempt:1,artifactName:'output'}},child:{id:200}}
  f.worker.status='completed';f.worker.conclusion='success'
  const a={...f.artifact,name:'output',workflow_run:{id:200,head_sha:S}}
  const api=async(m,p)=>p==='/actions/runs/200/artifacts?per_page=100'?{total_count:1,artifacts:[a]}:p==='/actions/workflows/sluicework-build.yml'?{id:9}:f.api(m,p)
  assert.equal((await publicationArtifact(api,r)).id,44)
  a.expired=true;await assert.rejects(publicationArtifact(api,r));a.expired=false
  delete a.digest;await assert.rejects(publicationArtifact(api,r))
+})
+
+// Completion keeps trusted selection metadata in receipt.child; child is the raw
+// GitHub workflow-run response and carries no artifactName field.
+test('artifact selection requires the authenticated receipt child',async()=>{
+ const r={workerSuccess:true,receipt:{repository,workflowSha:S,ref:'main'},child:{id:200,artifactName:'output'}}
+ const api=async(method,path)=>{
+  if(path.includes('/actions/workflows/'))return {id:8}
+  if(path.endsWith('/artifacts?per_page=100'))throw Error('must reject before artifact lookup')
+  return {workflow_id:8,event:'workflow_dispatch',run_attempt:1,status:'completed',conclusion:'success',head_sha:S,head_branch:'main',repository:{full_name:repository},head_repository:{full_name:repository}}
+ }
+ await assert.rejects(publicationArtifact(api,r),/authenticated artifact selection/)
+ r.receipt.child={id:201,attempt:1,artifactName:'output'}
+ await assert.rejects(publicationArtifact(api,r),/authenticated artifact selection/)
 })

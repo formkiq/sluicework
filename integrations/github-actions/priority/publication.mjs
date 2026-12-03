@@ -193,8 +193,11 @@ export async function publicationArtifact(api,result,{publication=false}={}) {
   requireThat(run.workflow_id === workflow.id && run.event === 'workflow_dispatch' && run.run_attempt === 1 &&
     run.status === 'completed' && run.conclusion === 'success' && run.head_sha === r.workflowSha && run.head_branch === r.ref &&
     run.repository?.full_name === r.repository && run.head_repository?.full_name === r.repository, 'Publication artifact worker identity differs')
+  const accepted=r.child
+  requireThat(accepted?.id === child.id && accepted.attempt === 1 && typeof accepted.artifactName === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9_.-]{0,255}$/.test(accepted.artifactName), 'Missing authenticated artifact selection')
   const list=await api('GET',`/actions/runs/${child.id}/artifacts?per_page=100`)
-  const found=list.artifacts.filter(a => a.name === child.artifactName)
+  const found=list.artifacts.filter(a => a.name === accepted.artifactName)
   requireThat(list.total_count <= 100 && found.length === 1 && validArtifact(found[0],child.id,r.workflowSha,publication ? 65536 : 1024*1024*1024),
     'Publication artifact provenance, size, digest or expiry differs')
   return found[0]
