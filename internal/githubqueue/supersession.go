@@ -48,10 +48,20 @@ func (p *Peer) Supersession(ctx context.Context, r Request) (string, error) {
 		}
 		return "", nil
 	}
-	// Older accepted requests do not contain prNumber. Recover only the exact
-	// API-authenticated original parent binding; never infer a PR from a branch.
-	if len(parent.PRs) != 1 || parent.PRs[0].Number <= 0 || (r.PRNumber != 0 && r.PRNumber != parent.PRs[0].Number) {
+	// New records retain the original authenticated PR identity because GitHub
+	// removes run associations after close/merge. Older records still require
+	// exactly one original parent association; never infer a PR from a branch.
+	number := r.PRNumber
+	if number < 0 || len(parent.PRs) > 1 {
 		return "", errors.New("missing or ambiguous accepted PR binding")
+	}
+	if len(parent.PRs) == 1 {
+		if parent.PRs[0].Number <= 0 || (number != 0 && number != parent.PRs[0].Number) {
+			return "", errors.New("accepted PR binding changed")
+		}
+		number = parent.PRs[0].Number
+	} else if number <= 0 || r.Event != "pull_request" {
+		return "", errors.New("missing accepted PR binding")
 	}
 	var pr struct {
 		State string
@@ -64,7 +74,7 @@ func (p *Peer) Supersession(ctx context.Context, r Request) (string, error) {
 			Repo repoName
 		}
 	}
-	if err := p.api(ctx, r.Repository, "GET", fmt.Sprintf("/pulls/%d", parent.PRs[0].Number), nil, &pr); err != nil {
+	if err := p.api(ctx, r.Repository, "GET", fmt.Sprintf("/pulls/%d", number), nil, &pr); err != nil {
 		return "", err
 	}
 	if pr.Head.Repo.FullName != r.Repository || pr.Base.Repo.FullName != r.Repository {

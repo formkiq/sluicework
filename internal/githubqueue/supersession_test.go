@@ -129,7 +129,7 @@ func TestPublicationIsNeverSuperseded(t *testing.T) {
 }
 
 func TestPeerSupersessionAuthenticatesOriginalBinding(t *testing.T) {
-	for _, mode := range []string{"current", "changed", "closed", "rerun", "cancelled", "retargeted", "old-record", "wrong-parent", "wrong-repository", "wrong-pr", "disabled", "release", "publication"} {
+	for _, mode := range []string{"current", "changed", "closed", "closed-unlinked", "wrong-unlinked-old", "wrong-ambiguous", "rerun", "cancelled", "retargeted", "old-record", "wrong-parent", "wrong-repository", "wrong-pr", "disabled", "release", "publication"} {
 		t.Run(mode, func(t *testing.T) {
 			p, m, _ := peerFixture(t)
 			p.Config.Repositories[0].CancelSupersededPRs = mode != "disabled"
@@ -141,6 +141,12 @@ func TestPeerSupersessionAuthenticatesOriginalBinding(t *testing.T) {
 				pr["head"].(map[string]any)["sha"] = strings.Repeat("b", 40)
 			case "closed":
 				pr["state"] = "closed"
+			case "closed-unlinked":
+				pr["state"], parent["pull_requests"], r.Event = "closed", []any{}, "pull_request"
+			case "wrong-unlinked-old":
+				pr["state"], parent["pull_requests"], r.PRNumber = "closed", []any{}, 0
+			case "wrong-ambiguous":
+				parent["pull_requests"] = []any{map[string]int{"number": 3}, map[string]int{"number": 4}}
 			case "rerun":
 				parent["run_attempt"] = 2
 			case "cancelled":
@@ -179,7 +185,7 @@ func TestPeerSupersessionAuthenticatesOriginalBinding(t *testing.T) {
 			if (err != nil) != invalid {
 				t.Fatal(reason, err)
 			}
-			want := map[string]string{"changed": "pr-head-changed", "closed": "pr-closed", "rerun": "coordinator-rerun", "cancelled": "coordinator-cancelled", "retargeted": "pr-base-changed"}[mode]
+			want := map[string]string{"changed": "pr-head-changed", "closed": "pr-closed", "closed-unlinked": "pr-closed", "rerun": "coordinator-rerun", "cancelled": "coordinator-cancelled", "retargeted": "pr-base-changed"}[mode]
 			if reason != want {
 				t.Fatal(reason, want)
 			}
