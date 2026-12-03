@@ -246,3 +246,69 @@ assert not f(env,{},e)
 		t.Fatal(string(out), e)
 	}
 }
+
+func TestMemoryARM64ProfileLaunchesWithItsOwnBidCeiling(t *testing.T) {
+	s := spec()
+	p, err := spot.LookupProfile("memory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.CPUs != 2 || p.MemoryMiB != 8192 || p.ExecutionPlatform() != "linux-arm64" {
+		t.Fatal(p)
+	}
+	s.Profile = p
+	s.Job.Policy.Profile = p.ID
+	f := &fakeEC2{}
+	if _, err := (&EC2Cloud{Client: f, BackendID: "test", AccountID: "123456789012"}).Launch(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	if f.launch.InstanceType != types.InstanceTypeM8gLarge || aws.ToString(f.launch.InstanceMarketOptions.SpotOptions.MaxPrice) != "0.08" {
+		t.Fatal("profile or price bound lost", f.launch)
+	}
+}
+
+func TestIAMSpotTypesExactlyMatchRuntimeProfiles(t *testing.T) {
+	raw, err := os.ReadFile("../../infrastructure/priority-queue/spot.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var template map[string]any
+	if err = json.Unmarshal(raw, &template); err != nil {
+		t.Fatal(err)
+	}
+	resource := template["Resources"].(map[string]any)["RunnerPermissions"].(map[string]any)
+	statements := resource["Properties"].(map[string]any)["PolicyDocument"].(map[string]any)["Statement"].([]any)
+	for _, entry := range statements {
+		statement := entry.(map[string]any)
+		if statement["Sid"] != "BoundedSpotInstanceTypes" {
+			continue
+		}
+		allowed := statement["Condition"].(map[string]any)["StringEquals"].(map[string]any)["ec2:InstanceType"].(map[string]any)["Fn::If"].([]any)
+		if allowed[0] != "HasX64Capacity" {
+			t.Fatal(allowed)
+		}
+		for branch := 1; branch <= 2; branch++ {
+			expected := map[string]bool{}
+			for _, p := range spot.Profiles() {
+				if branch == 1 || p.ExecutionPlatform() == "linux-arm64" {
+					expected[p.InstanceType] = true
+				}
+			}
+			actual := allowed[branch].([]any)
+			if len(actual) != len(expected) {
+				t.Fatal("IAM/runtime profile drift", branch, actual, expected)
+			}
+			for _, v := range actual {
+				if !expected[v.(string)] {
+					t.Fatal("unapproved instance type", v)
+				}
+				delete(expected, v.(string))
+			}
+			if len(expected) != 0 {
+				t.Fatal("runtime profile absent from IAM", expected)
+			}
+		}
+		return
+	}
+	t.Fatal("missing bounded instance-type policy")
+}

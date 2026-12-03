@@ -700,11 +700,13 @@
                       [
                         "c6gd.medium",
                         "c8gn.large",
+                        "m8g.large",
                         "c6i.large"
                       ],
                       [
                         "c6gd.medium",
-                        "c8gn.large"
+                        "c8gn.large",
+                        "m8g.large"
                       ]
                     ]
                   },
