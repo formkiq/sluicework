@@ -184,16 +184,25 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 	}
 	fast, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	for pass := 0; pass < 2; pass++ {
+	for pass := 0; pass < 3; pass++ {
 		scan := ctx
 		if pass == 0 {
 			scan = fast
+		} else if pass == 1 {
+			// A small latest-handoff lane preserves time for historical backfill.
+			latestBudget := 5 * time.Second
+			if end, ok := ctx.Deadline(); ok {
+				latestBudget = min(latestBudget, time.Until(end)/2)
+			}
+			latest, cancelLatest := context.WithTimeout(ctx, latestBudget)
+			defer cancelLatest()
+			scan = latest
 		}
 		for i := range p.Config.Repositories {
 			repo := p.Config.Repositories[(int(round%uint64(len(p.Config.Repositories)))+i)%len(p.Config.Repositories)]
-			if pass == 0 {
+			if pass < 2 {
 				if err := p.loadRecentRuns(scan, repo, recent); err != nil {
-					if fast.Err() != nil && ctx.Err() == nil {
+					if scan.Err() != nil && ctx.Err() == nil {
 						break
 					}
 					if !githubapp.RetryAt(err).IsZero() || ctx.Err() != nil {
@@ -204,7 +213,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 				}
 				fresh := false
 				for _, c := range repo.Coordinators {
-					if p.hasFreshCoordinator(repo, c, recent[repo.Name]) {
+					if (pass == 0 && p.hasFreshCoordinator(repo, c, recent[repo.Name])) || (pass == 1 && p.hasLatestCoordinator(repo, c, recent[repo.Name], attempted)) {
 						fresh = true
 						break
 					}
@@ -218,7 +227,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 				var err error
 				policy, enabled[repo.Name], err = p.repositoryPolicy(scan, repo)
 				if err != nil {
-					if pass == 0 && fast.Err() != nil && ctx.Err() == nil {
+					if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
 						break
 					}
 					return result, err
@@ -231,7 +240,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 			start := int((round / uint64(len(p.Config.Repositories))) % uint64(len(repo.Coordinators)))
 			for j := range repo.Coordinators {
 				coordinator := repo.Coordinators[(start+j)%len(repo.Coordinators)]
-				if pass == 0 && !p.hasFreshCoordinator(repo, coordinator, recent[repo.Name]) {
+				if (pass == 0 && !p.hasFreshCoordinator(repo, coordinator, recent[repo.Name])) || (pass == 1 && !p.hasLatestCoordinator(repo, coordinator, recent[repo.Name], attempted)) {
 					continue
 				}
 				execution, err := resolvedExecution(repo, coordinator)
@@ -240,7 +249,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 				}
 				workflowID, err := p.workflowID(scan, repo.Name, coordinator.File)
 				if err != nil {
-					if pass == 0 && fast.Err() != nil && ctx.Err() == nil {
+					if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
 						break
 					}
 					return result, err
@@ -248,11 +257,13 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 				var runs []workflowRun
 				if pass == 0 {
 					runs, err = p.freshCoordinatorRuns(scan, repo, coordinator, workflowID, recent, directBudget, attempted)
+				} else if pass == 1 {
+					runs, err = p.latestCoordinatorRuns(scan, repo, coordinator, workflowID, recent, directBudget, attempted)
 				} else {
 					runs, err = p.coordinatorRuns(scan, repo, coordinator, workflowID, recent, directBudget)
 				}
 				if err != nil {
-					if pass == 0 && fast.Err() != nil && ctx.Err() == nil {
+					if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
 						break
 					}
 					return result, err
@@ -264,7 +275,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 					}
 					candidate, err := p.discoverCandidate(scan, repo, coordinator, policy, execution, workflowID, run)
 					if err != nil {
-						if pass == 0 && fast.Err() != nil && ctx.Err() == nil {
+						if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
 							break
 						}
 						return result, err
@@ -274,15 +285,15 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 						result = append(result, *candidate)
 					}
 				}
-				if pass == 0 && fast.Err() != nil {
+				if pass < 2 && scan.Err() != nil {
 					break
 				}
 			}
-			if pass == 0 && fast.Err() != nil {
+			if pass < 2 && scan.Err() != nil {
 				break
 			}
 		}
-		if pass == 0 {
+		if pass == 1 {
 			// Do not repeat direct reads already attempted by the fast lane. Filtered
 			// backfill may still retry a candidate whose authentication timed out.
 			for name, runs := range recent {

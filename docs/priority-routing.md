@@ -577,7 +577,9 @@ Handoffs created in the last fifteen minutes of the bounded unfiltered run windo
 historical workflow scans. Direct rereads, immutable request digests, exact check
 and source bindings, repository priority, and configured runner policies remain
 mandatory. The rotating historical scan retains a reserved share of the discovery
-budget; older handoffs remain eligible through backfill. One candidate per coordinator
+budget. A second bounded pass authenticates the latest two successful run hints
+per coordinator regardless of their age, before historical scans. It reserves
+at least half its remaining time for backfill, so older handoffs remain eligible. One candidate per coordinator
 is reread and authenticated before spending time on another candidate, and idle
 repositories skip policy reads in the fast lane. API backoff still stops provider calls. PR freshness checks also have a
 separate bounded budget so a slow PR API cannot starve worker completion.
