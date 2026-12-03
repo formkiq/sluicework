@@ -49,20 +49,53 @@ type Registrations interface {
 // always requires idempotent reconciliation with the original launch spec.
 var ErrLaunchRejected = errors.New("Spot capacity request was rejected")
 var ErrRegistrationRejected = errors.New("Spot runner registration was rejected before creation")
+var ErrImageCooldown = errors.New("runner image is in startup cooldown")
+
+const ImageStartupCooldown = 5 * time.Minute
+
 var ErrUnavailable = errors.New("Spot runner could not become available")
+
+// ErrStartupFailed is also unavailable, but only reports a confirmed failure of
+// a launched VM before readiness. A timeout or infrastructure termination alone
+// does not establish instance-side failure.
+var ErrStartupFailed = fmt.Errorf("%w: confirmed VM startup failure", ErrUnavailable)
 var ErrNoCapacity = errors.New("requested Spot architecture has no capacity")
 
+func observeTermination(a Allocation, instance Instance, now time.Time) Allocation {
+	// The reviewed bootstrap powers off from the guest on startup failure.
+	// API shutdown, AWS errors, missing/unknown reasons and the independent
+	// lifetime shutdown are not evidence of an image/bootstrap failure. Never
+	// infer startup failure after the allocation has become ready or is retiring.
+	a.StartupFailureConfirmed = instance.Owned && instance.ID == a.InstanceID &&
+		a.InstanceID != "" && !a.LaunchUncertain && a.State == "booting" &&
+		instance.State == "terminated" && instance.Reason == "Client.InstanceInitiatedShutdown" && now.Before(a.Spec.Expires)
+	a.State, a.EndReason = "terminated", instance.Reason
+	return a
+}
+
+func terminatedStartupError(a Allocation) error {
+	if a.StartupFailureConfirmed && a.State == "terminated" && a.InstanceID != "" && !a.LaunchUncertain && a.EndReason == "Client.InstanceInitiatedShutdown" {
+		return ErrStartupFailed
+	}
+	return ErrUnavailable
+}
+
 type Controller struct {
-	BackendID        string
-	Infrastructure   Infrastructure
-	Approved         []string
-	Store            Store
-	Cloud            Cloud
-	Runners          Registrations
-	Settings         Settings
-	Now              func() time.Time
-	mu               sync.Mutex
-	inventoryBlocked bool
+	PrivateHookGrantLog    func(HookGrantStatus)
+	PrivateHookLog         func(PrivateHookDiagnostic)
+	PrivateHookDeliveryLog func(PrivateHookDelivery)
+	PrivateHookSnapshotLog func(PrivateHookSnapshot)
+	PrivateHookCaptureLog  func(PrivateHookCapture)
+	BackendID              string
+	Infrastructure         Infrastructure
+	Approved               []string
+	Store                  Store
+	Cloud                  Cloud
+	Runners                Registrations
+	Settings               Settings
+	Now                    func() time.Time
+	mu                     sync.Mutex
+	inventoryBlocked       bool
 }
 
 func (c *Controller) now() time.Time {
@@ -90,7 +123,7 @@ func (c *Controller) SetSettings(s Settings) error {
 	return nil
 }
 func validJob(j Job) bool {
-	return j.Capability == j.Policy.Capability() && j.CapacityAttempt >= 0 && j.CapacityAttempt <= 1000 && j.ExecutionPlatform() == j.Policy.ExecutionPlatform() && (j.ArtifactTarget == "" || namePattern.MatchString(j.ArtifactTarget)) && namePattern.MatchString(j.Kind) && namePattern.MatchString(j.ID) && repoPattern.MatchString(j.Repository) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.WorkflowSHA) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.SourceSHA) && regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`).MatchString(j.RequestID) && strings.HasPrefix(j.WorkflowRef, j.Repository+"/.github/workflows/sluicework-build.yml@refs/heads/") && !strings.ContainsAny(j.WorkflowRef, "\r\n\x00") && !strings.Contains(j.WorkflowRef, "..") && j.Policy.Validate() == nil
+	return ValidateContainerModes(j.Policy.Profile, j.ContainerModes, j.ServiceNames) && j.Capability == j.Policy.Capability() && j.CapacityAttempt >= 0 && j.CapacityAttempt <= 1000 && j.ExecutionPlatform() == j.Policy.ExecutionPlatform() && (j.ArtifactTarget == "" || namePattern.MatchString(j.ArtifactTarget)) && namePattern.MatchString(j.Kind) && namePattern.MatchString(j.ID) && repoPattern.MatchString(j.Repository) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.WorkflowSHA) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.SourceSHA) && regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`).MatchString(j.RequestID) && strings.HasPrefix(j.WorkflowRef, j.Repository+"/.github/workflows/sluicework-build.yml@refs/heads/") && !strings.ContainsAny(j.WorkflowRef, "\r\n\x00") && !strings.Contains(j.WorkflowRef, "..") && j.Policy.Validate() == nil
 }
 func approvedPackage(p Package) bool { return approvedPackageFor(p, "linux-arm64") }
 func approvedPackageFor(p Package, platform string) bool {
@@ -138,6 +171,9 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		if e != nil {
 			return Allocation{}, ErrUnavailable
 		}
+		if c.now().Before(state.ImageCooldowns[image.ID]) {
+			return Allocation{}, ErrImageCooldown
+		}
 		identity := c.BackendID + ":" + j.ID
 		if j.CapacityAttempt > 0 {
 			identity += fmt.Sprintf(":capacity-%d", j.CapacityAttempt)
@@ -145,7 +181,14 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		digest := sha256.Sum256([]byte(identity))
 		token := hex.EncodeToString(digest[:])
 		now := c.now()
-		spec := LaunchSpec{ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
+		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
+		if c.Infrastructure.HookDiagnosticsDelivery != nil && profile.ID == ContainerProfile {
+			if j.Policy.RuntimeMinutes > 55 {
+				return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
+			}
+			config := *c.Infrastructure.HookDiagnosticsDelivery
+			spec.HookDelivery = &config
+		}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
 		a.Spec.RegistrationScope = c.Infrastructure.RegistrationScope
 		if state.Allocations == nil {
@@ -172,6 +215,12 @@ func (c *Controller) update(ctx context.Context, a Allocation) error {
 			return ErrConflict
 		}
 		s.Allocations[a.Spec.Job.ID] = a
+		if a.InstanceID != "" && a.Spec.HookDiagnosticsConsole && (a.State == "booting" || a.State == "ready" || s.DiagnosticPolls[a.InstanceID].AllocationID == a.Spec.Job.ID) {
+			if c.prepareDiagnostic(&s, &a) {
+				a.DiagnosticsScheduled = true
+				s.Allocations[a.Spec.Job.ID] = a
+			}
+		}
 		if e = c.Store.Save(ctx, &s); errors.Is(e, ErrConflict) {
 			continue
 		}
@@ -289,6 +338,31 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			return a.Public(), false, e
 		}
 	}
+	// Optional credentials are created and saved before the immutable launch
+	// intent. Setup failure disables this delivery attempt, never the worker.
+	if a.State == "registered" && a.Spec.HookDelivery != nil && !a.HookGrantPrepared {
+		a.HookGrantPrepared = true
+		if issuer, ok := c.Cloud.(interface {
+			PrepareHookGrant(context.Context, LaunchSpec) (*HookGrant, error)
+		}); ok {
+			setup, cancel := context.WithTimeout(ctx, 2*time.Second)
+			grant, err := issuer.PrepareHookGrant(setup, a.Spec)
+			cancel()
+			if err == nil && grant != nil && grant.Valid(a.Spec) {
+				a.Spec.HookGrant = grant
+			}
+		}
+		if err := c.update(ctx, a); err != nil {
+			return a.Public(), false, err
+		}
+		if c.PrivateHookGrantLog != nil {
+			status := "unavailable"
+			if a.Spec.HookGrant != nil {
+				status = "prepared"
+			}
+			c.PrivateHookGrantLog(HookGrantStatus{AllocationID: a.Spec.ClientToken, Status: status})
+		}
+	}
 	if c.inventoryBlocked && (a.State == "registered" || a.State == "launching") {
 		return a.Public(), false, ErrUncertain
 	}
@@ -326,7 +400,10 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			return a.Public(), false, e
 		}
 	}
-	if a.State == "rejected" || a.State == "terminating" || a.State == "terminated" {
+	if a.State == "terminated" {
+		return a.Public(), false, terminatedStartupError(a)
+	}
+	if a.State == "rejected" || a.State == "terminating" {
 		return a.Public(), false, ErrUnavailable
 	}
 	if a.InstanceID == "" {
@@ -340,12 +417,15 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		return a.Public(), false, errors.New("Spot instance ownership could not be authenticated")
 	}
 	if instance.State == "terminated" {
-		a.State = "terminated"
-		a.EndReason = instance.Reason
-		_ = c.update(ctx, a)
-		return a.Public(), false, ErrUnavailable
+		a = observeTermination(a, instance, c.now())
+		if e = c.update(ctx, a); e != nil {
+			return a.Public(), false, e
+		}
+		return a.Public(), false, terminatedStartupError(a)
 	}
 	if c.now().After(a.Created.Add(time.Duration(j.Policy.StartupMinutes)*time.Minute)) && a.State != "ready" {
+		// A runner that stays offline may be blocked by infrastructure or network
+		// failure. Retire it, but do not blame the AMI without guest-side evidence.
 		return a.Public(), false, ErrUnavailable
 	}
 	if instance.State != "running" {
@@ -399,6 +479,7 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 		if !v.Owned || v.ID != a.InstanceID {
 			return false, errors.New("refusing to terminate an unowned instance")
 		}
+		c.scheduleDiagnostics(ctx, &a)
 		if v.State != "terminated" {
 			a.State = "terminating"
 			if e = c.update(ctx, a); e != nil {
@@ -415,6 +496,7 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 			return false, e
 		}
 	}
+	c.scheduleDiagnostics(ctx, &a)
 	if a.State == "registering" || a.State == "registration-unknown" {
 		runner, found, e := c.Runners.Find(ctx, a.Spec.Job.Repository, a.Spec.Name)
 		if e != nil {
@@ -500,6 +582,9 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			continue
 		}
 		if !c.now().Before(a.Spec.Expires) && a.InstanceID != "" && a.State != "terminated" {
+			c.mu.Lock()
+			c.scheduleDiagnostics(ctx, &a)
+			c.mu.Unlock()
 			// Retain the receipt until the queue has observed the worker result. Killing
 			// a VM must never erase evidence needed to distinguish an interruption.
 			if err := c.Cloud.Terminate(ctx, a.InstanceID); err != nil {
@@ -548,8 +633,7 @@ func (c *Controller) Observe(ctx context.Context, id string) (PublicAllocation, 
 			return a.Public(), true, errors.New("Spot instance ownership changed")
 		}
 		if v.State == "terminated" {
-			a.State = "terminated"
-			a.EndReason = v.Reason
+			a = observeTermination(a, v, c.now())
 			if e = c.update(ctx, a); e != nil {
 				return a.Public(), true, e
 			}
@@ -569,4 +653,47 @@ func (c *Controller) Observe(ctx context.Context, id string) (PublicAllocation, 
 	}
 
 	return a.Public(), true, nil
+}
+
+// RecordStartupFailure persists an AMI-wide cooldown before its failed allocation
+// is retired. Existing allocations remain observable; only new launches wait.
+// The key comes from the original immutable spec, never current configuration.
+func (c *Controller) RecordStartupFailure(ctx context.Context, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for tries := 0; tries < 8; tries++ {
+		state, err := c.Store.Load(ctx)
+		if err != nil {
+			return err
+		}
+		allocation, found := state.Allocations[id]
+		if !found || allocation.StartupFailed || !errors.Is(terminatedStartupError(allocation), ErrStartupFailed) {
+			return nil
+		}
+		now := c.now()
+		for image, until := range state.ImageCooldowns {
+			if !now.Before(until) {
+				delete(state.ImageCooldowns, image)
+			}
+		}
+		if state.ImageCooldowns == nil {
+			state.ImageCooldowns = map[string]time.Time{}
+		}
+		image := allocation.Spec.ImageID
+		if len(state.ImageCooldowns) >= 64 && state.ImageCooldowns[image].IsZero() {
+			return errors.New("runner image cooldown inventory exceeds its bound")
+		}
+		until := now.Add(ImageStartupCooldown)
+		if until.After(state.ImageCooldowns[image]) {
+			state.ImageCooldowns[image] = until
+		}
+		allocation.StartupFailed = true
+		state.Allocations[id] = allocation
+		if err = c.Store.Save(ctx, &state); errors.Is(err, ErrConflict) {
+			continue
+		} else {
+			return err
+		}
+	}
+	return ErrConflict
 }

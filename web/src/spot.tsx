@@ -13,6 +13,7 @@ type Settings = {
   repositories: Record<string, string>
 }
 type Profile = {
+  containerModes?: string
   capability?: string
   imageVersion?: string
 	platform?: string
@@ -44,6 +45,7 @@ type Fleet = {
       state: string
       instanceType: string
       profile?: string
+      containerModes?: string
       capability?: string
       dockerVersion?: string
       imageVersion?: string
@@ -182,7 +184,7 @@ export function SpotRunners() {
             </div>
             <h3>Repository profiles</h3>
             <p>
-              Standard profiles have 2 CPUs and 4 GiB RAM. Choose ARM64 or x86-64 to match the execution platform; trusted dispatcher build-kind overrides take precedence. Docker requires a reviewed image and workflow capability opt-in; job containers and services are not supported. All profiles share the same capacity cap. Profile selection applies to future requests.
+              Standard profiles have 2 CPUs and 4 GiB RAM. Choose ARM64 or x86-64 to match the execution platform; trusted dispatcher build-kind overrides take precedence. Docker requires a reviewed image and workflow capability opt-in. The experimental Actions container profile needs a separate image, explicit mode grants and live qualification. All profiles share the same capacity cap. Profile selection applies to future requests.
             </p>
             {data.repositories.map((repo) => (
               <Field key={repo} label={repo}>
@@ -198,7 +200,7 @@ export function SpotRunners() {
                   <option value="">Skip Spot</option>
                   {data.profiles.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.platform || 'linux-arm64'}{p.capability ? ' · Docker shell steps (isolated job)' : ''} · {p.instanceType} · {p.cpus} CPU · {p.memoryMiB / 1024} GiB · compute ceiling $
+                      {p.platform || 'linux-arm64'}{p.containerModes ? ' · Experimental Actions containers' : p.capability ? ' · Docker shell steps (isolated job)' : ''} · {p.instanceType} · {p.cpus} CPU · {p.memoryMiB / 1024} GiB · compute ceiling $
                       {p.maxPrice}/hour
                     </option>
                   ))}
@@ -217,7 +219,7 @@ export function SpotRunners() {
             <ul>
               {data.health.allocations.map((a) => (
                 <li key={a.id}>
-                  {a.platform || 'linux-arm64'} · {a.profile || a.instanceType}{a.capability ? ` · ${a.capability} · Docker ${a.dockerVersion || 'pending'}` : ''} · {a.instanceType} · {a.state} · {a.instanceId || 'starting'} · expires{' '}
+                  {a.platform || 'linux-arm64'} · {a.profile || a.instanceType}{a.capability ? ` · ${a.capability} · Docker ${a.dockerVersion || 'pending'}` : ''}{a.containerModes ? ` · ${a.containerModes}` : ''} · {a.instanceType} · {a.state} · {a.instanceId || 'starting'} · expires{' '}
                   {new Date(a.expires).toLocaleTimeString()}
                 </li>
               ))}

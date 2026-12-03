@@ -67,6 +67,7 @@ configuration pins execution architecture independently of artifact target. See 
 [native Spot trial guide](examples/native-spot/README.md).
 Opt-in Docker shell builds use a separately reviewed image and isolated job
 identity; see [Docker Spot setup and qualification](docs/spot-docker.md).
+The separate [experimental Actions-container follow-up](docs/spot-actions-containers.md) requires its own reviewed image and per-mode Spot qualification.
 
 Use Go 1.26.11 (or a newer fully patched Go release) and Node.js 22 or newer with npm. CI and default installer/Lambda builds select the reviewed compiler version from `go.mod`. Go 1.26 preserves macOS 12 support; [Go 1.27-built binaries require macOS 13](https://go.dev/doc/go1.26#darwin), so retain the default release toolchain when targeting macOS 12. Build the console first so Go can embed its production assets. The installer packaging script also builds the console when run on its own.
 

@@ -1,0 +1,71 @@
+# Merge into the EXISTING authenticated workflow_dispatch single-job worker.
+# Retain all request/repository/workflow/source guards and completion policy.
+# Grant only docker-job-v1 + docker-action-v1 for build kind container-smoke.
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ${{ fromJSON(inputs.host == 'local' && format('["self-hosted","Linux","X64","{0}"]', inputs.machine_label) || '["ubuntu-24.04"]') }}
+    timeout-minutes: 20
+    container:
+      image: REVIEWED_JOB_IMAGE
+REVIEWED_JOB_CREDENTIALS
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      EXECUTION_PLATFORM: ${{ inputs.local_platform }}
+      ARTIFACT_TARGET: ${{ inputs.artifact_target }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Verify preinstalled tools and placement
+        shell: sh
+        run: |
+          for tool in gcc readelf git node curl tar gzip grep ldd uname sh; do command -v "$tool" >/dev/null; done
+          node -e 'if(Number(process.versions.node.split(".")[0])<22)process.exit(1)'
+          node scripts/sluicework/priority/execution.mjs "$EXECUTION_PLATFORM"
+      - name: Register the last post-job verifier
+        uses: ./examples/actions-container-spot/smoke/post-check
+      - name: Build and execute native output
+        shell: sh
+        run: |
+          mkdir -p dist
+          gcc -O2 -Wall -Werror examples/docker-spot/main.c -o dist/bootstrap
+          readelf -h dist/bootstrap | grep -q 'Advanced Micro Devices X86-64'
+          ldd dist/bootstrap
+          ./dist/bootstrap
+          sh examples/actions-container-spot/isolation.sh
+      - uses: ./examples/actions-container-spot/smoke/dockerfile-action
+        id: dockerfile
+        with:
+          message: dockerfile-success
+      - uses: ./examples/actions-container-spot/smoke/image-action
+        id: image
+        with:
+          message: image-success
+      - uses: ./examples/actions-container-spot/smoke/dockerfile-action
+        id: expected_failure
+        continue-on-error: true
+        with:
+          message: dockerfile-failure
+          fail: 'true'
+      - name: Verify main outputs and nonzero exit propagation
+        env:
+          DOCKERFILE_RESULT: ${{ steps.dockerfile.outputs.result }}
+          IMAGE_RESULT: ${{ steps.image.outputs.result }}
+          FAILURE_OUTCOME: ${{ steps.expected_failure.outcome }}
+        run: |
+          test "$DOCKERFILE_RESULT" = dockerfile-success
+          test "$IMAGE_RESULT" = image-success
+          test "$FAILURE_OUTCOME" = failure
+      - name: Bundle verified native output
+        run: node scripts/sluicework/priority/bundle.mjs create sluicework-smoke-bundle
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sluicework-${{ inputs.build_kind }}-Linux-X64
+          path: sluicework-smoke-bundle/
+          if-no-files-found: error
+# Docker post entries run after upload; the registered post verifier runs AFTER
+# them. Completion must wait for final worker success, then authenticate the
+# selected worker/source/ZIP digest/native target and execute the exact artifact.

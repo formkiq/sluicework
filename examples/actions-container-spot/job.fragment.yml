@@ -1,0 +1,41 @@
+# Merge into an existing authenticated single-job worker; retain its guards.
+# Grant docker-job-v1 in trusted config + reviewed default-branch manifest.
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ${{ fromJSON(inputs.host == 'local' && format('["self-hosted","Linux","X64","{0}"]', inputs.machine_label) || '["ubuntu-24.04"]') }}
+    timeout-minutes: 30
+    container:
+      image: ${{ vars.SLUICEWORK_AL2023_IMAGE }}
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      EXECUTION_PLATFORM: ${{ inputs.local_platform }}
+      ARTIFACT_TARGET: ${{ inputs.artifact_target }}
+    steps:
+      - name: Prepare synthetic build dependencies
+        run: dnf install -y gcc binutils git tar gzip nodejs22 curl
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Verify native placement and build runtime artifact
+        shell: sh
+        run: |
+          node scripts/sluicework/priority/execution.mjs "$EXECUTION_PLATFORM"
+          mkdir -p dist
+          gcc -O2 -Wall -Werror examples/docker-spot/main.c -o dist/bootstrap
+          test "$(uname -m)" = x86_64
+          readelf -h dist/bootstrap | grep -q 'Advanced Micro Devices X86-64'
+          ldd dist/bootstrap
+          ./dist/bootstrap
+          sh examples/actions-container-spot/isolation.sh
+      - name: Bundle verified native output
+        run: node scripts/sluicework/priority/bundle.mjs create sluicework-container-bundle
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sluicework-${{ inputs.build_kind }}-Linux-X64
+          path: sluicework-container-bundle/
+          if-no-files-found: error
+# Hosted completion must verify and execute the exact bundle in a fresh pinned
+# target-runtime container before any existing protected deployment job.

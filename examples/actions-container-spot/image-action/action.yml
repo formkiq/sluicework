@@ -1,0 +1,17 @@
+name: Synthetic pinned image action
+inputs:
+  message:
+    default: synthetic fixture
+  fail:
+    default: 'false'
+outputs:
+  result:
+    description: Exact input returned through the step-state file
+runs:
+  using: docker
+  # Build the sibling Dockerfile action image and replace this with its digest.
+  image: docker://example.invalid/container-fixture@sha256:REVIEWED_IMAGE_DIGEST
+  args:
+    - ${{ inputs.message }}
+    - ${{ inputs.fail }}
+  post-entrypoint: /post.sh

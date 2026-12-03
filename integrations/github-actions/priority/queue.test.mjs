@@ -353,3 +353,18 @@ test('Docker completion binds capability/profile on both Spot and hosted fallbac
     await assert.rejects(f.resolve(), /capability/)
   }
 })
+
+test('container handoff requires each manifest capability on Spot and same-architecture hosted fallback', async () => {
+  for (const cloud of [false, true]) {
+    const f = fixture({ execution: true, cloud })
+    Object.assign(f.request.policy.execution, { spotProfile: 'x64-actions-containers', capability: 'docker-shell-v1', containerCapabilities: ['docker-job-v1', 'docker-action-v1'] })
+    f.request.policy.spot.profile = 'x64-actions-containers'
+    f.selectedPolicy.capabilities = ['docker-shell-v1', 'docker-job-v1', 'docker-action-v1']
+    f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
+    const result = await f.resolve()
+    assert.deepEqual(result.receipt.execution.containerCapabilities, ['docker-job-v1', 'docker-action-v1'])
+    assert.equal(result.receipt.child.artifactTarget, 'x86_64-unknown-linux-musl')
+    f.selectedPolicy.capabilities = ['docker-shell-v1', 'docker-job-v1']
+    await assert.rejects(f.resolve(), /container capability/)
+  }
+})

@@ -240,7 +240,11 @@ export async function resolveQueuedCompletion(
   const execution = r.policy?.execution
   if (execution) {
     requireThat(policy.executionContract === 1 && ['linux-x64', 'linux-arm64'].includes(execution.platform), 'Unsupported execution contract')
-    if (execution.capability || execution.spotProfile === 'x64-docker') requireThat(execution.capability === 'docker-shell-v1' && execution.platform === 'linux-x64' && execution.spotProfile === 'x64-docker' && policy.capabilities?.includes(execution.capability), 'Unsupported or unapproved runner capability')
+    if (execution.capability || ['x64-docker', 'x64-actions-containers'].includes(execution.spotProfile)) requireThat(execution.capability === 'docker-shell-v1' && execution.platform === 'linux-x64' && ['x64-docker', 'x64-actions-containers'].includes(execution.spotProfile) && policy.capabilities?.includes(execution.capability), 'Unsupported or unapproved runner capability')
+    const modes = execution.containerCapabilities || []
+    const allowedModes = ['docker-job-v1', 'docker-service-v1', 'docker-action-v1']
+    requireThat(Array.isArray(modes) && new Set(modes).size === modes.length && modes.every(mode => allowedModes.includes(mode) && policy.capabilities?.includes(mode)), 'Unapproved container capability')
+    requireThat(execution.spotProfile === 'x64-actions-containers' ? modes.length > 0 && execution.capability === 'docker-shell-v1' : modes.length === 0, 'Container profile differs from accepted capabilities')
     requireThat(!execution.artifactTarget || /^[\w.-]{1,100}$/.test(execution.artifactTarget), 'Invalid artifact target')
     if (r.attempt) requireThat(r.attempt.target.platform === execution.platform, 'Selected runner differs from accepted platform')
     if (r.policy.spot) requireThat(r.policy.spot.platform === execution.platform && r.policy.spot.profile === execution.spotProfile, 'Spot policy differs from accepted platform/profile')
@@ -276,7 +280,7 @@ export async function resolveQueuedCompletion(
     baseSha: '',
     child: null,
   }
-  if (execution) receipt.execution = { platform: execution.platform, artifactTarget: execution.artifactTarget || '', ...(execution.capability ? { capability: execution.capability, runnerProfile: execution.spotProfile } : {}) }
+  if (execution) receipt.execution = { platform: execution.platform, artifactTarget: execution.artifactTarget || '', ...(execution.capability ? { capability: execution.capability, runnerProfile: execution.spotProfile, ...(execution.containerCapabilities?.length ? { containerCapabilities: execution.containerCapabilities } : {}) } : {}) }
   // Request PR metadata is proven by the App, then rechecked against the API.
   let prNumber = 0,
     baseSha = ''

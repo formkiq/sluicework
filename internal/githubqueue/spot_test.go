@@ -10,13 +10,18 @@ import (
 )
 
 type fakeFleet struct {
-	startupFailure bool
-	alloc          map[string]spot.PublicAllocation
-	jobs           []spot.Job
-	ready          bool
-	disabled       bool
-	noCapacity     bool
-	retired        []string
+	startupFailure           bool
+	imageUnavailable         bool
+	startupUnavailableReason string
+	startupFailuresRecorded  int
+	imageCooldown            bool
+	retirePending            bool
+	alloc                    map[string]spot.PublicAllocation
+	jobs                     []spot.Job
+	ready                    bool
+	disabled                 bool
+	noCapacity               bool
+	retired                  []string
 }
 
 func (f *fakeFleet) Refresh(context.Context) error   { return nil }
@@ -31,14 +36,27 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 	if a, ok := f.alloc[j.ID]; ok {
 		return a, f.ready, nil
 	}
+	if f.imageCooldown {
+		return spot.PublicAllocation{}, false, spot.ErrImageCooldown
+	}
+	if f.imageUnavailable {
+		return spot.PublicAllocation{}, false, spot.ErrUnavailable
+	}
 	if len(f.alloc) >= 3 {
 		return spot.PublicAllocation{}, false, spot.ErrCapacity
 	}
-	a := spot.PublicAllocation{Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
+	a := spot.PublicAllocation{ContainerModes: j.ContainerModes, Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
 	f.alloc[j.ID] = a
 	f.jobs = append(f.jobs, j)
-	if f.startupFailure {
+	if f.startupUnavailableReason != "" {
+		a.State, a.EndReason = "terminated", f.startupUnavailableReason
+		f.alloc[j.ID] = a
 		return a, false, spot.ErrUnavailable
+	}
+	if f.startupFailure {
+		a.State, a.EndReason = "terminated", "Client.InstanceInitiatedShutdown"
+		f.alloc[j.ID] = a
+		return a, false, spot.ErrStartupFailed
 	}
 	if f.noCapacity {
 		a.State = "rejected"
@@ -48,12 +66,19 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 	}
 	return a, f.ready, nil
 }
+func (f *fakeFleet) RecordStartupFailure(context.Context, string) error {
+	f.startupFailuresRecorded++
+	return nil
+}
 func (f *fakeFleet) Allocation(_ context.Context, id string) (spot.PublicAllocation, bool, error) {
 	a, ok := f.alloc[id]
 	return a, ok, nil
 }
 func (f *fakeFleet) Retire(_ context.Context, id string) (bool, error) {
 	f.retired = append(f.retired, id)
+	if f.retirePending {
+		return false, nil
+	}
 	delete(f.alloc, id)
 	return true, nil
 }

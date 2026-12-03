@@ -1,0 +1,33 @@
+# Copy to the PRIVATE trial repository only after reviewing its default-branch
+# manifest, coordinator policy and existing authenticated worker/completion flow.
+name: Container smoke
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+  checks: write
+jobs:
+  queue:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22'
+      - name: Enqueue through the existing App dispatcher
+        id: enqueue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLUICEWORK_ROUTING: ${{ vars.SLUICEWORK_ROUTING }}
+          BUILD_KIND: container-smoke
+        run: node scripts/sluicework/priority/enqueue.mjs
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: sluicework-request-${{ github.run_attempt }}
+          path: ${{ steps.enqueue.outputs.handoff_path }}
+          retention-days: 1
+# This hosted job exits after enqueue; no hosted runner waits for Spot capacity.

@@ -68,11 +68,60 @@ func initialize(ctx context.Context) (*githubqueue.Engine, error) {
 	}
 	return engine, nil
 }
+
+func initializeCollector(ctx context.Context) (func(context.Context), error) {
+	var cfg githubqueue.Config
+	if err := json.Unmarshal([]byte(os.Getenv("QUEUE_CONFIG")), &cfg); err != nil {
+		return nil, errors.New("invalid collector configuration")
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if cfg.Spot == nil {
+		return func(context.Context) {}, nil
+	}
+	cloud, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, errors.New("cannot load diagnostic execution identity")
+	}
+	if os.Getenv("QUEUE_TABLE") == "" {
+		return nil, errors.New("configure collector state table")
+	}
+	runnerAWS := cloud.Copy()
+	runnerAWS.Region = cfg.Spot.Region
+	approved := []string{}
+	for _, repo := range cfg.Repositories {
+		approved = append(approved, repo.Name)
+	}
+	collector, err := awsspot.NewHookDiagnosticsCollector(ctx, *cfg.Spot, cfg.BackendID, approved, runnerAWS, &awsspot.DynamoStore{Client: dynamodb.NewFromConfig(cloud), Table: os.Getenv("QUEUE_TABLE"), BackendID: cfg.BackendID})
+	if err != nil {
+		return nil, err
+	}
+	return collector.RunDiagnostics, nil
+}
+
 func main() {
 	var engine *githubqueue.Engine
+	var collector func(context.Context)
 	var refreshed time.Time
 	var gate clockGate
 	lambda.Start(func(ctx context.Context, event json.RawMessage) error {
+		// Selected by protected function configuration, never event input.
+		if os.Getenv("SLUICEWORK_HOOK_DIAGNOSTICS_ONLY") == "1" {
+			if err := validateDiagnosticWake(event, os.Getenv("QUEUE_TABLE")); err != nil {
+				return err
+			}
+			if collector == nil || time.Since(refreshed) > 15*time.Minute {
+				var err error
+				collector, err = initializeCollector(ctx)
+				if err != nil {
+					return err
+				}
+				refreshed = time.Now()
+			}
+			collector(ctx)
+			return nil
+		}
 		return gate.run(event, time.Now(), func() error {
 			if engine == nil || time.Since(refreshed) > 15*time.Minute {
 				var err error

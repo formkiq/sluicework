@@ -36,7 +36,7 @@ Run `go test -race -buildvcs=false ./...` and `go vet -buildvcs=false ./...`.
 Check dependencies and the selected compiler's standard library with
 `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...`.
 Run the Node suites with `node --test integrations/github-actions/*.test.mjs
-integrations/github-actions/priority/*.test.mjs` on one command line. Use
+integrations/github-actions/priority/*.test.mjs internal/awsspot/containers/*.test.mjs` on one command line. Use
 `python3 -B -m unittest discover -s packaging/macos/tests -p 'test_*.py'`
 and the equivalent `packaging/linux/tests` command for installer helpers.
 The console build includes TypeScript checks. Native Linux isolation/systemd

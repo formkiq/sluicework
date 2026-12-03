@@ -50,6 +50,8 @@ func peerFixture(t *testing.T) (*Peer, *mockRepository, *RequestFile) {
 	m := &mockRepository{}
 	m.call = func(method, path string, body any) (any, error) {
 		switch {
+		case strings.Contains(path, "/actions/runs?per_page="):
+			return map[string]any{"total_count": 0, "workflow_runs": []any{}}, nil
 		case strings.Contains(path, "check_name=Sluicework+dispatcher"):
 			return map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 9, "name": "Sluicework dispatcher", "head_sha": sha, "external_id": "sluicework-dispatcher:test", "app": map[string]int{"id": 55}, "output": map[string]string{"text": fmt.Sprintf(`{"at":%q}`, now.Format(time.RFC3339))}}}}, nil
 		case strings.Contains(path, "/contents/.github/sluicework.json"):

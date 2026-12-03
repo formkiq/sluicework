@@ -1,0 +1,7 @@
+name: Verify smoke action posts after ordinary steps
+description: Fail final worker success unless all Docker post markers exist
+runs:
+  using: node24
+  main: main.mjs
+  post: verify.mjs
+  post-if: always()

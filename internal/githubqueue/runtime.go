@@ -58,6 +58,26 @@ func (e *Engine) Run(ctx context.Context, interval time.Duration, report func(er
 	if interval < 15*time.Second || interval > time.Minute {
 		return errors.New("dispatcher poll interval must be 15–60 seconds")
 	}
+	// Always-on servers use a separate worker with the process context, never
+	// the queue tick/termination deadline. Join it before closing fleet storage.
+	if collector, ok := e.Fleet.(interface{ CaptureDiagnostics(context.Context) }); ok {
+		diagnosticCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			timer := time.NewTicker(2 * time.Second)
+			defer timer.Stop()
+			for {
+				collector.CaptureDiagnostics(diagnosticCtx)
+				select {
+				case <-diagnosticCtx.Done():
+					return
+				case <-timer.C:
+				}
+			}
+		}()
+		defer func() { stop(); <-done }()
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

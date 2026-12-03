@@ -167,6 +167,11 @@ func TestUbuntuBootstrapPrivilegesAndMetadataFirewall(t *testing.T) {
 // This uses synthetic credentials and a fake worker in a disposable container.
 // It exercises the actual setuid trampoline and kernel permissions, not mocks.
 func TestUbuntuBootstrapWorkerCredentialIsolation(t *testing.T) {
+	for _, profile := range []string{"x64-docker", spot.ContainerProfile} {
+		t.Run(profile, func(t *testing.T) { testWorkerCredentialIsolation(t, profile) })
+	}
+}
+func testWorkerCredentialIsolation(t *testing.T, profile string) {
 	if os.Getenv("SLUICEWORK_TEST_SPOT_BOOTSTRAP") != "1" {
 		t.Skip("requires disposable Linux Docker host")
 	}
@@ -176,11 +181,22 @@ func TestUbuntuBootstrapWorkerCredentialIsolation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if dest == "worker-launch.c" {
+			p, _ := spot.LookupProfile(profile)
+			assets, e := runtimeAssets(p)
+			if e != nil {
+				t.Fatal(e)
+			}
+			data = assets["worker-launch.c"]
+		}
+		if dest == "worker-boundary-probe.py" {
+			data = []byte(strings.Replace(string(data), "assert os.environ['DOCKER_HOST']", "assert os.environ['SLUICEWORK_RUNNER_PROFILE']=='"+profile+"'\nassert os.environ['DOCKER_HOST']", 1))
+		}
 		if err = os.WriteFile(filepath.Join(dir, dest), data, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	image := "sluicework-worker-boundary-test:" + strconv.Itoa(os.Getpid())
+	image := "sluicework-worker-boundary-test:" + profile + "-" + strconv.Itoa(os.Getpid())
 	if out, err := exec.Command("docker", "build", "--tag", image, dir).CombinedOutput(); err != nil {
 		t.Fatalf("build isolation fixture: %v\n%s", err, out)
 	}

@@ -16,6 +16,8 @@ var ErrDisabled = errors.New("Spot runner admission is paused")
 var ErrUncertain = errors.New("Spot launch outcome is not confirmed; reservation retained")
 
 type Job struct {
+	ContainerModes  string `json:"containerModes,omitempty"`
+	ServiceNames    string `json:"serviceNames,omitempty"`
 	Capability      string `json:"capability,omitempty"`
 	CapacityAttempt int    `json:"capacityAttempt,omitempty"`
 	Platform        string `json:"platform,omitempty"`
@@ -38,36 +40,47 @@ type Package struct {
 // especially ClientToken and SubnetID: EC2 idempotency is scoped to its AZ.
 // JIT is a one-job secret and must never be included in receipts or admin output.
 type LaunchSpec struct {
-	ImageVersion      string    `json:"imageVersion,omitempty"`
-	ImageOwnerID      string    `json:"imageOwnerId,omitempty"`
-	RegistrationScope string    `json:"registrationScope,omitempty"`
-	RootDeviceName    string    `json:"rootDeviceName"`
-	ClientToken       string    `json:"clientToken"`
-	Name              string    `json:"name"`
-	Label             string    `json:"label"`
-	BackendID         string    `json:"backendId"`
-	Job               Job       `json:"job"`
-	Profile           Profile   `json:"profile"`
-	ImageID           string    `json:"imageId"`
-	SubnetID          string    `json:"subnetId"`
-	SecurityGroupID   string    `json:"securityGroupId"`
-	VolumeGiB         int       `json:"volumeGiB"`
-	Expires           time.Time `json:"expires"`
-	Package           Package   `json:"package"`
-	JIT               string    `json:"jit"`
+	HookDelivery           *HookDeliveryConfig `json:"hookDelivery,omitempty"`
+	HookGrant              *HookGrant          `json:"hookGrant,omitempty"`
+	HookDiagnosticsConsole bool                `json:"hookDiagnosticsConsole,omitempty"`
+	ImageVersion           string              `json:"imageVersion,omitempty"`
+	ImageOwnerID           string              `json:"imageOwnerId,omitempty"`
+	RegistrationScope      string              `json:"registrationScope,omitempty"`
+	RootDeviceName         string              `json:"rootDeviceName"`
+	ClientToken            string              `json:"clientToken"`
+	Name                   string              `json:"name"`
+	Label                  string              `json:"label"`
+	BackendID              string              `json:"backendId"`
+	Job                    Job                 `json:"job"`
+	Profile                Profile             `json:"profile"`
+	ImageID                string              `json:"imageId"`
+	SubnetID               string              `json:"subnetId"`
+	SecurityGroupID        string              `json:"securityGroupId"`
+	VolumeGiB              int                 `json:"volumeGiB"`
+	Expires                time.Time           `json:"expires"`
+	Package                Package             `json:"package"`
+	JIT                    string              `json:"jit"`
 }
 type Allocation struct {
-	Spec            LaunchSpec `json:"spec"`
-	State           string     `json:"state"`
-	Created         time.Time  `json:"created"`
-	RunnerID        int64      `json:"runnerId,omitempty"`
-	InstanceID      string     `json:"instanceId,omitempty"`
-	LaunchUncertain bool       `json:"launchUncertain,omitempty"`
-	EndReason       string     `json:"endReason,omitempty"`
+	HookGrantPrepared    bool `json:"hookGrantPrepared,omitempty"`
+	DiagnosticsScheduled bool `json:"diagnosticsScheduled,omitempty"`
+	// StartupFailureConfirmed is private evidence from an authenticated EC2
+	// observation while booting, separate from whether cooldown was recorded.
+	StartupFailureConfirmed bool       `json:"startupFailureConfirmed,omitempty"`
+	StartupFailed           bool       `json:"startupFailed,omitempty"`
+	Spec                    LaunchSpec `json:"spec"`
+	State                   string     `json:"state"`
+	Created                 time.Time  `json:"created"`
+	RunnerID                int64      `json:"runnerId,omitempty"`
+	InstanceID              string     `json:"instanceId,omitempty"`
+	LaunchUncertain         bool       `json:"launchUncertain,omitempty"`
+	EndReason               string     `json:"endReason,omitempty"`
 }
 type State struct {
-	Version     int64                 `json:"version"`
-	Allocations map[string]Allocation `json:"allocations"`
+	DiagnosticPolls map[string]DiagnosticPoll `json:"diagnosticPolls,omitempty"`
+	ImageCooldowns  map[string]time.Time      `json:"imageCooldowns,omitempty"`
+	Version         int64                     `json:"version"`
+	Allocations     map[string]Allocation     `json:"allocations"`
 }
 
 // Store atomically saves the whole bounded fleet, so concurrent admissions
@@ -77,24 +90,25 @@ type Store interface {
 	Save(context.Context, *State) error
 }
 type PublicAllocation struct {
-	DockerVersion string    `json:"dockerVersion,omitempty"`
-	Capability    string    `json:"capability,omitempty"`
-	ImageVersion  string    `json:"imageVersion,omitempty"`
-	Platform      string    `json:"platform"`
-	ID            string    `json:"id"`
-	State         string    `json:"state"`
-	Profile       string    `json:"profile"`
-	InstanceType  string    `json:"instanceType"`
-	InstanceID    string    `json:"instanceId,omitempty"`
-	RunnerID      int64     `json:"runnerId,omitempty"`
-	Label         string    `json:"label"`
-	Created       time.Time `json:"created"`
-	Expires       time.Time `json:"expires"`
-	EndReason     string    `json:"endReason,omitempty"`
+	ContainerModes string    `json:"containerModes,omitempty"`
+	DockerVersion  string    `json:"dockerVersion,omitempty"`
+	Capability     string    `json:"capability,omitempty"`
+	ImageVersion   string    `json:"imageVersion,omitempty"`
+	Platform       string    `json:"platform"`
+	ID             string    `json:"id"`
+	State          string    `json:"state"`
+	Profile        string    `json:"profile"`
+	InstanceType   string    `json:"instanceType"`
+	InstanceID     string    `json:"instanceId,omitempty"`
+	RunnerID       int64     `json:"runnerId,omitempty"`
+	Label          string    `json:"label"`
+	Created        time.Time `json:"created"`
+	Expires        time.Time `json:"expires"`
+	EndReason      string    `json:"endReason,omitempty"`
 }
 
 func (a Allocation) Public() PublicAllocation {
-	return PublicAllocation{DockerVersion: a.Spec.Profile.DockerVersion, Capability: a.Spec.Profile.Capability, ImageVersion: a.Spec.ImageVersion, Platform: a.Spec.Profile.ExecutionPlatform(), ID: a.Spec.Job.ID, State: a.State, Profile: a.Spec.Profile.ID, InstanceType: a.Spec.Profile.InstanceType, InstanceID: a.InstanceID, RunnerID: a.RunnerID, Label: a.Spec.Label, Created: a.Created, Expires: a.Spec.Expires, EndReason: a.EndReason}
+	return PublicAllocation{ContainerModes: a.Spec.Job.ContainerModes, DockerVersion: a.Spec.Profile.DockerVersion, Capability: a.Spec.Profile.Capability, ImageVersion: a.Spec.ImageVersion, Platform: a.Spec.Profile.ExecutionPlatform(), ID: a.Spec.Job.ID, State: a.State, Profile: a.Spec.Profile.ID, InstanceType: a.Spec.Profile.InstanceType, InstanceID: a.InstanceID, RunnerID: a.RunnerID, Label: a.Spec.Label, Created: a.Created, Expires: a.Spec.Expires, EndReason: a.EndReason}
 }
 func (j Job) ExecutionPlatform() string {
 	if j.Platform != "" {
@@ -114,6 +128,19 @@ func cloneState(s State) State {
 
 // Validate rejects mutated persisted bootstrap inputs before an EC2 call.
 func (s LaunchSpec) Validate() error {
+	if s.HookDelivery != nil {
+		parts := strings.Split(s.HookDelivery.LogGroupARN, ":")
+		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || s.Profile.ID != ContainerProfile || s.Job.Policy.RuntimeMinutes > 55 {
+			return errors.New("invalid acknowledged hook delivery allocation")
+		}
+	}
+	if s.HookGrant != nil && (s.HookDelivery == nil || !s.HookGrant.Valid(s)) {
+		return errors.New("invalid private hook delivery grant")
+	}
+
+	if s.HookDiagnosticsConsole && s.Profile.ID != ContainerProfile {
+		return errors.New("hook console diagnostics require the Actions container profile")
+	}
 	if s.RegistrationScope != "" && s.RegistrationScope != "organization" && s.RegistrationScope != "repository" {
 		return errors.New("invalid persisted Spot registration scope")
 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"log"
 	"sluicework/internal/githubapp"
 	"sluicework/internal/spot"
 	"time"
@@ -94,7 +95,8 @@ func NewFleet(ctx context.Context, infra spot.Infrastructure, backend string, ap
 	if e != nil {
 		return nil, e
 	}
-	c := &spot.Controller{BackendID: backend, Infrastructure: infra, Approved: approved, Store: store, Cloud: &EC2Cloud{Client: ec2.NewFromConfig(awsConfig), BackendID: backend, AccountID: infra.AccountID}, Runners: registrations, Settings: spot.Defaults(backend)}
+	c := &spot.Controller{BackendID: backend, Infrastructure: infra, Approved: approved, Store: store, Cloud: &EC2Cloud{Client: ec2.NewFromConfig(awsConfig), BackendID: backend, AccountID: infra.AccountID, HookGrantIssuer: newHookGrantIssuer(awsConfig)}, Runners: registrations, Settings: spot.Defaults(backend)}
+	configurePrivateHookLogging(c)
 	if e = c.Validate(); e != nil {
 		return nil, e
 	}
@@ -194,3 +196,39 @@ func (f *Fleet) Heartbeat(ctx context.Context) error {
 	}
 	return f.Publish(ctx, f.HeartbeatSHA, f.AppID)
 }
+
+func (f *Fleet) RecordStartupFailure(ctx context.Context, id string) error {
+	return f.Controller.RecordStartupFailure(ctx, id)
+}
+
+func configurePrivateHookLogging(c *spot.Controller) {
+	c.PrivateHookGrantLog = func(v spot.HookGrantStatus) {
+		if data, err := json.Marshal(v); err == nil {
+			log.Printf("Sluicework private hook grant %s", data)
+		}
+	}
+	c.PrivateHookDeliveryLog = func(v spot.PrivateHookDelivery) {
+		if data, err := json.Marshal(v); err == nil {
+			log.Printf("Sluicework private hook delivery %s", data)
+		}
+	}
+	c.PrivateHookSnapshotLog = func(v spot.PrivateHookSnapshot) {
+		if data, err := json.Marshal(v); err == nil {
+			log.Printf("Sluicework private hook snapshot %s", data)
+		}
+	}
+	c.PrivateHookCaptureLog = func(status spot.PrivateHookCapture) {
+		encoded, err := json.Marshal(status)
+		if err == nil {
+			log.Printf("Sluicework private hook capture %s", encoded)
+		}
+	}
+	c.PrivateHookLog = func(record spot.PrivateHookDiagnostic) {
+		encoded, err := json.Marshal(record)
+		if err == nil {
+			log.Printf("Sluicework private hook diagnostic %s", encoded)
+		}
+	}
+}
+
+func (f *Fleet) CaptureDiagnostics(ctx context.Context) { f.Controller.CaptureDiagnostics(ctx) }

@@ -70,6 +70,36 @@
       "Default": "",
       "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
       "Description": "Optional reviewed account-owned x86-64 rootless Docker AMI. Blank preserves all existing runner permissions."
+    },
+    "ContainerImageId": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
+      "Description": "Optional experimental account-owned x86-64 Actions container image. Must be separately qualified; not interchangeable with the shell Docker image."
+    },
+    "HookDiagnosticsConsole": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Opt in to bounded private Actions hook console diagnostics for this fleet; requires matching trusted infrastructure configuration."
+    },
+    "HookDiagnosticsDelivery": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Opt in to acknowledged root-only hook delivery. No VM instance role; requires the reviewed Actions image and matching trusted configuration."
+    },
+    "HookDiagnosticsLogGroupArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "(^$|^arn:aws:logs:[a-z0-9-]+:[0-9]{12}:log-group:[A-Za-z0-9_./#-]{1,512}$)",
+      "Description": "Exact existing private log group ARN without :*. Retention and access remain owned by its existing stack."
     }
   },
   "Rules": {
@@ -113,6 +143,48 @@
             ]
           },
           "AssertDescription": "Existing mode requires VpcId and PublicSubnetA."
+        }
+      ]
+    },
+    "HookDeliveryHasDestinationAndImage": {
+      "RuleCondition": {
+        "Fn::Equals": [
+          {
+            "Ref": "HookDiagnosticsDelivery"
+          },
+          "true"
+        ]
+      },
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Not": [
+              {
+                "Fn::Equals": [
+                  {
+                    "Ref": "HookDiagnosticsLogGroupArn"
+                  },
+                  ""
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Supply the existing private log group ARN."
+        },
+        {
+          "Assert": {
+            "Fn::Not": [
+              {
+                "Fn::Equals": [
+                  {
+                    "Ref": "ContainerImageId"
+                  },
+                  ""
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Supply the matching reviewed Actions image."
         }
       ]
     }
@@ -211,7 +283,38 @@
         },
         {
           "Condition": "HasDockerImage"
+        },
+        {
+          "Condition": "HasContainerImage"
         }
+      ]
+    },
+    "HasContainerImage": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "ContainerImageId"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "HookConsoleEnabled": {
+      "Fn::Equals": [
+        {
+          "Ref": "HookDiagnosticsConsole"
+        },
+        "true"
+      ]
+    },
+    "HookDeliveryEnabled": {
+      "Fn::Equals": [
+        {
+          "Ref": "HookDiagnosticsDelivery"
+        },
+        "true"
       ]
     }
   },
@@ -532,6 +635,17 @@
                       "Ref": "AWS::NoValue"
                     }
                   ]
+                },
+                {
+                  "Fn::If": [
+                    "HasContainerImage",
+                    {
+                      "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}::image/${ContainerImageId}"
+                    },
+                    {
+                      "Ref": "AWS::NoValue"
+                    }
+                  ]
                 }
               ]
             },
@@ -700,6 +814,31 @@
                   ]
                 ]
               }
+            },
+            {
+              "Fn::If": [
+                "HookConsoleEnabled",
+                {
+                  "Sid": "ReadThisFleetHookConsoleOnly",
+                  "Effect": "Allow",
+                  "Action": [
+                    "ec2:GetConsoleOutput"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/*"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "ec2:ResourceTag/sluicework:backend": {
+                        "Ref": "BackendId"
+                      }
+                    }
+                  }
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
             }
           ]
         }
@@ -711,6 +850,86 @@
       "Properties": {
         "AWSServiceName": "spot.amazonaws.com",
         "Description": "EC2 Spot one-time instance service role"
+      }
+    },
+    "HookDeliveryWriterRole": {
+      "Type": "AWS::IAM::Role",
+      "Condition": "HookDeliveryEnabled",
+      "Properties": {
+        "MaxSessionDuration": 3600,
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Fn::Sub": "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${DispatcherRoleName}"
+                }
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "OnlyAllocationHookWrites",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "HookDeliveryDispatcherPermissions": {
+      "Type": "AWS::IAM::Policy",
+      "Condition": "HookDeliveryEnabled",
+      "Properties": {
+        "PolicyName": {
+          "Fn::Sub": "sluicework-hook-delivery-${BackendId}"
+        },
+        "Roles": [
+          {
+            "Ref": "DispatcherRoleName"
+          }
+        ],
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": [
+                "logs:CreateLogStream"
+              ],
+              "Resource": {
+                "Fn::Sub": "${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*"
+              }
+            },
+            {
+              "Effect": "Allow",
+              "Action": [
+                "sts:AssumeRole"
+              ],
+              "Resource": {
+                "Fn::GetAtt": [
+                  "HookDeliveryWriterRole",
+                  "Arn"
+                ]
+              }
+            }
+          ]
+        }
       }
     }
   },
@@ -797,6 +1016,21 @@
       "Condition": "HasDockerImage",
       "Value": {
         "Ref": "DockerImageId"
+      }
+    },
+    "ContainerImageId": {
+      "Condition": "HasContainerImage",
+      "Value": {
+        "Ref": "ContainerImageId"
+      }
+    },
+    "HookDeliveryRoleArn": {
+      "Condition": "HookDeliveryEnabled",
+      "Value": {
+        "Fn::GetAtt": [
+          "HookDeliveryWriterRole",
+          "Arn"
+        ]
       }
     }
   }

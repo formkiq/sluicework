@@ -1,0 +1,34 @@
+# Add to the existing authenticated single-job worker's steps, after checkout.
+# Grant docker-action-v1 in trusted config + reviewed default-branch manifest.
+# Prepare digest-pinned fixture images as described in README.md first.
+steps:
+  - uses: ./examples/actions-container-spot/dockerfile-action
+    id: dockerfile_action
+    with:
+      message: synthetic fixture
+  - name: Verify Dockerfile action output and workspace write
+    env:
+      RESULT: ${{ steps.dockerfile_action.outputs.result }}
+    run: |
+      test "$RESULT" = 'synthetic fixture'
+      test "$(cat container-action-result)" = 'synthetic fixture'
+  - uses: ./examples/actions-container-spot/image-action
+    id: image_action
+    with:
+      message: two words
+  - name: Verify image action output
+    env:
+      RESULT: ${{ steps.image_action.outputs.result }}
+    run: test "$RESULT" = 'two words'
+  - uses: ./examples/actions-container-spot/dockerfile-action
+    id: expected_failure
+    continue-on-error: true
+    with:
+      message: failure fixture
+      fail: 'true'
+  - name: Verify nonzero action exit was propagated
+    env:
+      OUTCOME: ${{ steps.expected_failure.outcome }}
+    run: test "$OUTCOME" = failure
+# Confirm post-entrypoint log messages after ordinary steps finish, then verify
+# normal VM/runner/storage teardown externally. No deploy credentials here.

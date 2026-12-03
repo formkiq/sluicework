@@ -24,6 +24,15 @@
         "true",
         "false"
       ]
+    },
+    "HookDiagnosticsConsole": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Opt in to an independent bounded private hook console collector. Use with the matching Spot template permission and trusted infrastructure flag."
     }
   },
   "Conditions": {
@@ -33,6 +42,21 @@
           "Ref": "Enabled"
         },
         "true"
+      ]
+    },
+    "HookDiagnosticsEnabled": {
+      "Fn::And": [
+        {
+          "Condition": "DispatchEnabled"
+        },
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "HookDiagnosticsConsole"
+            },
+            "true"
+          ]
+        }
       ]
     }
   },
@@ -90,6 +114,17 @@
         },
         "SSESpecification": {
           "SSEEnabled": true
+        },
+        "StreamSpecification": {
+          "Fn::If": [
+            "HookDiagnosticsEnabled",
+            {
+              "StreamViewType": "KEYS_ONLY"
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
         }
       }
     },
@@ -161,6 +196,29 @@
                       "Arn"
                     ]
                   }
+                },
+                {
+                  "Fn::If": [
+                    "HookDiagnosticsEnabled",
+                    {
+                      "Effect": "Allow",
+                      "Action": [
+                        "dynamodb:DescribeStream",
+                        "dynamodb:GetRecords",
+                        "dynamodb:GetShardIterator",
+                        "dynamodb:ListStreams"
+                      ],
+                      "Resource": {
+                        "Fn::GetAtt": [
+                          "Queue",
+                          "StreamArn"
+                        ]
+                      }
+                    },
+                    {
+                      "Ref": "AWS::NoValue"
+                    }
+                  ]
                 }
               ]
             }
@@ -240,6 +298,27 @@
               "MaximumEventAgeInSeconds": 120,
               "MaximumRetryAttempts": 1
             }
+          },
+          {
+            "Fn::If": [
+              "HookDiagnosticsEnabled",
+              {
+                "Id": "HookDiagnostics",
+                "Arn": {
+                  "Fn::GetAtt": [
+                    "HookDiagnosticCollector",
+                    "Arn"
+                  ]
+                },
+                "RetryPolicy": {
+                  "MaximumEventAgeInSeconds": 120,
+                  "MaximumRetryAttempts": 0
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
           }
         ]
       }
@@ -281,6 +360,97 @@
         "ComparisonOperator": "GreaterThanOrEqualToThreshold",
         "TreatMissingData": "notBreaching"
       }
+    },
+    "HookDiagnosticCollector": {
+      "Type": "AWS::Lambda::Function",
+      "Properties": {
+        "Runtime": "provided.al2023",
+        "Handler": "bootstrap",
+        "Architectures": [
+          "arm64"
+        ],
+        "MemorySize": 256,
+        "Timeout": 55,
+        "ReservedConcurrentExecutions": 1,
+        "Role": {
+          "Fn::GetAtt": [
+            "Role",
+            "Arn"
+          ]
+        },
+        "Code": {
+          "S3Bucket": {
+            "Ref": "CodeBucket"
+          },
+          "S3Key": {
+            "Ref": "CodeKey"
+          },
+          "S3ObjectVersion": {
+            "Ref": "CodeVersion"
+          }
+        },
+        "Environment": {
+          "Variables": {
+            "QUEUE_TABLE": {
+              "Ref": "Queue"
+            },
+            "QUEUE_CONFIG": {
+              "Ref": "QueueConfig"
+            },
+            "SLUICEWORK_HOOK_DIAGNOSTICS_ONLY": "1"
+          }
+        },
+        "LoggingConfig": {
+          "LogGroup": {
+            "Ref": "Logs"
+          }
+        }
+      },
+      "Condition": "HookDiagnosticsEnabled"
+    },
+    "HookDiagnosticClockPermission": {
+      "Type": "AWS::Lambda::Permission",
+      "Condition": "HookDiagnosticsEnabled",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Ref": "HookDiagnosticCollector"
+        },
+        "Principal": "events.amazonaws.com",
+        "SourceArn": {
+          "Fn::GetAtt": [
+            "Clock",
+            "Arn"
+          ]
+        }
+      }
+    },
+    "HookDiagnosticStream": {
+      "Type": "AWS::Lambda::EventSourceMapping",
+      "Condition": "HookDiagnosticsEnabled",
+      "Properties": {
+        "FunctionName": {
+          "Ref": "HookDiagnosticCollector"
+        },
+        "EventSourceArn": {
+          "Fn::GetAtt": [
+            "Queue",
+            "StreamArn"
+          ]
+        },
+        "StartingPosition": "LATEST",
+        "BatchSize": 100,
+        "MaximumBatchingWindowInSeconds": 0,
+        "MaximumRecordAgeInSeconds": 120,
+        "MaximumRetryAttempts": 0,
+        "FilterCriteria": {
+          "Filters": [
+            {
+              "Pattern": "{\"dynamodb\":{\"Keys\":{\"id\":{\"S\":[{\"prefix\":\"spot-fleet:\"}]}}}}"
+            }
+          ]
+        }
+      }
     }
   },
   "Outputs": {
@@ -302,6 +472,11 @@
     "ClockRule": {
       "Value": {
         "Ref": "Clock"
+      }
+    },
+    "PrivateLogGroupArn": {
+      "Value": {
+        "Fn::Sub": "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Logs}"
       }
     }
   }

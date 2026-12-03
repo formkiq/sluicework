@@ -3,23 +3,29 @@ package githubqueue
 import (
 	"errors"
 	"sluicework/internal/spot"
+	"strings"
 )
 
 // Execution is trusted dispatcher configuration, never a workflow input.
 // Once accepted it is persisted with the request, independently of artifact target.
 type Execution struct {
-	Capability       string `json:"capability,omitempty"`
-	Platform         string `json:"platform"`
-	SpotProfile      string `json:"spotProfile,omitempty"`
-	SpotQueueMinutes int    `json:"spotQueueMinutes,omitempty"`
-	ArtifactTarget   string `json:"artifactTarget,omitempty"`
+	ContainerCapabilities []string `json:"containerCapabilities,omitempty"`
+	ServiceNames          []string `json:"serviceNames,omitempty"`
+	Capability            string   `json:"capability,omitempty"`
+	Platform              string   `json:"platform"`
+	SpotProfile           string   `json:"spotProfile,omitempty"`
+	SpotQueueMinutes      int      `json:"spotQueueMinutes,omitempty"`
+	ArtifactTarget        string   `json:"artifactTarget,omitempty"`
 }
 
 func (e Execution) Validate() error {
+	if !spot.ValidateContainerModes(e.SpotProfile, strings.Join(e.ContainerCapabilities, ","), strings.Join(e.ServiceNames, ",")) {
+		return errors.New("select approved container capabilities and ordered service names for the container profile")
+	}
 	if !spot.ValidPlatform(e.Platform) || e.SpotQueueMinutes < 0 || e.SpotQueueMinutes > 30 || (e.ArtifactTarget != "" && !namePattern.MatchString(e.ArtifactTarget)) {
 		return errors.New("invalid trusted execution platform, capacity window or artifact target")
 	}
-	if e.Capability != "" && (e.Capability != spot.DockerCapability || e.Platform != "linux-x64" || e.SpotProfile != "x64-docker") {
+	if e.Capability != "" && (e.Capability != spot.DockerCapability || e.Platform != "linux-x64" || (e.SpotProfile != "x64-docker" && e.SpotProfile != spot.ContainerProfile)) {
 		return errors.New("Docker requires the trusted native x86-64 Docker profile")
 	}
 	if e.SpotProfile != "" {
@@ -38,6 +44,12 @@ func resolvedExecution(repo Repository, coordinator Coordinator) (*Execution, er
 	for _, override := range []*Execution{repo.Execution, coordinator.Execution} {
 		if override == nil {
 			continue
+		}
+		if override.ContainerCapabilities != nil {
+			e.ContainerCapabilities = append([]string(nil), override.ContainerCapabilities...)
+		}
+		if override.ServiceNames != nil {
+			e.ServiceNames = append([]string(nil), override.ServiceNames...)
 		}
 		if override.Capability != "" {
 			e.Capability = override.Capability
@@ -63,6 +75,8 @@ func snapshotExecution(r *Request) error {
 		return nil
 	}
 	e := *r.Policy.Execution
+	e.ContainerCapabilities = append([]string(nil), e.ContainerCapabilities...)
+	e.ServiceNames = append([]string(nil), e.ServiceNames...)
 	if err := e.Validate(); err != nil {
 		return err
 	}
