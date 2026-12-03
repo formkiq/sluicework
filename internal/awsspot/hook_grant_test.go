@@ -120,6 +120,7 @@ func TestPythonCloudWatchSignatureMatchesAWSSigner(t *testing.T) {
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path('containers').resolve()))
+sys.path.insert(0,str(Path('docker').resolve()))
 from ack_delivery import CloudWatch
 connection=mock.Mock()
 connection.getresponse.return_value.status=200

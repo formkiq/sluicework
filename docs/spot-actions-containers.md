@@ -1,5 +1,10 @@
 # GitHub Actions containers on Spot (experimental)
 
+Current development images are **shell v7 / Actions v16**, pending the
+[long-running shutdown qualification](spot-worker-lifecycle.md). Earlier image
+revisions and live-trial reports below describe historical qualification; rebuild
+both matched images for the new dispatcher and drain older Docker allocations.
+
 This follow-up lives on `codex/actions-container-hooks`, based on the shell-Docker
 trial at `a551222`. Shared identity/sudo fixes are independently available on
 `codex/docker-image-identity-fix`. The shell profile retains its reviewed v6
@@ -397,3 +402,6 @@ same-run retention and cleanup gate on retry. The initial SIGTERM/exit-143 recor
 was also retained, but its source is unknown. The
 [qualification record](spot-actions-v15-qualification.md) distinguishes that
 result from still-separate CI and failure-mode requirements.
+
+See [worker lifetime and shutdown diagnosis](spot-worker-lifecycle.md) for the
+new image revisions, private lifecycle delivery and pending long-running qualification.

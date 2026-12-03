@@ -196,3 +196,33 @@ func TestMissingFleetCannotSilentlyBypassExistingSpotReservation(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type reasonFleet struct {
+	*fakeFleet
+	reason string
+}
+
+func (f *reasonFleet) RetireWithReason(ctx context.Context, id, reason string) (bool, error) {
+	f.reason = reason
+	return f.Retire(ctx, id)
+}
+func TestAuthenticatedCancellationAndCompletionRetainDistinctRetirementEvidence(t *testing.T) {
+	for _, conclusion := range []string{"success", "failure", "cancelled"} {
+		e, _, g, f, n := fleetFixture()
+		f.ready = true
+		recording := &reasonFleet{fakeFleet: f}
+		e.Fleet = recording
+		g.incoming = []Request{spotRequest("evidence", High, *n)}
+		tick(t, e)
+		r := g.dispatches[0]
+		observe(g, r, Observation{Found: true, ID: 42, Status: "completed", Conclusion: conclusion, Assigned: true, JobCount: 1})
+		tick(t, e)
+		expected := "job_finished"
+		if conclusion == "cancelled" {
+			expected = "github_cancelled"
+		}
+		if recording.reason != expected || len(f.retired) != 1 {
+			t.Fatal("retirement lost terminal cause", recording.reason, f.retired)
+		}
+	}
+}

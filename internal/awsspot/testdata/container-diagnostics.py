@@ -161,17 +161,21 @@ class DeliveryPolicy(unittest.TestCase):
 
 class Supervisor(unittest.TestCase):
     def test_console_export_is_explicit_and_metadata_only(self):
-        source = (Path(__file__).resolve().parents[1]/'containers/listen.py').read_text()
+        import sys
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'containers'))
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'docker'))
+        import supervise
+        import time
         for enabled in [False, True]:
-            cfg = json.dumps({'expires': 0, 'hookDiagnosticsConsole': enabled})
+            cfg = json.dumps({'expires': time.time()+60, 'hookDiagnosticsConsole': enabled})
             journal=mock.Mock(return_value=True)
             serial=mock.Mock(side_effect=lambda line:(len(line)+1,len(line)+1))
             delivery=module['Delivery'](journal=journal,serial=serial)
             child = mock.Mock(); child.poll.return_value = 0
-            with mock.patch('pathlib.Path.read_text', return_value=cfg), mock.patch('pwd.getpwnam', return_value=SimpleNamespace(pw_uid=os.getuid())), \
-                 mock.patch('runpy.run_path', return_value={'collect': lambda *_: [record],'Delivery':lambda:delivery}), \
-                 mock.patch('subprocess.Popen', return_value=child), mock.patch('subprocess.run') as poweroff:
-                exec(compile(source, 'supervisor', 'exec'), {})
+            with mock.patch('pathlib.Path.read_text', return_value=cfg), mock.patch.object(supervise.pwd,'getpwnam', return_value=SimpleNamespace(pw_uid=os.getuid())), \
+                 mock.patch.object(supervise,'Lifecycle'), mock.patch.object(supervise,'collect',return_value=[record]), mock.patch.object(supervise,'Delivery',return_value=delivery), \
+                 mock.patch.object(supervise.subprocess,'Popen', return_value=child), mock.patch.object(supervise.subprocess,'run') as poweroff, mock.patch.object(supervise.signal,'signal'):
+                supervise.main(hooks=True)
                 self.assertTrue(poweroff.called)
                 self.assertTrue(journal.called)
                 if enabled:self.assertTrue(serial.called)

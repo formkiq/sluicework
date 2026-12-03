@@ -81,6 +81,7 @@ func terminatedStartupError(a Allocation) error {
 }
 
 type Controller struct {
+	PrivateLifecycleLog    func(PrivateLifecycle)
 	PrivateHookGrantLog    func(HookGrantStatus)
 	PrivateHookLog         func(PrivateHookDiagnostic)
 	PrivateHookDeliveryLog func(PrivateHookDelivery)
@@ -182,7 +183,7 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		token := hex.EncodeToString(digest[:])
 		now := c.now()
 		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
-		if c.Infrastructure.HookDiagnosticsDelivery != nil && profile.ID == ContainerProfile {
+		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || (profile.ID == "x64-docker" && c.Infrastructure.WorkerLifecycleDelivery)) {
 			if j.Policy.RuntimeMinutes > 55 {
 				return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
 			}
@@ -418,6 +419,7 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 	}
 	if instance.State == "terminated" {
 		a = observeTermination(a, instance, c.now())
+		c.terminationObserved(a)
 		if e = c.update(ctx, a); e != nil {
 			return a.Public(), false, e
 		}
@@ -456,6 +458,12 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 // Retire only releases a slot after positive termination (or a definitively
 // rejected launch), and after its one-job GitHub registration is gone.
 func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
+	return c.RetireWithReason(ctx, id, "cleanup")
+}
+
+// RetireWithReason adds private evidence without any additional store or network
+// operations ahead of termination. It does not authorize or alter retirement.
+func (c *Controller) RetireWithReason(ctx context.Context, id, reason string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s, e := c.Store.Load(ctx)
@@ -485,6 +493,7 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 			if e = c.update(ctx, a); e != nil {
 				return false, e
 			}
+			c.lifecycle(a, "termination_requested", reason)
 			if e = c.Cloud.Terminate(ctx, a.InstanceID); e != nil {
 				return false, e
 			}
@@ -492,6 +501,7 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 		}
 		a.State = "terminated"
 		a.EndReason = v.Reason
+		c.terminationObserved(a)
 		if e = c.update(ctx, a); e != nil {
 			return false, e
 		}
@@ -520,7 +530,11 @@ func (c *Controller) Retire(ctx context.Context, id string) (bool, error) {
 			}
 		}
 	}
-	return true, c.forget(ctx, a)
+	err := c.forget(ctx, a)
+	if err == nil {
+		c.lifecycle(a, "retirement_completed", reason)
+	}
+	return true, err
 }
 
 // Reconcile runs even if GitHub discovery fails, ensuring lifetime limits do
@@ -587,6 +601,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 			c.mu.Unlock()
 			// Retain the receipt until the queue has observed the worker result. Killing
 			// a VM must never erase evidence needed to distinguish an interruption.
+			c.lifecycle(a, "termination_requested", "lifetime_expired")
 			if err := c.Cloud.Terminate(ctx, a.InstanceID); err != nil {
 				errs = append(errs, err)
 			}
@@ -634,6 +649,7 @@ func (c *Controller) Observe(ctx context.Context, id string) (PublicAllocation, 
 		}
 		if v.State == "terminated" {
 			a = observeTermination(a, v, c.now())
+			c.terminationObserved(a)
 			if e = c.update(ctx, a); e != nil {
 				return a.Public(), true, e
 			}

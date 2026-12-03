@@ -18,10 +18,11 @@ import stat
 import time
 
 from collect import canonical, priority, sanitize, unique_fields, number, choice
+from lifecycle import validate as lifecycle_valid
 
 ROOT = Path('/run/sluicework-spot/hook-outbox')
 MAX_FILE = 1024
-MAX_ENTRIES = 256
+MAX_ENTRIES = 320  # 256 hook/delivery records plus 64 reserved lifecycle events.
 
 
 def report_valid(v):
@@ -64,10 +65,15 @@ class Outbox:
         self._write('hook-'+identity, clean)
         if report is not None and report_valid(report) and report['recordId'] == identity:
             self._write('delivery-'+identity, report)
+    def put_lifecycle(self, record):
+        if lifecycle_valid(record):
+            self._write('lifecycle-'+hashlib.sha256(canonical(record)).hexdigest(), record)
     def _write(self, key, value):
         try:
             data = canonical(value)
-            if len(data) > MAX_FILE or (key not in self.keys and len(self.keys) >= MAX_ENTRIES) or self.keys.get(key) == data: return
+            quota = 64 if key.startswith('lifecycle-') else 256
+            same_kind = sum(k.startswith('lifecycle-') == key.startswith('lifecycle-') for k in self.keys)
+            if len(data) > MAX_FILE or (key not in self.keys and same_kind >= quota) or self.keys.get(key) == data: return
             temp = self.root/(key+'.tmp')
             fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
             try:
@@ -90,7 +96,7 @@ def snapshots(root=ROOT):
         with os.scandir(root) as files:
             for index, file in enumerate(files):
                 if index >= MAX_ENTRIES*2: break
-                if not re.fullmatch(r'(hook|delivery)-[a-f0-9]{64}\.json', file.name): continue
+                if not re.fullmatch(r'(hook|delivery|lifecycle)-[a-f0-9]{64}\.json', file.name): continue
                 fd = None
                 try:
                     fd = os.open(file.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -101,6 +107,8 @@ def snapshots(root=ROOT):
                     if kind == 'hook':
                         value = sanitize(value)
                         if value is None or hashlib.sha256(canonical(value)).hexdigest() != identity: continue
+                    elif kind == 'lifecycle':
+                        if not lifecycle_valid(value) or hashlib.sha256(canonical(value)).hexdigest() != identity: continue
                     elif not report_valid(value) or value['recordId'] != identity: continue
                     result.append((file.name, kind, value))
                 except (OSError, ValueError, TypeError, RecursionError): pass
@@ -133,16 +141,19 @@ class Buffer:
             rank = priority(value)
         elif kind == 'delivery' and report_valid(value):
             rank = 0 if value['phase'] == 'cleanup_job' else 1 if value['exitCode'] not in (None, 0) else 2
+        elif kind == 'lifecycle' and lifecycle_valid(value):
+            rank = 0 if value['event'] in ('signal','parent_exit','exited','poweroff') else 2
         else: return
         key = kind+':'+hashlib.sha256(canonical(value)).hexdigest()
         previous = self.sources.get(source)
         if previous == key or key in self.entries: return
         # Supersede unsent versions of one fixed delivery-report source.
         if previous is not None: self.entries.pop(previous, None)
-        if len(self.entries) >= MAX_ENTRIES: return
-        envelope = dict(version=1, allocationId=self.allocation, recordId=key.split(':')[1], kind=kind, **{'record' if kind == 'hook' else 'report': value})
+        quota = 64 if kind == 'lifecycle' else 256
+        if sum(k.startswith('lifecycle:') == (kind == 'lifecycle') for k in self.entries) >= quota: return
+        envelope = dict(version=1, allocationId=self.allocation, recordId=key.split(':')[1], kind=kind, **{'report' if kind == 'delivery' else 'record': value})
         message = canonical(envelope).decode()
-        if sum(len(v["message"].encode()) for v in self.entries.values())+len(message.encode()) > 256*1024: return
+        if sum(len(v["message"].encode()) for k,v in self.entries.items() if k.startswith('lifecycle:') == (kind == 'lifecycle'))+len(message.encode()) > quota*1024: return
         self.entries[key] = dict(message=message, rank=rank, attempts=0, accepted=False, next=0)
         self.sources[source] = key
     def pump(self, until):

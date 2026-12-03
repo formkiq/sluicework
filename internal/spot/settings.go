@@ -13,8 +13,8 @@ import (
 const DefaultMaxConcurrent = 3
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
-const DockerImageVersion = "ubuntu24.04-docker29.10.1-v6"
-const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v15"
+const DockerImageVersion = "ubuntu24.04-docker29.10.1-v7"
+const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v16"
 const ContainerProfile = "x64-actions-containers"
 const ContainerModes = "docker-job-v1,docker-service-v1,docker-action-v1"
 const DockerVersion = "29.10.1"
@@ -76,6 +76,7 @@ type Image struct {
 
 type Infrastructure struct {
 	HookDiagnosticsDelivery *HookDeliveryConfig `json:"hookDiagnosticsDelivery,omitempty"`
+	WorkerLifecycleDelivery bool                `json:"workerLifecycleDelivery,omitempty"`
 	HookDiagnosticsConsole  bool                `json:"hookDiagnosticsConsole,omitempty"`
 	ContainerImage          *Image              `json:"containerImage,omitempty"`
 	DockerImage             *Image              `json:"dockerImage,omitempty"`
@@ -124,6 +125,9 @@ func (c Infrastructure) Validate(approved []string) error {
 		if err := c.HookDiagnosticsDelivery.Validate(c.AccountID, c.Region); err != nil {
 			return err
 		}
+	}
+	if c.WorkerLifecycleDelivery && c.HookDiagnosticsDelivery == nil {
+		return errors.New("worker lifecycle export requires private hook delivery configuration")
 	}
 	if (c.RegistrationScope != "" && c.RegistrationScope != "organization" && c.RegistrationScope != "repository") || (c.RegistrationScope == "repository" && c.RunnerGroupID != 0) {
 		return errors.New("select organization groups or repository-scoped Spot registration")

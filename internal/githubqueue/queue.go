@@ -535,7 +535,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 				if e.Fleet == nil {
 					return errors.New("Spot cleanup requires the configured fleet")
 				}
-				done, err := e.Fleet.Retire(ctx, r.ID)
+				done, err := e.retireSpot(ctx, r, "capacity_fallback")
 				if err != nil {
 					return err
 				}
@@ -597,7 +597,11 @@ func (e *Engine) finish(ctx context.Context, r *Request) error {
 		if e.Fleet == nil {
 			return errors.New("Spot cleanup requires the configured fleet")
 		}
-		done, err := e.Fleet.Retire(ctx, r.ID)
+		reason := "job_finished"
+		if r.Conclusion == "cancelled" {
+			reason = "github_cancelled"
+		}
+		done, err := e.retireSpot(ctx, r, reason)
 		if err != nil {
 			return err
 		}
@@ -658,7 +662,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, false, nil
 	}
 	if r.Spot.CapacityRejected {
-		done, err := e.Fleet.Retire(ctx, r.ID)
+		done, err := e.retireSpot(ctx, r, "capacity_fallback")
 		if err != nil {
 			return nil, true, err
 		}
@@ -761,4 +765,15 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, true, errors.New("Spot allocation differs from the accepted execution platform")
 	}
 	return &Target{Host: "local", Platform: platform, Label: a.Label}, false, nil
+}
+
+// Optional reason-aware fleets retain authenticated cancellation/completion
+// evidence. Older fleet implementations keep their exact retirement behavior.
+func (e *Engine) retireSpot(ctx context.Context, r *Request, reason string) (bool, error) {
+	if f, ok := e.Fleet.(interface {
+		RetireWithReason(context.Context, string, string) (bool, error)
+	}); ok {
+		return f.RetireWithReason(ctx, r.ID, reason)
+	}
+	return e.Fleet.Retire(ctx, r.ID)
 }

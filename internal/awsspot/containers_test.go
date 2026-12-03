@@ -17,7 +17,10 @@ func TestContainerOverlayMatchesImageRecipeAndPreservesShellAssets(t *testing.T)
 		t.Fatal(err)
 	}
 	for name, data := range base {
-		old, _ := dockerAssets.ReadFile("docker/" + name)
+		old, e := dockerAssets.ReadFile("docker/" + name)
+		if e != nil && (name == "collect.py" || name == "ack_delivery.py") {
+			old, _ = containerAssets.ReadFile("containers/" + name)
+		}
 		if !bytes.Equal(old, data) {
 			t.Fatal("shell-only asset changed", name)
 		}
@@ -35,7 +38,7 @@ func TestContainerOverlayMatchesImageRecipeAndPreservesShellAssets(t *testing.T)
 	if out, err := exec.Command(python, "../../infrastructure/spot-docker-image/install-container-overlay.py", "--output", directory).CombinedOutput(); err != nil {
 		t.Fatal(string(out), err)
 	}
-	for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py", "shell-probe.py", "worker-launch.c", "diagnostics.mjs", "collect.py", "ack_delivery.py", "listen.py"} {
+	for _, name := range []string{"engine.mjs", "policy.mjs", "deny-containers.js", "preflight.mjs", "probe.py", "shell-probe.py", "worker-launch.c", "diagnostics.mjs", "collect.py", "ack_delivery.py", "listen.py", "supervise.py", "lifecycle.py"} {
 		installed, err := os.ReadFile(filepath.Join(directory, name))
 		if err != nil || !bytes.Equal(installed, assets[name]) {
 			t.Fatal("image and dispatcher asset digests differ", name, err)
@@ -74,5 +77,15 @@ func TestAcknowledgedDeliveryPolicyWithoutAWSOrHostPrivileges(t *testing.T) {
 	}
 	if output, err := exec.Command(python, "-B", "testdata/ack-delivery.py").CombinedOutput(); err != nil {
 		t.Fatalf("acknowledged delivery policy: %v\n%s", err, output)
+	}
+}
+
+func TestWorkerLifecyclePoliciesWithoutHostPrivileges(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	if out, err := exec.Command(python, "-B", "testdata/lifecycle.py").CombinedOutput(); err != nil {
+		t.Fatalf("lifecycle policy: %v\n%s", err, out)
 	}
 }

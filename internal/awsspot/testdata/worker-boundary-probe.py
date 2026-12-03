@@ -10,6 +10,10 @@ for user in ('runner', 'sluicework-agent'):
 job, agent = pwd.getpwnam('runner'), pwd.getpwnam('sluicework-agent')
 bootstrap = Path('/run/sluicework-spot')
 bootstrap.mkdir(mode=0o700)
+from lifecycle import Lifecycle
+events=[]
+trace=Lifecycle(bootstrap,sink=events.append)
+trace.record('supervisor','started')
 (bootstrap/'config.json').write_text('{"hookGrant":{"sessionToken":"synthetic-root-only-grant"}}')
 (bootstrap/'config.json').chmod(0o600)
 # The listener identity must not inherit the root uploader's credentials either.
@@ -96,10 +100,15 @@ try:subprocess.run(['/fixture/worker-launch','spawnclient','3','4'],check=False)
 except PermissionError:pass
 else:raise AssertionError('Job could invoke the privileged helper')
 message=os.read(int(sys.argv[2]),100)
-if message==b'cancel':signal.signal(signal.SIGTERM,lambda *_:sys.exit(42))
+if message in (b'cancel',b'hold'):signal.signal(signal.SIGTERM,lambda *_:sys.exit(42))
 os.write(int(sys.argv[3]),b'job-identity-verified')
 if message==b'cancel':
  while True:time.sleep(1)
+if message==b'hold':
+ pathlib.Path('/home/runner/tmp/held-worker-pid').write_text(str(os.getpid()))
+ while True:
+  if os.read(int(sys.argv[2]),100)==b'ping':os.write(int(sys.argv[3]),b'pong')
+  time.sleep(0.01)
 assert message==b'job-input'
 ''')
 (worker/'Runner.Worker').chmod(0o755)
@@ -122,3 +131,65 @@ Path('/fixture/listener-pid').touch()
 os.chown('/fixture/listener-pid', agent.pw_uid, agent.pw_gid)
 subprocess.run(['runuser', '-u', 'sluicework-agent', '--', '/usr/bin/python3', str(client)], check=True)
 print('PASS separate credential identity, inaccessible listener environment, anonymous IPC, NNP and cancellation forwarding')
+
+# A real OS thread spawns the helper, then exits while the process stays alive.
+# Add the old parent-death setting to a negative-control build of the same code:
+# this must kill the worker, proving the test exercises the kernel behavior.
+source = Path('/fixture/worker-launch.c').read_text()
+needle = 'pid_t listener_pid = getppid();'
+assert source.count(needle) == 1
+Path('/fixture/thread-bound.c').write_text(source.replace(needle, 'if (prctl(PR_SET_PDEATHSIG, SIGTERM)) fail();\n    '+needle))
+subprocess.run(['cc','-O2','-Wall','-Wextra','-Werror','-o','/fixture/thread-bound','/fixture/thread-bound.c'],check=True)
+os.chown('/fixture/thread-bound',0,agent.pw_gid)
+Path('/fixture/thread-bound').chmod(0o4750)
+thread_client = Path('/fixture/thread-listener.py')
+thread_client.write_text('''import os,pathlib,subprocess,sys,threading,time
+pathlib.Path('/fixture/listener-pid').write_text(str(os.getpid()))
+a,b=os.pipe();c,d=os.pipe(); processes=[]
+def spawn():
+ p=subprocess.Popen([sys.argv[1],'spawnclient',str(a),str(d)],pass_fds=(a,d))
+ processes.append(p)
+ os.write(b,b'hold')
+ assert os.read(c,100)==b'job-identity-verified'
+t=threading.Thread(target=spawn);t.start();t.join()
+os.close(a);os.close(d)
+p=processes[0]
+if sys.argv[1].endswith('thread-bound'):
+ assert p.wait(timeout=15)==42, 'Old thread-bound launcher must reproduce premature TERM'
+ print('negative-control-confirmed',flush=True)
+else:
+ for _ in range(10):
+  assert p.poll() is None, 'Spawning thread exit stopped the worker'
+  os.write(b,b'ping');assert os.read(c,100)==b'pong';time.sleep(0.05)
+ print('listener-alive-worker-alive',flush=True)
+ assert sys.stdin.readline().strip()=='exit-listener'
+ os._exit(0)
+''')
+import signal
+import time
+for binary in ('thread-bound','worker-launch'):
+    p = subprocess.Popen(['runuser','-u','sluicework-agent','--','python3',str(thread_client),'/fixture/'+binary],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
+    try:
+        expected = 'negative-control-confirmed' if binary=='thread-bound' else 'listener-alive-worker-alive'
+        assert p.stdout.readline().strip()==expected
+        if binary=='worker-launch':
+            worker_pid=int(Path('/home/runner/tmp/held-worker-pid').read_text())
+            p.stdin.write('exit-listener\n');p.stdin.flush()
+            assert p.wait(timeout=5)==0
+            for _ in range(150):
+                status=Path('/proc')/str(worker_pid)/'stat'
+                if not status.exists() or status.read_text().split()[2]=='Z':break
+                time.sleep(0.1)
+            else:raise AssertionError('Actual listener exit left worker running')
+        else:assert p.wait(timeout=5)==0
+    finally:
+        if p.poll() is None:p.kill();p.wait()
+    trace.drain()
+assert any(v['component']=='launcher' and v['event']=='parent_exit' for v in events), 'Missing actual listener-exit evidence'
+assert any(v['event']=='signal' and v['signal']==15 for v in events), 'Missing cancellation/thread-negative-control evidence'
+assert any(v['event']=='exited' and v['exitCode']==42 for v in events), 'Missing worker exit status'
+for account in ('runner','sluicework-agent'):
+    check="import socket; c=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)\ntry:c.connect('/run/sluicework-spot/lifecycle.sock')\nexcept PermissionError:pass\nelse:raise AssertionError('Private lifecycle socket accessible')"
+    subprocess.run(['runuser','-u',account,'--','python3','-I','-c',check],check=True)
+trace.close()
+print('PASS real spawning-thread exit negative control; pidfd survives thread exit and stops worker on listener process exit')

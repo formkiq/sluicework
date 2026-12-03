@@ -11,6 +11,7 @@ import (
 	"log"
 	"sluicework/internal/githubapp"
 	"sluicework/internal/spot"
+	"sync"
 	"time"
 )
 
@@ -201,7 +202,33 @@ func (f *Fleet) RecordStartupFailure(ctx context.Context, id string) error {
 	return f.Controller.RecordStartupFailure(ctx, id)
 }
 
+func (f *Fleet) RetireWithReason(ctx context.Context, id, reason string) (bool, error) {
+	return f.Controller.RetireWithReason(ctx, id, reason)
+}
+
+var lifecycleLogOnce sync.Once
+var lifecycleLogQueue = make(chan spot.PrivateLifecycle, 64)
+
+func queueLifecycle(queue chan<- spot.PrivateLifecycle, value spot.PrivateLifecycle) {
+	select {
+	case queue <- value:
+	default: // Private logging backpressure must not block termination or release.
+	}
+}
+
 func configurePrivateHookLogging(c *spot.Controller) {
+	c.PrivateLifecycleLog = func(v spot.PrivateLifecycle) {
+		lifecycleLogOnce.Do(func() {
+			go func() {
+				for value := range lifecycleLogQueue {
+					if data, err := json.Marshal(value); err == nil {
+						log.Printf("Sluicework private runner lifecycle %s", data)
+					}
+				}
+			}()
+		})
+		queueLifecycle(lifecycleLogQueue, v)
+	}
 	c.PrivateHookGrantLog = func(v spot.HookGrantStatus) {
 		if data, err := json.Marshal(v); err == nil {
 			log.Printf("Sluicework private hook grant %s", data)

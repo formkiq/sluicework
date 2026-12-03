@@ -130,7 +130,7 @@ func cloneState(s State) State {
 func (s LaunchSpec) Validate() error {
 	if s.HookDelivery != nil {
 		parts := strings.Split(s.HookDelivery.LogGroupARN, ":")
-		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || s.Profile.ID != ContainerProfile || s.Job.Policy.RuntimeMinutes > 55 {
+		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || s.Profile.Capability != DockerCapability || s.Job.Policy.RuntimeMinutes > 55 {
 			return errors.New("invalid acknowledged hook delivery allocation")
 		}
 	}

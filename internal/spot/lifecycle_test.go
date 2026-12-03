@@ -1,0 +1,113 @@
+package spot
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestDockerRetirementEvidenceDoesNotConfuseGuestPoweroffWithInitiator(t *testing.T) {
+	for _, reason := range []string{"Client.InstanceInitiatedShutdown", "Server.SpotInstanceTermination", "Client.UserInitiatedShutdown", "untrusted-text"} {
+		t.Run(reason, func(t *testing.T) {
+			c, _, cloud, _, _ := fixture(t)
+			c.Infrastructure.DockerImage = &Image{ID: "ami-00000000000000003", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: DockerImageVersion}
+			j := x64Job("lifecycle", "org/one")
+			j.Policy.Profile = "x64-docker"
+			j.Capability = DockerCapability
+			var evidence []PrivateLifecycle
+			c.PrivateLifecycleLog = func(v PrivateLifecycle) { evidence = append(evidence, v) }
+			a, _, err := c.Ensure(context.Background(), j)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := cloud.instances[a.InstanceID]
+			v.State = "terminated"
+			v.Reason = reason
+			cloud.instances[a.InstanceID] = v
+			_, _, err = c.Observe(context.Background(), j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(evidence) != 1 {
+				t.Fatal(evidence)
+			}
+			expected := map[string]string{"Client.InstanceInitiatedShutdown": "guest_shutdown", "Server.SpotInstanceTermination": "aws_interruption", "Client.UserInitiatedShutdown": "external_shutdown", "untrusted-text": "unknown"}[reason]
+			if evidence[0].Reason != expected || evidence[0].Event != "termination_observed" {
+				t.Fatal(evidence)
+			}
+			if done, err := c.RetireWithReason(context.Background(), j.ID, "github_cancelled"); err != nil || !done {
+				t.Fatal("evidence prevented release", err)
+			}
+			if evidence[len(evidence)-1].Event != "retirement_completed" || evidence[len(evidence)-1].Reason != "github_cancelled" {
+				t.Fatal("lost cancellation evidence after guest termination", evidence)
+			}
+		})
+	}
+}
+
+func TestDockerLifetimeRecordsControlDecisionBeforeTermination(t *testing.T) {
+	c, _, cloud, _, now := fixture(t)
+	c.Infrastructure.DockerImage = &Image{ID: "ami-00000000000000003", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: DockerImageVersion}
+	j := x64Job("expiry", "org/one")
+	j.Policy.Profile = "x64-docker"
+	j.Capability = DockerCapability
+	a, _, err := c.Ensure(context.Background(), j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var evidence []PrivateLifecycle
+	c.PrivateLifecycleLog = func(v PrivateLifecycle) { evidence = append(evidence, v) }
+	*now = now.Add(4 * time.Hour)
+	if err = c.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(evidence) != 1 || evidence[0].Reason != "lifetime_expired" || cloud.instances[a.InstanceID].State != "shutting-down" {
+		t.Fatal("missing independent expiry evidence", evidence)
+	}
+}
+
+func TestShellLifecycleGrantIsOptInAndPrivate(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		c, store, cloud, _, _ := fixture(t)
+		c.Cloud = &grantCloud{fakeCloud: cloud}
+		c.Infrastructure.DockerImage = &Image{ID: "ami-00000000000000003", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: DockerImageVersion}
+		if enabled {
+			c.Infrastructure.WorkerLifecycleDelivery = true
+			c.Infrastructure.HookDiagnosticsDelivery = &HookDeliveryConfig{RoleARN: "arn:aws:iam::123456789012:role/example-hook-writer", LogGroupARN: "arn:aws:logs:eu-central-1:123456789012:log-group:/example/private"}
+		}
+		j := x64Job("shell-private", "org/one")
+		j.Policy.Profile = "x64-docker"
+		j.Policy.RuntimeMinutes = 30
+		j.Capability = DockerCapability
+		if _, _, err := c.Ensure(context.Background(), j); err != nil {
+			t.Fatal(err)
+		}
+		state, _ := store.Load(context.Background())
+		spec := state.Allocations[j.ID].Spec
+		if (spec.HookDelivery != nil) != enabled || (spec.HookGrant != nil) != enabled || spec.Validate() != nil {
+			t.Fatal("shell opt-in was not snapshotted")
+		}
+	}
+}
+
+func TestExistingActionsDeliverySettingDoesNotAlterShellAdmission(t *testing.T) {
+	c, store, cloud, _, _ := fixture(t)
+	c.Cloud = &grantCloud{fakeCloud: cloud}
+	c.Infrastructure.DockerImage = &Image{ID: "ami-00000000000000003", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: DockerImageVersion}
+	c.Infrastructure.HookDiagnosticsDelivery = &HookDeliveryConfig{RoleARN: "arn:aws:iam::123456789012:role/example-hook-writer", LogGroupARN: "arn:aws:logs:eu-central-1:123456789012:log-group:/example/private"}
+	j := x64Job("existing-shell", "org/one")
+	j.Policy.Profile = "x64-docker"
+	j.Capability = DockerCapability
+	if _, _, err := c.Ensure(context.Background(), j); err != nil {
+		t.Fatal("existing 90-minute shell policy changed", err)
+	}
+	state, _ := store.Load(context.Background())
+	if state.Allocations[j.ID].Spec.HookDelivery != nil {
+		t.Fatal("shell was opted in implicitly")
+	}
+	c.Infrastructure.WorkerLifecycleDelivery = true
+	c.Infrastructure.HookDiagnosticsDelivery = nil
+	if c.Infrastructure.Validate(c.Approved) == nil {
+		t.Fatal("missing private destination accepted")
+	}
+}
