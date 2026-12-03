@@ -435,3 +435,26 @@ func TestRepositoryScopedSpotFleetStillSharesTheThreeInstanceLimit(t *testing.T)
 		}
 	}
 }
+
+func TestSeparateReviewedWorkflowRemainsExactlyPinnedAtSpotAdmission(t *testing.T) {
+	j := job("publisher", "org/one")
+	j.WorkflowRef = "org/one/.github/workflows/publish.yml@refs/heads/main"
+	if validJob(j) {
+		t.Fatal("non-build workflow admitted without explicit selection")
+	}
+	j.WorkflowFile = "publish.yml"
+	if !validJob(j) {
+		t.Fatal("selected publisher rejected")
+	}
+	for _, file := range []string{"other.yml", "../publish.yml", "publish.yml@refs/heads/main", "publish.yaml", ""} {
+		bad := j
+		bad.WorkflowFile = file
+		if validJob(bad) {
+			t.Fatal("mismatched worker pin admitted", file)
+		}
+	}
+	c, _, _, _, _ := fixture(t)
+	if _, ready, err := c.Ensure(context.Background(), j); err != nil || !ready {
+		t.Fatal(ready, err)
+	}
+}

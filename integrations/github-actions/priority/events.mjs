@@ -10,7 +10,7 @@ export function loadPolicy() {
 }
 export async function resolveCompletion(api, policy, repository, trigger, { retry = false } = {}) {
   requireThat(positive(trigger?.id) && positive(trigger.run_attempt), 'Invalid completion trigger')
-  const worker = await api('GET', '/actions/workflows/sluicework-build.yml')
+  let worker = await api('GET', '/actions/workflows/sluicework-build.yml')
   let parentId = trigger.id,
     attempt = trigger.run_attempt,
     fromChild = false
@@ -31,6 +31,10 @@ export async function resolveCompletion(api, policy, repository, trigger, { retr
   if (!entry) return null
   const [file, rule] = entry,
     workflow = await api('GET', `/actions/workflows/${file}`)
+  if (rule.workerWorkflow) {
+    requireThat(/^[A-Za-z0-9][A-Za-z0-9_.-]*\.yml$/.test(rule.workerWorkflow), 'Invalid trusted worker workflow')
+    worker = await api('GET', `/actions/workflows/${rule.workerWorkflow}`)
+  }
   if (parent.event === 'pull_request' && parent.head_repository?.full_name !== repository) return null
   requireThat(
     parent.workflow_id === workflow.id &&
@@ -63,9 +67,9 @@ export async function resolveCompletion(api, policy, repository, trigger, { retr
 export async function reportCompletion(api, result, success) {
   await api('PATCH', `/check-runs/${result.check.id}`, {
     status: 'completed',
-    conclusion: success ? 'success' : 'failure',
+    conclusion: success ? (result.publicationStatus === 'superseded' ? 'neutral' : 'success') : 'failure',
     output: {
-      title: 'Sluicework build',
+      title: result.receipt.publication ? 'Sluicework publication' : 'Sluicework build',
       summary: success
         ? 'Selected worker and immutable artifact verified.'
         : 'Build or artifact verification failed. Inspect completion logs.',

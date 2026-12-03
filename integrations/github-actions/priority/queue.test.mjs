@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { queueOptions, queueReady, enqueue, resolveQueuedCompletion, authenticateQueuedRequest } from './queue.mjs'
+import { queueOptions, queueReady, enqueue, resolveQueuedCompletion, authenticateQueuedRequest, allowedBuildBranch } from './queue.mjs'
 const S = 'a'.repeat(40),
   BASE = 'b'.repeat(40),
   ID = '00000000-0000-4000-8000-000000000001'
@@ -224,6 +224,11 @@ function fixture(extra = {}) {
     parent.event = 'pull_request'; parent.actor = { type: 'User' }; parent.pull_requests = [{ number: 3 }]
     request.sourceSha = 'c'.repeat(40); request.ref = 'feature'; parent.head_branch = 'feature'
   }
+  if (extra.branch) parent.head_branch = request.ref = extra.branch
+  if (extra.publication) {
+    request.kind='publish'; request.workerWorkflow='publish.yml'
+    request.publication={target:'site',upstream:{parentId:90,parentAttempt:1,kind:'site'}}
+  }
   const selected = {
     app: { id: 55 },
     head_sha: S,
@@ -255,7 +260,7 @@ function fixture(extra = {}) {
   const api = async (m, p) => {
     if (extra.execution && p === '/actions/runs/2/jobs?filter=latest&per_page=100') return { total_count: 1, jobs: [{ runner_id: 42, status: 'completed', labels: extra.labels || (extra.cloud ? ['ubuntu-24.04'] : ['self-hosted', 'Linux', 'X64', 'sluicework-spot-native']) }] }
     if (p === '/git/ref/heads/main') return { object: { sha: extra.currentDefaultSHA || S } }
-    if (extra.pr && p === '/pulls/3') return { head: { sha: S, ref: 'feature', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } }, user: { type: 'User' }, author_association: 'MEMBER' }
+    if (extra.pr && p === '/pulls/3') return { head: { sha: S, ref: 'feature', repo: { full_name: 'o/r' } }, base: { ref: extra.baseBranch || 'main', repo: { full_name: 'o/r' } }, user: { type: 'User' }, author_association: 'MEMBER' }
     if (extra.pr && p.startsWith('/git/commits/')) return { parents: [{ sha: S }, { sha: BASE }] }
     if (p.includes('check_name=Sluicework%20queue')) return { total_count: 1, check_runs: [selected] }
     if (p === '/actions/runs/1/artifacts?per_page=100') return { total_count: 1, artifacts: [artifact] }
@@ -271,7 +276,7 @@ function fixture(extra = {}) {
       { id: 2, run_attempt: 1 },
       {
         parent,
-        rule: policy.coordinators['ci.yml'],
+        rule: extra.publication ? {kind:'publish',check:'build',deploy:false,workerWorkflow:'publish.yml',publication:{targets:{site:'site'}}} : policy.coordinators['ci.yml'],
         file: 'ci.yml',
         worker: { id: 9 },
         fromChild: true,
@@ -281,6 +286,22 @@ function fixture(extra = {}) {
     )
   return { parent, check, request, selected, artifact, child, childArtifacts, selectedPolicy, resolve }
 }
+test('additional literal build branches do not grant publication eligibility', async () => {
+  for (const pr of [false, true]) {
+    const f = fixture(pr ? { pr: true, baseBranch: 'release/1.0' } : { branch: 'release/1.0' })
+    await assert.rejects(f.resolve(), /Untrusted queued PR|Invalid queued source/)
+    f.selectedPolicy.additionalBranches = ['release/1.0']
+    const result = await f.resolve()
+    assert.equal(result.workerSuccess, true)
+    assert.equal(result.shouldDeploy, false)
+  }
+})
+test('build branch selection requires an explicit literal allowlist', () => {
+  assert.equal(allowedBuildBranch(policy, 'release/1.0'), false)
+  assert.equal(allowedBuildBranch({ ...policy, additionalBranches: ['release/1.0'] }, 'release/1.0'), true)
+  for (const extra of [['main'], ['release/*'], ['release/1.0', 'release/1.0'], ['../main'], 'release/1.0'])
+    assert.throws(() => allowedBuildBranch({ ...policy, additionalBranches: extra }, 'main'))
+})
 test('completion trusts the App-selected attempt plus the immutable parent request', async () => {
   const f = fixture(),
     r = await f.resolve()
@@ -424,4 +445,14 @@ test('container handoff requires each manifest capability on Spot and same-archi
     f.selectedPolicy.capabilities = ['docker-shell-v1', 'docker-job-v1']
     await assert.rejects(f.resolve(), /container capability/)
   }
+})
+
+test('publication completion reconstructs version 4 without altering the build contract',async()=>{
+ const f=fixture({publication:true}),result=await f.resolve()
+ assert.equal(result.queueRequest.version,4)
+ assert.deepEqual(result.queueRequest.upstream,{parentId:90,parentAttempt:1,kind:'site'})
+ assert.equal(result.receipt.child.artifactName,'sluicework-publication-Linux-X64')
+ assert.equal(result.shouldDeploy,false)
+ authenticateQueuedRequest(result,JSON.stringify(result.queueRequest))
+ assert.throws(()=>authenticateQueuedRequest(result,JSON.stringify({...result.queueRequest,version:3})))
 })

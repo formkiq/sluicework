@@ -20,7 +20,8 @@ import (
 
 func initialize(ctx context.Context) (*githubqueue.Engine, error) {
 	var cfg githubqueue.Config
-	if err := json.Unmarshal([]byte(os.Getenv("QUEUE_CONFIG")), &cfg); err != nil {
+	raw, err := readQueueConfig(os.Getenv("QUEUE_CONFIG"))
+	if err != nil || json.Unmarshal(raw, &cfg) != nil {
 		return nil, errors.New("invalid queue configuration")
 	}
 	if err := cfg.Validate(); err != nil {
@@ -71,7 +72,8 @@ func initialize(ctx context.Context) (*githubqueue.Engine, error) {
 
 func initializeCollector(ctx context.Context) (func(context.Context), error) {
 	var cfg githubqueue.Config
-	if err := json.Unmarshal([]byte(os.Getenv("QUEUE_CONFIG")), &cfg); err != nil {
+	raw, err := readQueueConfig(os.Getenv("QUEUE_CONFIG"))
+	if err != nil || json.Unmarshal(raw, &cfg) != nil {
 		return nil, errors.New("invalid collector configuration")
 	}
 	if err := cfg.Validate(); err != nil {

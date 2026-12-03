@@ -124,7 +124,14 @@ func (c *Controller) SetSettings(s Settings) error {
 	return nil
 }
 func validJob(j Job) bool {
-	return ValidateContainerModes(j.Policy.Profile, j.ContainerModes, j.ServiceNames) && j.Capability == j.Policy.Capability() && j.CapacityAttempt >= 0 && j.CapacityAttempt <= 1000 && j.ExecutionPlatform() == j.Policy.ExecutionPlatform() && (j.ArtifactTarget == "" || namePattern.MatchString(j.ArtifactTarget)) && namePattern.MatchString(j.Kind) && namePattern.MatchString(j.ID) && repoPattern.MatchString(j.Repository) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.WorkflowSHA) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.SourceSHA) && regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`).MatchString(j.RequestID) && strings.HasPrefix(j.WorkflowRef, j.Repository+"/.github/workflows/sluicework-build.yml@refs/heads/") && !strings.ContainsAny(j.WorkflowRef, "\r\n\x00") && !strings.Contains(j.WorkflowRef, "..") && j.Policy.Validate() == nil
+	file := j.WorkflowFile
+	if file == "" {
+		file = "sluicework-build.yml"
+	}
+	if !namePattern.MatchString(file) || !strings.HasSuffix(file, ".yml") {
+		return false
+	}
+	return ValidateContainerModes(j.Policy.Profile, j.ContainerModes, j.ServiceNames) && j.Capability == j.Policy.Capability() && j.CapacityAttempt >= 0 && j.CapacityAttempt <= 1000 && j.ExecutionPlatform() == j.Policy.ExecutionPlatform() && (j.ArtifactTarget == "" || namePattern.MatchString(j.ArtifactTarget)) && namePattern.MatchString(j.Kind) && namePattern.MatchString(j.ID) && repoPattern.MatchString(j.Repository) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.WorkflowSHA) && regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(j.SourceSHA) && regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,180}$`).MatchString(j.RequestID) && strings.HasPrefix(j.WorkflowRef, j.Repository+"/.github/workflows/"+file+"@refs/heads/") && !strings.ContainsAny(j.WorkflowRef, "\r\n\x00") && !strings.Contains(j.WorkflowRef, "..") && j.Policy.Validate() == nil
 }
 func approvedPackage(p Package) bool { return approvedPackageFor(p, "linux-arm64") }
 func approvedPackageFor(p Package, platform string) bool {

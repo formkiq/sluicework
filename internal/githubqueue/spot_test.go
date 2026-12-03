@@ -226,3 +226,16 @@ func TestAuthenticatedCancellationAndCompletionRetainDistinctRetirementEvidence(
 		}
 	}
 }
+
+func TestLegacyBuildSpotReservationKeepsItsExactOptionalWorkflowBinding(t *testing.T) {
+	e, _, g, f, n := fleetFixture()
+	g.incoming = []Request{spotRequest("legacy", High, *n)}
+	tick(t, e)
+	if len(f.jobs) != 1 || f.jobs[0].WorkflowFile != "" || !strings.Contains(f.jobs[0].WorkflowRef, "/sluicework-build.yml@") {
+		t.Fatal("upgrade changed the legacy source-bound Spot reservation", f.jobs)
+	}
+	tick(t, e)
+	if len(f.jobs) != 1 {
+		t.Fatal("waiting reservation was duplicated after reconciliation")
+	}
+}
