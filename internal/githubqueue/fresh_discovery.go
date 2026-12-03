@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"sluicework/internal/githubapp"
@@ -55,10 +56,58 @@ func (p *Peer) hasFreshCoordinator(repo Repository, c Coordinator, runs []workfl
 	return false
 }
 
-func (p *Peer) freshCoordinatorRuns(ctx context.Context, repo Repository, c Coordinator, workflowID int64, recent map[string][]workflowRun, budget map[string]int, attempted map[string]bool) ([]workflowRun, error) {
+// A recent coordinator can wait on hosted capacity long enough to leave the
+// age-based lane. Keep the latest two successful hints eligible without making
+// the fast lane traverse a week of runs. Every hint still needs direct rereads.
+func (p *Peer) latestHints(c Coordinator, runs []workflowRun) []workflowRun {
 	result := []workflowRun{}
+	for _, run := range runs {
+		if run.Path == ".github/workflows/"+c.File && run.ID > 0 && run.Attempt > 0 && run.Status == "completed" && run.Conclusion == "success" && !run.Created.IsZero() && !run.Created.Before(p.discoverySince()) {
+			result = append(result, run)
+		}
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		if !result[i].Created.Equal(result[j].Created) {
+			return result[i].Created.After(result[j].Created)
+		}
+		if result[i].ID != result[j].ID {
+			return result[i].ID > result[j].ID
+		}
+		return result[i].Attempt > result[j].Attempt
+	})
+	return result[:min(2, len(result))]
+}
+func (p *Peer) hasLatestCoordinator(repo Repository, c Coordinator, runs []workflowRun, attempted map[string]bool) bool {
+	for _, run := range p.latestHints(c, runs) {
+		key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, c.Kind)
+		if !p.seen[key] && !attempted[fmt.Sprintf("%s:%d:%d", repo.Name, run.ID, run.Attempt)] {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Peer) freshCoordinatorRuns(ctx context.Context, repo Repository, c Coordinator, workflowID int64, recent map[string][]workflowRun, budget map[string]int, attempted map[string]bool) ([]workflowRun, error) {
+	return p.hintCoordinatorRuns(ctx, repo, c, workflowID, recent, budget, attempted, true)
+}
+func (p *Peer) latestCoordinatorRuns(ctx context.Context, repo Repository, c Coordinator, workflowID int64, recent map[string][]workflowRun, budget map[string]int, attempted map[string]bool) ([]workflowRun, error) {
+	return p.hintCoordinatorRuns(ctx, repo, c, workflowID, map[string][]workflowRun{repo.Name: p.latestHints(c, recent[repo.Name])}, budget, attempted, false)
+}
+
+func (p *Peer) hintCoordinatorRuns(ctx context.Context, repo Repository, c Coordinator, workflowID int64, recent map[string][]workflowRun, budget map[string]int, attempted map[string]bool, fresh bool) ([]workflowRun, error) {
+	result := []workflowRun{}
+	since := p.discoverySince()
+	if fresh {
+		since = p.freshDiscoverySince()
+	}
 	for _, run := range recent[repo.Name] {
-		if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+c.File || run.ID <= 0 || run.Attempt <= 0 || run.Status != "completed" || run.Conclusion != "success" || run.Created.IsZero() || run.Created.Before(p.freshDiscoverySince()) {
+		if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+c.File || run.ID <= 0 || run.Attempt <= 0 || run.Status != "completed" || run.Conclusion != "success" || run.Created.IsZero() || run.Created.Before(p.discoverySince()) {
+			continue
+		}
+		if fresh && run.Created.Before(since) {
+			continue
+		}
+		if attempted[fmt.Sprintf("%s:%d:%d", repo.Name, run.ID, run.Attempt)] {
 			continue
 		}
 		key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, c.Kind)
@@ -83,7 +132,7 @@ func (p *Peer) freshCoordinatorRuns(ctx context.Context, repo Repository, c Coor
 			}
 			continue
 		}
-		if direct.ID != run.ID || direct.Attempt != run.Attempt || direct.Created.IsZero() || direct.Created.Before(p.freshDiscoverySince()) {
+		if direct.ID != run.ID || direct.Attempt != run.Attempt || direct.Created.IsZero() || direct.Created.Before(since) {
 			continue
 		}
 		result = append(result, direct)
