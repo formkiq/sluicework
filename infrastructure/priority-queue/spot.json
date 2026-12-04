@@ -95,6 +95,15 @@
       ],
       "Description": "Opt in to acknowledged root-only hook delivery. No VM instance role; requires the reviewed Actions image and matching trusted configuration."
     },
+    "WorkerLifecycleDelivery": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Explicitly enable private native AMD64 lifecycle delivery with the approved X64ImageId and matching trusted infrastructure configuration."
+    },
     "HookDiagnosticsLogGroupArn": {
       "Type": "String",
       "Default": "",
@@ -173,18 +182,46 @@
         },
         {
           "Assert": {
-            "Fn::Not": [
+            "Fn::Or": [
               {
-                "Fn::Equals": [
+                "Fn::Not": [
                   {
-                    "Ref": "ContainerImageId"
+                    "Fn::Equals": [
+                      {
+                        "Ref": "ContainerImageId"
+                      },
+                      ""
+                    ]
+                  }
+                ]
+              },
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "WorkerLifecycleDelivery"
+                      },
+                      "true"
+                    ]
                   },
-                  ""
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "X64ImageId"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  }
                 ]
               }
             ]
           },
-          "AssertDescription": "Supply the matching reviewed Actions image."
+          "AssertDescription": "Supply the matching reviewed Actions image, or explicitly enable native lifecycle delivery with an approved AMD64 image."
         }
       ]
     }
@@ -588,6 +625,7 @@
               "Effect": "Allow",
               "Action": [
                 "ec2:DescribeInstances",
+                "ec2:DescribeSpotInstanceRequests",
                 "ec2:DescribeImages",
                 "ec2:DescribeSecurityGroups",
                 "ec2:DescribeSubnets"
@@ -701,7 +739,8 @@
                         "c6gd.medium",
                         "c8gn.large",
                         "m8g.large",
-                        "c6i.large"
+                        "c6i.large",
+                        "m6i.large"
                       ],
                       [
                         "c6gd.medium",
@@ -912,7 +951,8 @@
             {
               "Effect": "Allow",
               "Action": [
-                "logs:CreateLogStream"
+                "logs:CreateLogStream",
+                "logs:GetLogEvents"
               ],
               "Resource": {
                 "Fn::Sub": "${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*"

@@ -1,6 +1,8 @@
 package awsspot
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,7 +82,7 @@ func (f *fakeEC2) TerminateInstances(_ context.Context, in *ec2.TerminateInstanc
 }
 func spec() spot.LaunchSpec {
 	p, _ := spot.LookupProfile("standard")
-	return spot.LaunchSpec{ClientToken: strings.Repeat("a", 64), Name: "sluicework-spot-one", Label: "sluicework-spot-one", BackendID: "test", Job: spot.Job{ID: "one", Kind: "site", Repository: "team/site", WorkflowRef: "team/site/.github/workflows/sluicework-build.yml@refs/heads/main", WorkflowSHA: strings.Repeat("b", 40), SourceSHA: strings.Repeat("c", 40), RequestID: "123-1-one-local", Policy: spot.Policy{Profile: "standard", QueueMinutes: 5, StartupMinutes: 10, RuntimeMinutes: 90}}, Profile: p, ImageID: "ami-00000000000000001", RootDeviceName: "/dev/sda1", SubnetID: "subnet-00000000000000001", SecurityGroupID: "sg-00000000000000001", VolumeGiB: 32, Expires: time.Now().Add(90 * time.Minute), Package: spot.Package{URL: "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz", SHA256: strings.Repeat("a", 64)}, JIT: "T05FX0pPQl9TRUNSRVQ="}
+	return spot.LaunchSpec{NativeRuntimeVersion: 1, ClientToken: strings.Repeat("a", 64), Name: "sluicework-spot-one", Label: "sluicework-spot-one", BackendID: "test", Job: spot.Job{ID: "one", Kind: "site", Repository: "team/site", WorkflowRef: "team/site/.github/workflows/sluicework-build.yml@refs/heads/main", WorkflowSHA: strings.Repeat("b", 40), SourceSHA: strings.Repeat("c", 40), RequestID: "123-1-one-local", Policy: spot.Policy{Profile: "standard", QueueMinutes: 5, StartupMinutes: 10, RuntimeMinutes: 90}}, Profile: p, ImageID: "ami-00000000000000001", RootDeviceName: "/dev/sda1", SubnetID: "subnet-00000000000000001", SecurityGroupID: "sg-00000000000000001", VolumeGiB: 32, Expires: time.Now().Add(90 * time.Minute), Package: spot.Package{URL: "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz", SHA256: strings.Repeat("a", 64)}, JIT: "T05FX0pPQl9TRUNSRVQ="}
 }
 func TestLaunchIsSingleJobSpotWithNoAWSIdentityAndEncryptedDisposableDisk(t *testing.T) {
 	f := &fakeEC2{}
@@ -102,6 +105,20 @@ func TestLaunchIsSingleJobSpotWithNoAWSIdentityAndEncryptedDisposableDisk(t *tes
 	script, e := base64.StdEncoding.DecodeString(aws.ToString(v.UserData))
 	if e != nil {
 		t.Fatal(e)
+	}
+	if len(script) > 16384 {
+		t.Fatal("EC2 raw user data limit exceeded")
+	}
+	if bytes.HasPrefix(script, []byte{0x1f, 0x8b}) {
+		reader, err := gzip.NewReader(bytes.NewReader(script))
+		if err != nil {
+			t.Fatal(err)
+		}
+		script, err = io.ReadAll(io.LimitReader(reader, 128*1024+1))
+		reader.Close()
+		if err != nil || len(script) > 128*1024 {
+			t.Fatal("invalid bounded cloud-init gzip", err)
+		}
 	}
 	tmp := filepath.Join(t.TempDir(), "bootstrap.sh")
 	if e = os.WriteFile(tmp, script, 0600); e != nil {
@@ -127,9 +144,6 @@ func TestLaunchIsSingleJobSpotWithNoAWSIdentityAndEncryptedDisposableDisk(t *tes
 		if !strings.Contains(string(script), guard) {
 			t.Fatal("bootstrap does not constrain custom-image runner privileges", guard)
 		}
-	}
-	if len(script) > 16384 {
-		t.Fatal("bootstrap exceeds its size limit")
 	}
 }
 func TestLaunchRefusesExposedOrMisplacedNetwork(t *testing.T) {

@@ -181,7 +181,7 @@ class Buffer:
         elif kind == 'delivery' and report_valid(value):
             rank = 0 if value['phase'] == 'cleanup_job' else 1 if value['exitCode'] not in (None, 0) else 2
         elif kind == 'lifecycle' and lifecycle_valid(value):
-            rank = 0 if value['event'] in ('signal','parent_exit','exited','poweroff') else 2
+            rank = 0 if value.get('version') == 2 or value.get('event') in ('signal','parent_exit','exited','poweroff') else 2
         else: return
         key = kind+':'+hashlib.sha256(canonical(value)).hexdigest()
         previous = self.sources.get(source)

@@ -1,18 +1,26 @@
 package awsspot
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"sluicework/internal/spot"
+	"sort"
 	"strconv"
 	"strings"
 )
 
 //go:embed bootstrap.sh
 var bootstrap string
+
+// Preserve the exact startup bytes of already-reserved legacy native launches.
+//
+//go:embed bootstrap-legacy.sh
+var legacyBootstrap string
 
 //go:embed docker/prepare.py docker/probe.py docker/daemon.sh docker/deny-containers.js docker/worker-launch.c docker/probe.c docker/bootstrap.py docker/listen.py docker/supervise.py docker/lifecycle.py
 var dockerAssets embed.FS
@@ -22,6 +30,64 @@ var containerAssets embed.FS
 
 //go:embed job-start.py
 var jobStartHook string
+
+//go:embed native.py
+var nativeSupervisor string
+
+// Cloud-init accepts gzip user data. The EC2 raw payload limit still applies;
+// compression never permits an oversized launch or changes its persisted spec.
+func bootstrapUserData(script string) ([]byte, error) {
+	data := []byte(script)
+	if len(data) <= 16384 {
+		return data, nil
+	}
+	if len(data) > 128*1024 {
+		return nil, errors.New("runner bootstrap exceeds limits")
+	}
+	var compressed bytes.Buffer
+	writer, _ := gzip.NewWriterLevel(&compressed, gzip.BestCompression)
+	_, _ = writer.Write(data)
+	_ = writer.Close()
+	if compressed.Len() > 16384 {
+		return nil, errors.New("runner bootstrap exceeds EC2 limits")
+	}
+	return compressed.Bytes(), nil
+}
+
+func nativeRuntimeAssets(delivery bool) (string, error) {
+	assets := map[string][]byte{"native.py": []byte(nativeSupervisor)}
+	for _, name := range []string{"lifecycle.py"} {
+		data, err := dockerAssets.ReadFile("docker/" + name)
+		if err != nil {
+			return "", err
+		}
+		assets[name] = data
+	}
+	if delivery {
+		for _, name := range []string{"collect.py", "ack_delivery.py"} {
+			data, err := containerAssets.ReadFile("containers/" + name)
+			if err != nil {
+				return "", err
+			}
+			assets[name] = data
+		}
+		data, err := dockerAssets.ReadFile("docker/supervise.py")
+		if err != nil {
+			return "", err
+		}
+		assets["supervise.py"] = data
+	}
+	result := "install -d -m 0755 /usr/local/libexec/sluicework-native\n"
+	keys := make([]string, 0, len(assets))
+	for name := range assets {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	for _, name := range keys {
+		result += "cat > /usr/local/libexec/sluicework-native/" + name + " <<'SW_RUNTIME_ASSET'\n" + string(assets[name]) + "\nSW_RUNTIME_ASSET\nchmod 0555 /usr/local/libexec/sluicework-native/" + name + "\n"
+	}
+	return result, nil
+}
 
 func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 	if e := s.Validate(); e != nil {
@@ -79,9 +145,18 @@ PY
 		}
 		return script, nil
 	}
-	script := strings.ReplaceAll(strings.ReplaceAll(bootstrap, "__PRIVATE_CONFIG__", string(b)), "__EXPIRES_EPOCH__", strconv.FormatInt(s.Expires.Unix(), 10))
+	template := bootstrap
+	if s.NativeRuntimeVersion == 0 {
+		template = legacyBootstrap
+	}
+	script := strings.ReplaceAll(strings.ReplaceAll(template, "__PRIVATE_CONFIG__", string(b)), "__EXPIRES_EPOCH__", strconv.FormatInt(s.Expires.Unix(), 10))
 	script = strings.ReplaceAll(script, "__JOB_START_HOOK__", jobStartHook)
-	if len(script) > 16384 || s.JIT == "" || s.Profile.CPUs < 1 || s.Profile.CPUs > 2 {
+	assets, err := nativeRuntimeAssets(s.HookGrant != nil)
+	if err != nil {
+		return "", err
+	}
+	script = strings.ReplaceAll(script, "__NATIVE_ASSETS__", assets)
+	if _, err = bootstrapUserData(script); err != nil || s.JIT == "" || s.Profile.CPUs < 1 || s.Profile.CPUs > 2 {
 		return "", errors.New("one-job runner configuration exceeds bootstrap limits")
 	}
 	return script, nil

@@ -41,6 +41,7 @@ type Package struct {
 // especially ClientToken and SubnetID: EC2 idempotency is scoped to its AZ.
 // JIT is a one-job secret and must never be included in receipts or admin output.
 type LaunchSpec struct {
+	NativeRuntimeVersion   int                 `json:"nativeRuntimeVersion,omitempty"`
 	HookDelivery           *HookDeliveryConfig `json:"hookDelivery,omitempty"`
 	HookGrant              *HookGrant          `json:"hookGrant,omitempty"`
 	HookDiagnosticsConsole bool                `json:"hookDiagnosticsConsole,omitempty"`
@@ -63,8 +64,9 @@ type LaunchSpec struct {
 	JIT                    string              `json:"jit"`
 }
 type Allocation struct {
-	HookGrantPrepared    bool `json:"hookGrantPrepared,omitempty"`
-	DiagnosticsScheduled bool `json:"diagnosticsScheduled,omitempty"`
+	InterruptedAt        time.Time `json:"interruptedAt,omitempty"`
+	HookGrantPrepared    bool      `json:"hookGrantPrepared,omitempty"`
+	DiagnosticsScheduled bool      `json:"diagnosticsScheduled,omitempty"`
 	// StartupFailureConfirmed is private evidence from an authenticated EC2
 	// observation while booting, separate from whether cooldown was recorded.
 	StartupFailureConfirmed bool       `json:"startupFailureConfirmed,omitempty"`
@@ -91,6 +93,7 @@ type Store interface {
 	Save(context.Context, *State) error
 }
 type PublicAllocation struct {
+	InterruptedAt  time.Time `json:"interruptedAt,omitempty"`
 	ContainerModes string    `json:"containerModes,omitempty"`
 	DockerVersion  string    `json:"dockerVersion,omitempty"`
 	Capability     string    `json:"capability,omitempty"`
@@ -109,7 +112,7 @@ type PublicAllocation struct {
 }
 
 func (a Allocation) Public() PublicAllocation {
-	return PublicAllocation{ContainerModes: a.Spec.Job.ContainerModes, DockerVersion: a.Spec.Profile.DockerVersion, Capability: a.Spec.Profile.Capability, ImageVersion: a.Spec.ImageVersion, Platform: a.Spec.Profile.ExecutionPlatform(), ID: a.Spec.Job.ID, State: a.State, Profile: a.Spec.Profile.ID, InstanceType: a.Spec.Profile.InstanceType, InstanceID: a.InstanceID, RunnerID: a.RunnerID, Label: a.Spec.Label, Created: a.Created, Expires: a.Spec.Expires, EndReason: a.EndReason}
+	return PublicAllocation{InterruptedAt: a.InterruptedAt, ContainerModes: a.Spec.Job.ContainerModes, DockerVersion: a.Spec.Profile.DockerVersion, Capability: a.Spec.Profile.Capability, ImageVersion: a.Spec.ImageVersion, Platform: a.Spec.Profile.ExecutionPlatform(), ID: a.Spec.Job.ID, State: a.State, Profile: a.Spec.Profile.ID, InstanceType: a.Spec.Profile.InstanceType, InstanceID: a.InstanceID, RunnerID: a.RunnerID, Label: a.Spec.Label, Created: a.Created, Expires: a.Spec.Expires, EndReason: a.EndReason}
 }
 func (j Job) ExecutionPlatform() string {
 	if j.Platform != "" {
@@ -129,9 +132,12 @@ func cloneState(s State) State {
 
 // Validate rejects mutated persisted bootstrap inputs before an EC2 call.
 func (s LaunchSpec) Validate() error {
+	if s.NativeRuntimeVersion < 0 || s.NativeRuntimeVersion > 1 || s.Profile.Capability != "" && s.NativeRuntimeVersion != 0 || s.Profile.Capability == "" && s.NativeRuntimeVersion == 0 && s.HookDelivery != nil {
+		return errors.New("unsupported native runner runtime version")
+	}
 	if s.HookDelivery != nil {
 		parts := strings.Split(s.HookDelivery.LogGroupARN, ":")
-		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || s.Profile.Capability != DockerCapability || s.Job.Policy.RuntimeMinutes > 55 {
+		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || s.Job.Policy.RuntimeMinutes > 55 {
 			return errors.New("invalid acknowledged hook delivery allocation")
 		}
 	}

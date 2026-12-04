@@ -16,7 +16,13 @@ import (
 type Instance struct {
 	ID, State, Reason string
 	Owned             bool
+	InterruptedAt     time.Time
 }
+
+func Interrupted(reason string) bool {
+	return reason == "Server.SpotInstanceShutdown" || reason == "Server.SpotInstanceTermination"
+}
+
 type Runner struct {
 	ID           int64
 	Online, Busy bool
@@ -70,6 +76,9 @@ func observeTermination(a Allocation, instance Instance, now time.Time) Allocati
 		a.InstanceID != "" && !a.LaunchUncertain && a.State == "booting" &&
 		instance.State == "terminated" && instance.Reason == "Client.InstanceInitiatedShutdown" && now.Before(a.Spec.Expires)
 	a.State, a.EndReason = "terminated", instance.Reason
+	if Interrupted(instance.Reason) && !instance.InterruptedAt.IsZero() && !instance.InterruptedAt.Before(a.Created) && !instance.InterruptedAt.After(now) {
+		a.InterruptedAt = instance.InterruptedAt
+	}
 	return a
 }
 
@@ -190,7 +199,10 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		token := hex.EncodeToString(digest[:])
 		now := c.now()
 		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
-		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || (profile.ID == "x64-docker" && c.Infrastructure.WorkerLifecycleDelivery)) {
+		if profile.Capability == "" {
+			spec.NativeRuntimeVersion = 1
+		}
+		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || c.Infrastructure.WorkerLifecycleDelivery) {
 			if j.Policy.RuntimeMinutes > 55 {
 				return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
 			}
@@ -646,7 +658,7 @@ func (c *Controller) Observe(ctx context.Context, id string) (PublicAllocation, 
 	if !ok {
 		return PublicAllocation{}, false, nil
 	}
-	refreshReason := a.State == "terminated" && a.EndReason == ""
+	refreshReason := a.State == "terminated" && (a.EndReason == "" || (Interrupted(a.EndReason) && a.InterruptedAt.IsZero()))
 	if a.InstanceID != "" && (a.State != "terminated" || refreshReason) {
 		v, e := c.Cloud.Inspect(ctx, a.InstanceID)
 		if e != nil {
