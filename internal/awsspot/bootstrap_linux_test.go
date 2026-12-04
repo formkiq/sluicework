@@ -127,6 +127,7 @@ func TestUbuntuBootstrapPrivilegesAndMetadataFirewall(t *testing.T) {
 		t.Fatal(e)
 	}
 	s := spec()
+	s.NativeLifecycleVersion = spot.NativeLifecycleVersion
 	if runtime.GOARCH == "amd64" {
 		s.Profile, _ = spot.LookupProfile("x64-standard")
 		s.Job.Platform = "linux-x64"
@@ -140,7 +141,7 @@ func TestUbuntuBootstrapPrivilegesAndMetadataFirewall(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for name, data := range map[string][]byte{"runner.tar.gz": archive.Bytes(), "bootstrap.sh": []byte(script)} {
+	for name, data := range map[string][]byte{"runner.tar.gz": archive.Bytes(), "bootstrap.sh": []byte(unpackNativeBootstrap(t, script))} {
 		if e = os.WriteFile(filepath.Join(dir, name), data, 0600); e != nil {
 			t.Fatal(e)
 		}

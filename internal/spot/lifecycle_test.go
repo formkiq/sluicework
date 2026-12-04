@@ -111,3 +111,73 @@ func TestExistingActionsDeliverySettingDoesNotAlterShellAdmission(t *testing.T) 
 		t.Fatal("missing private destination accepted")
 	}
 }
+
+func TestStandardLifecycleDeliveryRequiresItsOwnOptInAndKeepsRuntime(t *testing.T) {
+	for _, mode := range []string{"disabled", "docker-only", "enabled", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			c, store, cloud, runners, now := fixture(t)
+			enableX64(c)
+			issuer := &grantCloud{fakeCloud: cloud, unavailable: mode == "unavailable"}
+			c.Cloud = issuer
+			c.Infrastructure.HookDiagnosticsDelivery = &HookDeliveryConfig{RoleARN: "arn:aws:iam::123456789012:role/example-hook-writer", LogGroupARN: "arn:aws:logs:eu-central-1:123456789012:log-group:/example/private"}
+			c.Infrastructure.WorkerLifecycleDelivery = mode == "docker-only"
+			enabled := mode == "enabled" || mode == "unavailable"
+			c.Infrastructure.StandardLifecycleDelivery = enabled
+			j := x64Job("standard-diagnostic", "org/one")
+			if enabled {
+				j.Policy.RuntimeMinutes = 55
+			}
+			a, ready, err := c.Ensure(context.Background(), j)
+			if err != nil || !ready {
+				t.Fatal("native admission changed", ready, err)
+			}
+			state, _ := store.Load(context.Background())
+			s := state.Allocations[j.ID].Spec
+			if s.NativeLifecycleVersion != NativeLifecycleVersion || (s.HookDelivery != nil) != enabled || (s.HookGrant != nil) != (mode == "enabled") || s.Validate() != nil {
+				t.Fatal("standard delivery opt-in not safely snapshotted")
+			}
+			if !s.Expires.Equal(now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)) {
+				t.Fatal("diagnostics changed original expiry")
+			}
+			if issuer.grants != map[bool]int{true: 1, false: 0}[enabled] {
+				t.Fatal("unexpected grant request")
+			}
+			var events []PrivateLifecycle
+			c.PrivateLifecycleLog = func(v PrivateLifecycle) { events = append(events, v) }
+			instance := cloud.instances[a.InstanceID]
+			instance.State = "terminated"
+			instance.Reason = "Client.InstanceInitiatedShutdown"
+			cloud.instances[a.InstanceID] = instance
+			if _, _, err = c.Observe(context.Background(), j.ID); err != nil {
+				t.Fatal(err)
+			}
+			if len(events) != 1 || events[0].Reason != "guest_shutdown" {
+				t.Fatal("guest poweroff became interruption evidence", events)
+			}
+			if done, err := c.Retire(context.Background(), j.ID); err != nil || !done {
+				t.Fatal("optional delivery blocked cleanup", done, err)
+			}
+			state, _ = store.Load(context.Background())
+			if len(state.Allocations) != 0 || len(runners.r) != 0 {
+				t.Fatal("runner/slot retained after confirmed termination")
+			}
+		})
+	}
+}
+func TestStandardDeliveryLimitAppliesOnlyToOptedInAMD64(t *testing.T) {
+	c, _, cloud, runners, _ := fixture(t)
+	enableX64(c)
+	c.Infrastructure.StandardLifecycleDelivery = true
+	if c.Infrastructure.Validate(c.Approved) == nil {
+		t.Fatal("standard export without private destination accepted")
+	}
+	c.Infrastructure.HookDiagnosticsDelivery = &HookDeliveryConfig{RoleARN: "arn:aws:iam::123456789012:role/example-hook-writer", LogGroupARN: "arn:aws:logs:eu-central-1:123456789012:log-group:/example/private"}
+	j := x64Job("too-long", "org/one")
+	j.Policy.RuntimeMinutes = 56
+	if _, _, err := c.Ensure(context.Background(), j); err == nil || runners.created != 0 || len(cloud.calls) != 0 {
+		t.Fatal("unsupported delivery lifetime reached registration", err)
+	}
+	if _, ready, err := c.Ensure(context.Background(), job("legacy-arm", "org/one")); err != nil || !ready {
+		t.Fatal("standard AMD64 opt-in altered ARM runtime", err)
+	}
+}

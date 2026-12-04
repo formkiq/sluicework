@@ -21,6 +21,10 @@ for name in ('apt-get', 'shutdown', 'systemctl'):
     path = stubs / name
     path.write_text('#!/bin/sh\nprintf "%s %s\\n" "${0##*/}" "$*" >> /root/stub-calls\n')
     path.chmod(0o755)
+# This fixture runs only in its disposable --network=none Ubuntu container.
+# The native supervisor deliberately uses an absolute, root-controlled path.
+Path('/usr/bin/systemctl').write_bytes((stubs/'systemctl').read_bytes())
+Path('/usr/bin/systemctl').chmod(0o755)
 curl = stubs / 'curl'
 curl.write_text('''#!/usr/bin/python3
 import shutil, sys

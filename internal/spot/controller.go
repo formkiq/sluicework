@@ -190,7 +190,10 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		token := hex.EncodeToString(digest[:])
 		now := c.now()
 		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
-		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || (profile.ID == "x64-docker" && c.Infrastructure.WorkerLifecycleDelivery)) {
+		if profile.Capability == "" {
+			spec.NativeLifecycleVersion = NativeLifecycleVersion
+		}
+		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || (profile.ID == "x64-docker" && c.Infrastructure.WorkerLifecycleDelivery) || (profile.ID == "x64-standard" && c.Infrastructure.StandardLifecycleDelivery)) {
 			if j.Policy.RuntimeMinutes > 55 {
 				return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
 			}

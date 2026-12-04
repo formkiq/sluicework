@@ -1,0 +1,111 @@
+# Standard AMD64 Spot shutdown diagnostics
+
+New `x64-standard` allocations record the native runner supervisor's observations
+before requesting poweroff. This addresses a diagnostic gap: the earlier wrapper
+discarded `run.sh`'s return value. It does not establish what initiated historical
+shutdowns or change retry, placement, fleet capacity or artifact verification.
+
+## Records and interpretation
+
+The root supervisor writes the existing bounded lifecycle v1 schema to
+`/run/sluicework-spot/lifecycle.jsonl`: at most 64 records and 32 KiB, mode 600
+inside a root-only directory. Records include sequence, elapsed milliseconds,
+component, event, fixed reason, exit code or observed signal, and sender class.
+They exclude arguments, workflow inputs, environment variables, credentials and
+raw command output. Sequence orders observations by this supervisor, not events
+it could not see. Missing evidence remains unknown.
+
+| Observation | Recorded meaning |
+| --- | --- |
+| Listener returns 0 | `listener_completed`; listener completion does not prove workflow success |
+| Listener returns a nonzero status | `unexpected_exit`, with the actual exit code |
+| Listener is directly observed to exit from a signal | `unexpected_exit`, numeric signal, sender `unknown` |
+| Supervisor receives TERM/INT/HUP | `supervisor_signal`; no claim about who sent it or GitHub cancellation |
+| Original runtime expires | `lifetime_expired`, or `lifetime_expiring` when reserving an opt-in upload interval |
+| Wrapper requests poweroff | `poweroff`, retaining the first observed stop reason |
+
+In particular, exit code 143 stays an exit code. It is not rewritten into proof
+of an external SIGTERM or AWS reclaim. An unexpected supervisor error with no
+child result records `unexpected_exit` with no invented code or signal.
+GitHub's authenticated selected terminal run remains authoritative for the job.
+EC2 `Client.InstanceInitiatedShutdown` remains `guest_shutdown`; only confirmed
+AWS Spot reason codes authorize the existing interruption fallback.
+[EC2 state reasons](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_StateReason.html).
+
+## Opt-in private retention
+
+VM-local recording is the default. For a diagnostic trial, set
+`standardLifecycleDelivery: true` in the protected dispatcher's existing `spot`
+infrastructure object, alongside its reviewed `hookDiagnosticsDelivery`
+destination. The existing Docker `workerLifecycleDelivery` flag does not opt
+standard runners in. This new flag applies only to `x64-standard`; ARM and
+Docker profiles retain their existing export settings.
+
+Delivery uses the existing private log group, retention and allocation-scoped
+`logs:PutLogEvents` grant. No instance role or new provider permission is added.
+The root-only uploader reuses the reviewed signing, validation, buffering,
+partial-rejection and acknowledgment implementation. Its native adapter admits
+only lifecycle records, not Actions hook files or delivery reports. It sends
+while the runner executes and prioritizes stop, exit and poweroff records.
+Credentials stay in root-only bootstrap configuration and never enter the job's
+environment or diagnostic records. Existing metadata denial and privilege
+restrictions remain enforced.
+
+The opt-in route must have `runtimeMinutes` at most **55**. Longer grants need a
+separately reviewed renewal protocol. Export-disabled standard profiles retain
+their configured runtime. With export enabled, shutdown starts two seconds
+inside that same deadline; a hung child is stopped with one second reserved for
+the existing sealed-outbox flush. No deadline is extended. The systemd unit
+signals the root supervisor first (`KillMode=mixed`), allowing it to seal and
+flush before systemd's bounded final group cleanup.
+
+Full disks, rejected/expired grants, HTTP 200 partial rejection, network outages
+and upload timeouts never become job results or block retirement. Grant setup
+that cannot fit EC2's payload limit is reported privately and falls back to local
+diagnostics; a trial must verify acknowledged delivery was actually prepared.
+
+## Packaging and upgrade behavior
+
+The new supervisor revision is frozen in each native allocation before launch.
+Pre-upgrade allocations with no revision retain byte-identical legacy bootstrap
+code, including during uncertain EC2 launch recovery. New native allocations
+receive reviewed scripts through gzip-compressed private user data; no mutable
+script download or Docker AMI is required. EC2's 16 KiB raw user-data cap and the
+uploader's private configuration bound are still enforced before launch.
+[cloud-init gzip support](https://docs.cloud-init.io/en/latest/explanation/format/gzip.html),
+[EC2 user-data limits](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html).
+
+The Docker image assets, versions and readiness checks are unchanged. Existing
+ordinary native workers are not upgraded or restarted in place.
+
+## Receiving-organization qualification
+
+Local fixtures exercise real disposable child processes and the running uploader
+with synthetic CloudWatch responses. They cover clean completion, exit 143,
+direct child SIGTERM with unknown sender, supervisor SIGTERM, expiry, full-disk
+failures, partial rejection, expired grants and unavailable delivery. This is not
+live Spot qualification.
+
+1. Use an isolated approved trial route and fresh native AMD64 Spot capacity,
+   with this dispatcher revision, `x64-standard` and a 55-minute runtime. Preserve
+   the repository's reviewed source/workflow binding and artifact contract.
+2. Run a representative **40–50 minute build**, not a sleep-only test. Verify
+   Spot placement and the selected native worker. Authenticate the uploaded
+   artifact and digest in the existing completion workflow and execute its
+   existing native verification suite.
+3. After termination, retrieve the allocation's `kind: lifecycle` envelopes
+   from the existing private stream. Check the complete listener exit/signal and
+   supervisor poweroff records, their fingerprints and sequence, and correlate
+   them with the selected GitHub result, allocation timestamps and EC2 reason.
+   Record unknown provenance explicitly; do not infer it from guest shutdown.
+4. Confirm the instance is terminated, its encrypted root volume is gone, the
+   ephemeral GitHub runner is removed and the fleet slot is released.
+5. Repeat with delivery unavailable. Verify retirement still meets the original
+   deadline and the authenticated GitHub result remains authoritative. Exercise
+   explicit cancellation and expiry separately, retaining evidence when delivery
+   is healthy. Restore the isolated trial settings and verify no trial workers,
+   volumes or registrations remain.
+
+Keep all account, resource, repository, run, artifact and raw log details in the
+receiving organization's private trial report. Share only sanitized qualification
+results upstream. Keep production export disabled until that trial passes.

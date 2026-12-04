@@ -51,18 +51,19 @@ cat > /usr/local/libexec/sluicework-spot-start.sh <<'SH'
 exec /usr/bin/python3 /usr/local/libexec/sluicework-spot-start.py
 SH
 chmod 0555 /usr/local/libexec/sluicework-spot-start.sh
-cat > /usr/local/libexec/sluicework-spot-run <<'PY'
-#!/usr/bin/python3
-import json,os,pathlib,subprocess,time
-c=json.loads(pathlib.Path('/run/sluicework-spot/config.json').read_text())
-threads=str(c['cpus']);env={**os.environ,'HOME':'/home/runner','ACTIONS_RUNNER_HOOK_JOB_STARTED':'/usr/local/libexec/sluicework-spot-start.sh','CARGO_BUILD_JOBS':threads,'CMAKE_BUILD_PARALLEL_LEVEL':threads,'MAKEFLAGS':'-j'+threads,'NX_PARALLEL':threads,'OMP_NUM_THREADS':threads,'OPENBLAS_NUM_THREADS':threads}
-try:
- subprocess.run(['runuser','-u','runner','--','setpriv','--no-new-privs','--','env',*[k+'='+v for k,v in env.items() if k in ['HOME','ACTIONS_RUNNER_HOOK_JOB_STARTED','CARGO_BUILD_JOBS','CMAKE_BUILD_PARALLEL_LEVEL','MAKEFLAGS','NX_PARALLEL','OMP_NUM_THREADS','OPENBLAS_NUM_THREADS']],'/opt/sluicework-runner/run.sh','--jitconfig',c['jit']],cwd='/opt/sluicework-runner',timeout=max(1,c['expires']-int(time.time())),check=False)
-except Exception:
- print('Spot runner stopped before completing its assigned build',flush=True)
-finally:
- subprocess.run(['systemctl','poweroff','--no-block'],check=False)
+# Shared fixed-schema lifecycle code and optional private uploader are supplied
+# by the matching dispatcher, not fetched from a mutable remote location.
+install -d -m 0700 /usr/local/libexec/sluicework-native
+python3 - <<'PY'
+from pathlib import Path
+assets = __NATIVE_ASSETS__
+for name, text in assets.items():
+ p=Path('/usr/local/libexec/sluicework-native')/name;p.write_text(text);p.chmod(0o500)
 PY
+cat > /usr/local/libexec/sluicework-spot-run <<'SH'
+#!/bin/bash
+exec /usr/bin/python3 /usr/local/libexec/sluicework-native/supervise.py
+SH
 chmod 0555 /usr/local/libexec/sluicework-spot-run
 cat > /etc/systemd/system/sluicework-spot.service <<'UNIT'
 [Unit]
@@ -74,6 +75,9 @@ Type=simple
 WorkingDirectory=/opt/sluicework-runner
 ExecStart=/usr/local/libexec/sluicework-spot-run
 Restart=no
+# Stop the root supervisor first; it seals diagnostics before the uploader.
+KillMode=mixed
+TimeoutStopSec=8s
 LimitCORE=0
 UMask=0077
 NoNewPrivileges=yes

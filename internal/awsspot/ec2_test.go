@@ -103,6 +103,11 @@ func TestLaunchIsSingleJobSpotWithNoAWSIdentityAndEncryptedDisposableDisk(t *tes
 	if e != nil {
 		t.Fatal(e)
 	}
+	if len(script) > 16384 {
+		t.Fatal("bootstrap exceeds its size limit")
+	}
+	compressed := strings.HasPrefix(string(script), "\x1f\x8b")
+	script = []byte(unpackNativeBootstrap(t, string(script)))
 	tmp := filepath.Join(t.TempDir(), "bootstrap.sh")
 	if e = os.WriteFile(tmp, script, 0600); e != nil {
 		t.Fatal(e)
@@ -123,13 +128,14 @@ func TestLaunchIsSingleJobSpotWithNoAWSIdentityAndEncryptedDisposableDisk(t *tes
 			t.Fatal("bootstrap lets workflow steps read instance metadata", guard)
 		}
 	}
-	for _, guard := range []string{"'setpriv','--no-new-privs'", "NoNewPrivileges=yes", "usermod --gid runner --groups '' runner", "$(id -u runner) -ne 0"} {
+	privilegeGuard := "'setpriv','--no-new-privs'"
+	if compressed {
+		privilegeGuard = "'/usr/bin/setpriv', '--no-new-privs'"
+	}
+	for _, guard := range []string{privilegeGuard, "NoNewPrivileges=yes", "usermod --gid runner --groups '' runner", "$(id -u runner) -ne 0"} {
 		if !strings.Contains(string(script), guard) {
 			t.Fatal("bootstrap does not constrain custom-image runner privileges", guard)
 		}
-	}
-	if len(script) > 16384 {
-		t.Fatal("bootstrap exceeds its size limit")
 	}
 }
 func TestLaunchRefusesExposedOrMisplacedNetwork(t *testing.T) {
