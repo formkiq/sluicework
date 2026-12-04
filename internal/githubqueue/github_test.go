@@ -259,6 +259,34 @@ func TestLinuxPoolCountsBothArchitecturesWithoutCustomLabels(t *testing.T) {
 	}
 }
 
+func TestNativeLinuxPoolsRequireDefaultRunnerGroup(t *testing.T) {
+	for _, platform := range []string{"linux-arm64", "linux-x64"} {
+		t.Run(platform, func(t *testing.T) {
+			p, m, _ := peerFixture(t)
+			p.inventory = map[string][]githubapp.Runner{}
+			arch := "ARM64"
+			if platform == "linux-x64" {
+				arch = "X64"
+			}
+			for i, group := range []string{"Default", "Sluicework Spot", ""} {
+				m.runners = append(m.runners, githubapp.Runner{ID: int64(i + 1), Status: "online", GroupName: group, Labels: []githubapp.RunnerLabel{{Name: "self-hosted"}, {Name: "Linux"}, {Name: arch}, {Name: "sluicework-spot-fixture"}}})
+			}
+			request := Request{Repository: "o/r"}
+			n, err := p.Available(context.Background(), request, Target{Platform: platform, Label: "self-hosted", Host: "local"})
+			if err != nil || n != 1 {
+				t.Fatalf("native Default-group capacity = %d: %v", n, err)
+			}
+			// A selected dedicated target still matches its exact unique runner label.
+			m.runners = m.runners[1:2]
+			p.inventory = map[string][]githubapp.Runner{}
+			n, err = p.Available(context.Background(), request, Target{Platform: platform, Label: "sluicework-spot-fixture", Host: "local"})
+			if err != nil || n != 1 {
+				t.Fatalf("dedicated runner capacity = %d: %v", n, err)
+			}
+		})
+	}
+}
+
 func TestWorkflowIdentityCacheIsBoundedAndDoesNotCacheFailures(t *testing.T) {
 	p, m, _ := peerFixture(t)
 	old := m.call

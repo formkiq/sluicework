@@ -793,7 +793,8 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 		os, arch, _ := strings.Cut(target.Platform, "-")
 		if (target.Platform == "linux" || spot.ValidPlatform(target.Platform)) && target.Label == "self-hosted" && strings.EqualFold(runner.GroupName, "Default") && labels["self-hosted"] && labels["linux"] && (target.Platform == "linux" || labels[spot.RunnerArch(target.Platform)]) {
 			count++
-		} else if arch != "" && labels[strings.ToLower(target.Label)] && labels[os] && labels[arch] {
+		} else if arch != "" && target.Label != "self-hosted" && labels[strings.ToLower(target.Label)] && labels[os] && labels[arch] {
+			// Only named targets may use runners outside the Default Linux pool.
 			// Shared organization inventory can repeat the same registration.
 			key := fmt.Sprintf("%d:%s", runner.ID, runner.Name)
 			if !seen[key] {
