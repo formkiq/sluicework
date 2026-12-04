@@ -1,0 +1,24 @@
+{{- $meta := site.Params.sluiceworkPublication -}}
+{{- $entries := slice -}}
+{{- $probes := slice -}}
+{{- range $meta.probeInstants -}}
+  {{- $at := time.AsTime . -}}
+  {{- $probes = $probes | append (dict "at" ($at.UTC.Format "2006-01-02T15:04:05.999999999Z07:00") "offset" ((time.In $meta.timezone $at).Format "-07:00")) -}}
+{{- end -}}
+{{- if eq .Kind "page" -}}
+  {{- with . -}}
+    {{- if and (not .Draft) (.OutputFormats.Get "html") (or (not $meta.sections) (in $meta.sections .Section)) -}}
+      {{- if not (strings.HasPrefix (.OutputFormats.Get "html").Permalink $meta.originPrefix) -}}{{- errorf "Managed publication page has an unapproved site origin" -}}{{- end -}}
+      {{- $id := .Param $meta.stableIdParam -}}
+      {{- if not $id -}}{{- errorf "Managed publication page requires a persistent content identifier" -}}{{- end -}}
+      {{- if .PublishDate.IsZero -}}{{- errorf "Managed publication page requires a resolved publication date" -}}{{- end -}}
+      {{- $entry := dict "contentId" $id "language" .Language.Lang "publishAt" (.PublishDate.UTC.Format "2006-01-02T15:04:05.999999999Z07:00") "canonicalPath" ((.OutputFormats.Get "html").RelPermalink) -}}
+      {{- if not .ExpiryDate.IsZero -}}
+        {{- $entry = merge $entry (dict "expiresAt" (.ExpiryDate.UTC.Format "2006-01-02T15:04:05.999999999Z07:00")) -}}
+      {{- end -}}
+      {{- $entries = $entries | append $entry -}}
+      {{- $probes = $probes | append (dict "at" (.PublishDate.UTC.Format "2006-01-02T15:04:05.999999999Z07:00") "offset" ((time.In $meta.timezone .PublishDate).Format "-07:00")) -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- dict "schemaVersion" 1 "complete" true "entryCount" (len $entries) "repository" $meta.repository "repositoryId" $meta.repositoryId "ref" $meta.ref "target" $meta.target "sourceSha" $meta.sourceSha "timezone" $meta.timezone "generatedAt" $meta.generatedAt "generator" (dict "adapterVersion" "1" "hugoVersion" $meta.hugoVersion "timezoneDataVersion" $meta.tzdataVersion "timezoneProbes" $probes) "entries" $entries | jsonify -}}

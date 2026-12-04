@@ -204,3 +204,31 @@ func TestPublicationDuplicateCompletesOnlyTheDuplicateCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestConditionalPublicationMustRetainSelectedAttemptAndCannotDowngrade(t *testing.T) {
+	p, m, f := peerFixture(t)
+	repo := p.Config.Repositories[0]
+	conditional := &ConditionalReference{Version: 1, Target: "site", IntentID: "00000000-0000-4000-8000-000000000002", ReleaseID: "00000000-0000-4000-8000-000000000003", Generation: 1, ManifestDigest: "sha256:" + strings.Repeat("d", 64), DueDigest: "sha256:" + strings.Repeat("e", 64)}
+	up := Request{Conditional: conditional, ID: f.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: 1, ParentAttempt: 1, Kind: "site", CheckID: 8, CheckSHA: f.SourceSHA, SourceSHA: f.SourceSHA, WorkflowSHA: f.SourceSHA, Ref: "main", State: "completed", Conclusion: "success", Attempt: &Attempt{RunID: 42}}
+	p.Store = publicationReader{map[string]Request{up.Key(): up}}
+	rule := Coordinator{File: "complete.yml", Kind: "publish", WorkerWorkflow: "publish.yml", Publication: &PublicationRule{Targets: map[string]string{"site": "site"}}}
+	f.Version = 5
+	f.Conditional = conditional
+	f.OperationKey = conditional.IntentID
+	f.ParentID = 2
+	f.Upstream = &BuildReference{ParentID: 1, ParentAttempt: 1, Kind: "site"}
+	m.call = func(string, string, any) (any, error) {
+		return map[string]any{"id": 8, "head_sha": f.CheckSHA, "status": "completed", "conclusion": "success", "app": map[string]string{"slug": "github-actions"}, "external_id": "sluicework-v3:1:1:" + up.ID}, nil
+	}
+	parent := workflowRun{Event: "workflow_dispatch"}
+	result, e := p.publication(context.Background(), repo, rule, parent, *f)
+	if e != nil || result.OperationKey != conditional.IntentID {
+		t.Fatal(e, result)
+	}
+	f.Version = 4
+	f.Conditional = nil
+	f.OperationKey = ""
+	if _, e = p.publication(context.Background(), repo, rule, parent, *f); !errors.Is(e, errRejected) {
+		t.Fatal("conditional upstream downgraded to unbound publication", e)
+	}
+}

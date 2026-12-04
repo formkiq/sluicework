@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sluicework/internal/githubapp"
+	"sluicework/internal/publication"
 )
 
 var ErrNotFound = errors.New("queue request not found")
@@ -135,40 +136,41 @@ type SpotClaim struct {
 	Released         bool                   `json:"released,omitempty"`
 }
 type Request struct {
-	PRBaseRef        string       `json:"prBaseRef,omitempty"`
-	Event            string       `json:"event,omitempty"`
-	PRNumber         int          `json:"prNumber,omitempty"`
-	BaseSHA          string       `json:"baseSha,omitempty"`
-	Superseded       bool         `json:"superseded,omitempty"`
-	SupersededReason string       `json:"supersededReason,omitempty"`
-	WorkerWorkflow   string       `json:"workerWorkflow,omitempty"`
-	Publication      *Publication `json:"publication,omitempty"`
-	QueueDeadline    time.Time    `json:"queueDeadline,omitempty"`
-	Spot             *SpotClaim   `json:"spot,omitempty"`
-	ID               string       `json:"id"`
-	Repository       string       `json:"repository"`
-	RepositoryID     int64        `json:"repositoryId"`
-	ParentID         int64        `json:"parentId"`
-	ParentAttempt    int          `json:"parentAttempt"`
-	ParentWorkflow   string       `json:"parentWorkflow"`
-	CheckID          int64        `json:"checkId"`
-	CheckSHA         string       `json:"checkSha"`
-	SourceSHA        string       `json:"sourceSha"`
-	WorkflowSHA      string       `json:"workflowSha"`
-	Ref              string       `json:"ref"`
-	Kind             string       `json:"kind"`
-	ArtifactID       int64        `json:"artifactId"`
-	Created          time.Time    `json:"created"`
-	Policy           Policy       `json:"policy"`
-	Placement        string       `json:"placement"`
-	Attempt          *Attempt     `json:"attempt,omitempty"`
-	History          []Attempt    `json:"history,omitempty"`
-	NextTier         int          `json:"nextTier"`
-	State            string       `json:"state"`
-	Error            string       `json:"error,omitempty"`
-	Conclusion       string       `json:"conclusion,omitempty"`
-	CallbackSent     bool         `json:"callbackSent,omitempty"`
-	Version          int64        `json:"version"`
+	Conditional      *ConditionalReference `json:"conditional,omitempty"`
+	PRBaseRef        string                `json:"prBaseRef,omitempty"`
+	Event            string                `json:"event,omitempty"`
+	PRNumber         int                   `json:"prNumber,omitempty"`
+	BaseSHA          string                `json:"baseSha,omitempty"`
+	Superseded       bool                  `json:"superseded,omitempty"`
+	SupersededReason string                `json:"supersededReason,omitempty"`
+	WorkerWorkflow   string                `json:"workerWorkflow,omitempty"`
+	Publication      *Publication          `json:"publication,omitempty"`
+	QueueDeadline    time.Time             `json:"queueDeadline,omitempty"`
+	Spot             *SpotClaim            `json:"spot,omitempty"`
+	ID               string                `json:"id"`
+	Repository       string                `json:"repository"`
+	RepositoryID     int64                 `json:"repositoryId"`
+	ParentID         int64                 `json:"parentId"`
+	ParentAttempt    int                   `json:"parentAttempt"`
+	ParentWorkflow   string                `json:"parentWorkflow"`
+	CheckID          int64                 `json:"checkId"`
+	CheckSHA         string                `json:"checkSha"`
+	SourceSHA        string                `json:"sourceSha"`
+	WorkflowSHA      string                `json:"workflowSha"`
+	Ref              string                `json:"ref"`
+	Kind             string                `json:"kind"`
+	ArtifactID       int64                 `json:"artifactId"`
+	Created          time.Time             `json:"created"`
+	Policy           Policy                `json:"policy"`
+	Placement        string                `json:"placement"`
+	Attempt          *Attempt              `json:"attempt,omitempty"`
+	History          []Attempt             `json:"history,omitempty"`
+	NextTier         int                   `json:"nextTier"`
+	State            string                `json:"state"`
+	Error            string                `json:"error,omitempty"`
+	Conclusion       string                `json:"conclusion,omitempty"`
+	CallbackSent     bool                  `json:"callbackSent,omitempty"`
+	Version          int64                 `json:"version"`
 }
 
 func (r Request) Key() string {
@@ -236,11 +238,12 @@ type Fleet interface {
 	Retire(context.Context, string) (bool, error)
 }
 type Engine struct {
-	Fleet  Fleet
-	Store  Store
-	GitHub GitHub
-	ID     string
-	Now    func() time.Time
+	Publications *publication.Service
+	Fleet        Fleet
+	Store        Store
+	GitHub       GitHub
+	ID           string
+	Now          func() time.Time
 }
 
 func (e *Engine) now() time.Time {
@@ -370,6 +373,14 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			continue
 		}
 		r.Error = ""
+		if peer, ok := e.GitHub.(*Peer); ok && peer.Conditional != nil {
+			if metadataErr := peer.Conditional.ObserveBuild(ctx, *r, o); metadataErr != nil {
+				requestErrors = append(requestErrors, metadataErr)
+				if !githubapp.RetryAt(metadataErr).IsZero() {
+					return fleetErr
+				}
+			}
+		}
 		if o.Found && (o.ID <= 0 || (r.Attempt.RunID != 0 && r.Attempt.RunID != o.ID)) {
 			return errors.New("worker identity changed")
 		}
@@ -561,6 +572,18 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		}
 	}
 	// Leave time to persist authenticated discoveries and dispatch accepted work.
+	if e.Publications != nil {
+		budget := min(12*time.Second, time.Until(deadlineOf(ctx))/3)
+		publicationCtx, stop := context.WithTimeout(ctx, budget)
+		publicationErr := e.Publications.Tick(publicationCtx)
+		stop()
+		if publicationErr != nil {
+			requestErrors = append(requestErrors, publicationErr)
+			if !githubapp.RetryAt(publicationErr).IsZero() {
+				return fleetErr
+			}
+		}
+	}
 	// Discovery gets at most half the remaining tick, capped at twenty seconds.
 	end, _ := ctx.Deadline()
 	budget := min(20*time.Second, time.Until(end)/2)
@@ -811,6 +834,8 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	}
 	return fleetErr
 }
+
+func deadlineOf(ctx context.Context) time.Time { end, _ := ctx.Deadline(); return end }
 func (e *Engine) cleanupBlockedPublication(ctx context.Context, r *Request, o Observation) error {
 	if r.Publication == nil || r.State != "blocked" || !o.Found || o.Status != "completed" || r.Spot == nil || r.Spot.Allocation == nil || r.Spot.Released || e.Fleet == nil {
 		return nil

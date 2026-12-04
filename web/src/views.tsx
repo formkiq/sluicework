@@ -1,5 +1,6 @@
 import { ProviderOptions } from './provider-auth'
 import { PersonalAgents } from './personal-agents'
+import { PublicationTargets } from './publication'
 import {
   Activity,
   ArrowUpRight,
@@ -471,14 +472,14 @@ export function Machines({ cluster: c, admin, actions: a }: Props) {
   )
 }
 export function Jobs({ cluster: c, admin, actions: a }: Props) {
-  const [tab, setTab] = useState<'templates' | 'schedules'>('templates')
+  const [tab, setTab] = useState<'templates' | 'schedules' | 'publications'>('templates')
   return (
     <>
       <Heading
         title="Jobs"
         description="Run approved templates and manage recurring work."
         action={
-          (admin || tab === 'schedules') && (
+          tab !== 'publications' && (admin || tab === 'schedules') && (
             <button
               className="primary"
               disabled={tab === 'schedules' && !c.jobs.length}
@@ -505,8 +506,9 @@ export function Jobs({ cluster: c, admin, actions: a }: Props) {
           <CalendarClock size={15} />
           Schedules <span>{c.schedules.length}</span>
         </button>
+        <button className={tab==='publications'?'selected':''} onClick={()=>setTab('publications')}><CalendarClock size={15}/>Publications</button>
       </div>
-      {tab === 'templates' ? (
+      {tab === 'publications' ? <PublicationTargets admin={admin}/> : tab === 'templates' ? (
         <Panel title="Approved templates">
           {!c.jobs.length ? (
             <Empty title="No approved templates">

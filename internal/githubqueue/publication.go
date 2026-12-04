@@ -70,13 +70,13 @@ var errPublicationPending = errors.New("upstream build verification is pending")
 
 func (p *Peer) publication(ctx context.Context, repo Repository, rule Coordinator, parent workflowRun, file RequestFile) (*Publication, error) {
 	if rule.Publication == nil {
-		if file.Version != 3 || file.Upstream != nil || file.OperationKey != "" {
+		if (file.Version != 3 && !(file.Version == 5 && file.Conditional != nil)) || file.Upstream != nil || file.OperationKey != "" {
 			return nil, fmt.Errorf("%w: build request has publication fields", errRejected)
 		}
 		return nil, nil
 	}
 	policy := rule.Publication
-	if file.Version != 4 || parent.Event == "pull_request" || file.PR != 0 || file.SourceSHA != file.WorkflowSHA || file.CheckSHA != file.SourceSHA || !policy.allowsBranch(repo, file.Ref) {
+	if (file.Version != 4 && !(file.Version == 5 && file.Conditional != nil)) || parent.Event == "pull_request" || file.PR != 0 || file.SourceSHA != file.WorkflowSHA || file.CheckSHA != file.SourceSHA || !policy.allowsBranch(repo, file.Ref) {
 		return nil, fmt.Errorf("%w: publication requires an approved current branch", errRejected)
 	}
 	if file.Upstream == nil {
@@ -87,7 +87,7 @@ func (p *Peer) publication(ctx context.Context, repo Repository, rule Coordinato
 		return &Publication{Target: target, OperationKey: file.OperationKey}, nil
 	}
 	ref := file.Upstream
-	if file.OperationKey != "" || ref.ParentID <= 0 || ref.ParentAttempt <= 0 || !namePattern.MatchString(ref.Kind) || ref.Kind == "direct" {
+	if (file.OperationKey != "" && (file.Conditional == nil || file.OperationKey != file.Conditional.IntentID)) || ref.ParentID <= 0 || ref.ParentAttempt <= 0 || !namePattern.MatchString(ref.Kind) || ref.Kind == "direct" {
 		return nil, fmt.Errorf("%w: invalid upstream build identity", errRejected)
 	}
 	target := policy.Targets[ref.Kind]
@@ -98,6 +98,12 @@ func (p *Peer) publication(ctx context.Context, repo Repository, rule Coordinato
 	upstream, err := p.Store.Get(ctx, key)
 	if err != nil {
 		return nil, err
+	}
+	if upstream.Conditional != nil && file.Conditional == nil {
+		return nil, fmt.Errorf("%w: scheduled upstream requires its bound release identity", errRejected)
+	}
+	if file.Conditional != nil && (target != file.Conditional.Target || upstream.Conditional == nil || *upstream.Conditional != *file.Conditional) {
+		return nil, fmt.Errorf("%w: conditional release differs from upstream", errRejected)
 	}
 	if upstream.Publication != nil || upstream.RepositoryID != repo.ID || upstream.Repository != repo.Name || upstream.ParentID != ref.ParentID || upstream.ParentAttempt != ref.ParentAttempt || upstream.Kind != ref.Kind || upstream.SourceSHA != file.SourceSHA || upstream.CheckSHA != file.SourceSHA || upstream.WorkflowSHA != file.WorkflowSHA || upstream.Ref != file.Ref || upstream.Attempt == nil || upstream.Attempt.RunID <= 0 {
 		return nil, fmt.Errorf("%w: publication source differs from upstream build", errRejected)
@@ -121,7 +127,7 @@ func (p *Peer) publication(ctx context.Context, repo Repository, rule Coordinato
 	if check.Conclusion != "success" {
 		return nil, fmt.Errorf("%w: upstream artifact verification failed", errRejected)
 	}
-	return &Publication{Target: target, Upstream: &UpstreamBuild{BuildReference: *ref, ID: upstream.ID, Key: key, CheckID: upstream.CheckID, WorkerRunID: upstream.Attempt.RunID}}, nil
+	return &Publication{Target: target, OperationKey: file.OperationKey, Upstream: &UpstreamBuild{BuildReference: *ref, ID: upstream.ID, Key: key, CheckID: upstream.CheckID, WorkerRunID: upstream.Attempt.RunID}}, nil
 }
 
 func (p *Peer) publicationStillApproved(r Request) bool {

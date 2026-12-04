@@ -482,6 +482,11 @@ limit (default 3, zero pauses admissions), including uncertain/terminating slots
 
 ## Optional isolated publication
 
+Repositories with dated static content can add [conditional scheduled
+publication](conditional-publication.md). This opt-in reconciles a durable
+authenticated timetable and live coverage ledger before admitting fresh builds;
+it reuses the placement, artifact verification and isolated publication path.
+
 Build-only integrations keep request version 3 and `sluicework-build.yml`.
 Publication is opt-in: configure a separate reviewed `workerWorkflow` and a
 `publication` rule on the coordinator in the dispatcher's private repository
