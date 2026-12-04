@@ -515,3 +515,18 @@ test('closed PR cancellation keeps the admitted identity after GitHub removes ru
   f.selected.output.text = JSON.stringify({ version: 3, backendId: 'test', request: f.request })
   await assert.rejects(f.resolve(), /Missing queued PR binding/)
 })
+
+test('conditional build and publication completion retain version five and immutable attempt identity',async()=>{
+ for(const publication of [false,true]){
+  const f=fixture({publication})
+  const conditional={version:1,target:'site',intentId:'00000000-0000-4000-8000-000000000002',releaseId:'00000000-0000-4000-8000-000000000003',generation:1,manifestDigest:'sha256:'+'d'.repeat(64),dueDigest:'sha256:'+'e'.repeat(64)}
+  f.request.conditional=conditional
+  if(publication)f.request.publication.operationKey=conditional.intentId
+  f.selected.output.text=JSON.stringify({version:3,backendId:'test',request:f.request})
+  const result=await f.resolve()
+  assert.equal(result.queueRequest.version,5);assert.deepEqual(result.receipt.conditional,conditional);assert.deepEqual(result.queueRequest.conditional,conditional)
+  if(publication)assert.equal(result.queueRequest.operationKey,conditional.intentId)
+  authenticateQueuedRequest(result,JSON.stringify(result.queueRequest))
+  assert.throws(()=>authenticateQueuedRequest(result,JSON.stringify({...result.queueRequest,conditional:{...conditional,intentId:conditional.releaseId}})))
+ }
+})

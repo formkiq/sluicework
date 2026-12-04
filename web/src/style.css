@@ -1695,3 +1695,9 @@ textarea {
 .personal-task { margin: 14px 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
 .personal-task h4 { margin: 0 0 8px; }
 .personal-task details pre { max-height: 320px; overflow: auto; }
+
+.publication-target { border-top: 1px solid var(--border); padding: 24px 0; }
+.publication-target h3 { margin: 0 0 12px; overflow-wrap: anywhere; }
+.publication-target .detail-grid { margin: 20px 0; }
+.publication-target .actions { flex-wrap: wrap; }
+.publication-target details { margin-top: 20px; }

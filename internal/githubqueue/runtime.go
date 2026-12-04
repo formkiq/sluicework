@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"sluicework/internal/githubapp"
+	"sluicework/internal/publication"
 )
 
 func NewEngine(cfg Config, key []byte, store interface {
@@ -23,7 +24,7 @@ func NewEngine(cfg Config, key []byte, store interface {
 		}
 		peer.Clients[repo.Name] = client
 	}
-	return &Engine{Store: store, GitHub: peer, ID: cfg.BackendID}, nil
+	return configurePublication(&Engine{Store: store, GitHub: peer, ID: cfg.BackendID}, peer)
 }
 
 // NewLocalEngine preserves the private-file checks used by server installations.
@@ -42,7 +43,30 @@ func NewLocalEngine(cfg Config, store interface {
 		}
 		peer.Clients[repo.Name] = client
 	}
-	return &Engine{Store: store, GitHub: peer, ID: cfg.BackendID}, nil
+	return configurePublication(&Engine{Store: store, GitHub: peer, ID: cfg.BackendID}, peer)
+}
+
+func configurePublication(engine *Engine, peer *Peer) (*Engine, error) {
+	if !peer.Config.ConditionalPublication {
+		return engine, nil
+	}
+	var store publication.Store
+	switch state := engine.Store.(type) {
+	case *SQLiteStore:
+		var err error
+		store, err = publication.NewSQLite(state.DB)
+		if err != nil {
+			return nil, err
+		}
+	case *DynamoStore:
+		store = &publication.DynamoStore{Client: state.Client, Table: state.Table}
+	default:
+		return nil, errors.New("conditional publication requires a qualified durable store")
+	}
+	provider := &PublicationProvider{Peer: peer, Store: store}
+	peer.Conditional = provider
+	engine.Publications = &publication.Service{Store: store, Provider: provider, Owner: peer.Config.BackendID, Now: peer.Now}
+	return engine, nil
 }
 
 func queueAppConfig(cfg Config, repository string) githubapp.Config {
