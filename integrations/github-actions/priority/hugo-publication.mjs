@@ -10,6 +10,14 @@ import {hash} from './conditional.mjs'
 const pattern=/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/
 const ensure=(v,m)=>{if(!v)throw Error(m)}
 const stamp=date=>new Date(date).toISOString()
+// Official release builds append a Git commit hash before feature metadata;
+// Homebrew may emit only +extended/+withdeploy. Neither changes the release pin.
+// Prerelease/development suffixes are deliberately not normalized into a release.
+export function hugoReleaseVersion(output){
+  const match=/^hugo v(\d+\.\d+\.\d+)(?:-([a-f0-9]{7,64}))?(?:\+[^\s]+)?(?:\s|$)/i.exec(String(output).trim())
+  ensure(match,'Unrecognized Hugo release version')
+  return match[1]
+}
 export function validatePublicationManifest(m,target){
   ensure(m?.schemaVersion===1&&m.complete===true&&Array.isArray(m.entries)&&m.entryCount===m.entries.length&&m.entries.length<=10000,'Incomplete or oversized publication manifest')
   ensure(m.target===target.target&&m.ref===target.ref&&m.timezone===target.timezone&&m.repository===target.repository&&m.repositoryId===target.repositoryId&&/^[a-f0-9]{40}$/.test(m.sourceSha),'Publication manifest identity differs')
@@ -44,7 +52,7 @@ export function generateHugoManifest({cwd=process.cwd(),hugo='hugo',target,sourc
   ensure(pattern.test(target.stableIdParam)&&Array.isArray(target.sections)&&target.sections.every(s=>pattern.test(s)),'Configure stableIdParam and managed sections')
   ensure(target.hugoVersion&&target.timezoneDataVersion&&tzdataVersion===target.timezoneDataVersion,'Hugo timezone-data version differs from the reviewed policy')
   const run=args=>{try{return execFileSync(hugo,args,{cwd,encoding:'utf8',maxBuffer:3*1024*1024,timeout:120000,stdio:['ignore','pipe','pipe']})}catch(error){const status=Number.isInteger(error.status)?error.status:'unknown';throw Error(`Hugo metadata extraction failed (exit ${status}); check the reviewed date, stable-ID and build configuration`)}}
-  const version=/\bhugo v([^+\s]+)/.exec(run(['version']))?.[1]
+  const version=hugoReleaseVersion(run(['version']))
   ensure(version===target.hugoVersion,'Hugo executable differs from the repository pin')
   const args=['--environment',environment,'--config',configFiles.join(',')]
   const config=JSON.parse(run(['config',...args,'--format','json']))
@@ -58,7 +66,7 @@ export function generateHugoManifest({cwd=process.cwd(),hugo='hugo',target,sourc
     // Render one metadata document per HTML page. Unlike RegularPages, this
     // includes renderable pages whose effective build.list is "never"; Hugo
     // still excludes headless/render-never pages, drafts and non-HTML outputs.
-    for(const name of ['home.sluicework.json','index.sluicework.json','page.html','single.html','_default/single.html']){
+    for(const name of ['home.sluicework.json','index.sluicework.json','page.html','single.html','_default/single.html','section.html','list.html','_default/list.html']){
       const file=join(layouts,name);mkdirSync(join(file,'..'),{recursive:true});writeFileSync(file,template)
     }
     const params={...target,originPrefix:target.origin.replace(/\/$/,'')+'/',sourceSha,generatedAt:stamp(now),hugoVersion:version,tzdataVersion,probeInstants:[stamp(now),stamp(new Date(Date.parse(now)+183*86400000))]}
@@ -97,7 +105,7 @@ export function generateHugoManifest({cwd=process.cwd(),hugo='hugo',target,sourc
     // Only shortcode definitions remain for grammar checks; the metadata
     // templates never execute them or render bodies, JS or images.
     const languages=Object.fromEntries(Object.entries(config.languages||{}).map(([key,value])=>[key,{...value,buildfuture:true,buildexpired:true,builddrafts:false}]))
-    const metadataConfig={...config,buildfuture:true,buildexpired:true,builddrafts:false,...(Object.keys(languages).length?{languages}:{}),theme:[],module:{...config.module,imports:[],mounts},params:{...config.params,sluiceworkPublication:params},outputformats:{...config.outputformats,sluicework:{mediaType:'application/json',baseName:'publication-manifest',isPlainText:true,notAlternative:true}},outputs:{...config.outputs,home:['Sluicework']},segments:{sluiceworkmetadata:{includes:[{kind:'{home,page}',output:'{sluicework,html}'}]}},disablealiases:true,disablesitemap:true,disablerss:true,build:{...config.build,writeStats:false}}
+    const metadataConfig={...config,buildfuture:true,buildexpired:true,builddrafts:false,...(Object.keys(languages).length?{languages}:{}),theme:[],module:{...config.module,imports:[],mounts},params:{...config.params,sluiceworkPublication:params},outputformats:{...config.outputformats,sluicework:{mediaType:'application/json',baseName:'publication-manifest',isPlainText:true,notAlternative:true}},outputs:{...config.outputs,home:['Sluicework']},segments:{sluiceworkmetadata:{includes:[{kind:'{home,page,section}',output:'{sluicework,html}'}]}},disablealiases:true,disablesitemap:true,disablerss:true,build:{...config.build,writeStats:false}}
     writeFileSync(overlay,JSON.stringify(metadataConfig))
     run(['--environment',environment,'--config',overlay,'--configDir',empty,'--destination',destination,'--buildFuture','--buildExpired','--renderSegments','sluiceworkmetadata','--clock',stamp(now),'--noBuildLock'])
     const files=[];function walk(dir){for(const f of readdirSync(dir,{withFileTypes:true})){const p=join(dir,f.name);if(f.isDirectory())walk(p);else {ensure(f.isFile()&&lstatSync(p).size<=2*1024*1024,'Invalid or oversized Hugo metadata output');files.push(p);ensure(files.length<=10128,'Too many Hugo metadata documents')}}}walk(destination)

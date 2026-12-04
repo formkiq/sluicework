@@ -25,12 +25,12 @@ test('durable index acknowledgment is separate from transport artifact existence
 })
 test('publication evidence binds selected worker, exact artifact and the freshly rendered inventory',()=>{
  const conditional={version:1,target:'site',releaseId,generation:1,manifestDigest:admission.manifestDigest,dueDigest:admission.dueDigest}
- const selected={request:{id:'ordinary',sourceSha:source,workflowSha:source,attempt:{runId:201},publication:{target:'site',upstream:{workerRunId:151}},conditional}}
+ const selected={request:{id:'ordinary',sourceSha:source,workflowSha:source,attempt:{runId:201},publication:{target:'site',operationKey:intentId,upstream:{workerRunId:151}},conditional}}
  const inventoryBytes=Buffer.from(JSON.stringify({schemaVersion:1,repositoryId:100001,target:'site',sourceSha:source,renderedAt:'2030-06-10T00:01:00.000Z',entries:[]}))
  const bundle={version:1,sourceSha:source,workflowSha:source,renderedAt:'2030-06-10T00:01:00.000Z',inventoryDigest:hash(inventoryBytes)}
  const index={...conditional,sourceSha:source},artifact={id:301,digest:hash(Buffer.from('ZIP')),expired:false,workflow_run:{id:151,head_sha:source}}
  const args={selected,index,bundle,inventoryBytes,artifact,env:{...env,GITHUB_RUN_ID:'201'}}
- const e=publicationEvidence(args);assert.equal(e.version,2);assert.equal(e.requestId,releaseId);assert.equal(e.artifactDigest,artifact.digest)
+ const e=publicationEvidence(args);assert.equal(e.version,2);assert.equal(e.requestId,releaseId);assert.equal(e.artifactDigest,artifact.digest);assert.equal(e.operationKey,intentId)
  for(const changed of [{artifact:{...artifact,expired:true}},{artifact:{...artifact,workflow_run:{id:999,head_sha:source}}},{inventoryBytes:Buffer.from('{}')},{index:{...index,generation:2}},{bundle:{...bundle,inventoryDigest:hash(Buffer.from('tampered'))}},{env:{...env,GITHUB_RUN_ID:'202'}}])assert.throws(()=>publicationEvidence({...args,...changed}))
 })
 

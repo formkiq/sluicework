@@ -63,6 +63,6 @@ export function publicationEvidence({selected,index,bundle,inventoryBytes,artifa
   requireThat(positive(artifact?.id)&&digest(artifact.digest)&&artifact.expired===false&&artifact.workflow_run?.id===(p.upstream?.workerRunId||r.attempt.runId)&&artifact.workflow_run?.head_sha===r.sourceSha,'Unverified publication bundle artifact')
   const c=r.conditional
   if(c)requireThat(c.generation===index.generation&&c.manifestDigest===index.manifestDigest&&c.target===p.target,'Publication intent changed after build')
-  return {version:2,requestId:c?.releaseId||r.id,target:p.target,sourceSha:r.sourceSha,workflowSha:r.workflowSha,workerRunId:r.attempt.runId,artifactId:artifact.id,artifactDigest:artifact.digest,renderedAt:bundle.renderedAt,inventoryDigest:bundle.inventoryDigest,liveRevision:r.sourceSha,generation:index.generation,manifestDigest:index.manifestDigest,dueDigest:c?.dueDigest||hash(Buffer.alloc(0))}
+  return {version:2,operationKey:p.operationKey||'',requestId:c?.releaseId||r.id,target:p.target,sourceSha:r.sourceSha,workflowSha:r.workflowSha,workerRunId:r.attempt.runId,artifactId:artifact.id,artifactDigest:artifact.digest,renderedAt:bundle.renderedAt,inventoryDigest:bundle.inventoryDigest,liveRevision:r.sourceSha,generation:index.generation,manifestDigest:index.manifestDigest,dueDigest:c?.dueDigest||hash(Buffer.alloc(0))}
 }
 export function sameConditional(a,b){return isDeepStrictEqual(a,b)}

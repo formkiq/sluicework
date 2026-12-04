@@ -93,6 +93,13 @@ exact pinned executable, production configuration/environment and effective
 page model for aliases, cascades, drafts, languages, render eligibility, dates
 and permalinks. The qualified executable pin is Hugo 0.170.1; qualify other
 versions with the same real-Hugo fixtures before changing that pin.
+Official release commit suffixes and build metadata are normalized to that
+release number; development and prerelease versions do not satisfy the pin.
+Managed articles include leaf pages and file-backed branch bundles
+(`_index.md` and `_index.html`). A branch bundle with an explicit stable ID or
+resolved publication date must supply both. Undated structural listings without
+an ID remain navigation. HTML content must already be allowed by the reviewed
+site configuration; extraction preserves that security policy.
 
 ```sh
 PUBLICATION_TARGET=site HUGO_TZDATA_VERSION=utc \
@@ -227,6 +234,12 @@ Restore requires an empty publication store. Stop the old owner before migration
 preserve outstanding attempts, and reconcile source, current live inventory and
 any publishers before enabling the replacement. Exports contain private metadata
 and must remain outside public source/artifacts.
+Confirmed state retains the selected publisher's operation key, run and artifact
+evidence even when the timetable is empty. Recovery resolves scheduled publishers
+by that intent-specific key and reauthenticates the run, receipt, bundle and live
+inventory. Older snapshots can recover the key from archived confirmed attempts;
+ordinary publication continues to use its existing source key. Reconciliation
+does not dispatch another publication or enable a restored target.
 
 Synthetic Go/Node fixtures cover idle weeks, coalescing, concurrent evaluators,
 lost responses, retries, cancellation, expiry, index validation, timezone rules,

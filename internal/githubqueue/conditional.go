@@ -600,6 +600,12 @@ func (p *PublicationProvider) publicationResult(ctx context.Context, t publicati
 	if evidence.WorkerRunID != observed.ID || evidence.SourceSHA != r.SourceSHA || evidence.WorkflowSHA != r.WorkflowSHA || evidence.Target != t.Name {
 		return out, publication.ErrInvalid
 	}
+	if evidence.OperationKey != "" && evidence.OperationKey != r.Publication.OperationKey {
+		return out, publication.ErrInvalid
+	}
+	// Older v2 receipts omitted this field. Derive it from the authenticated
+	// selected queue record, never from a workflow input or a guessed run.
+	evidence.OperationKey = r.Publication.OperationKey
 	// Bind the artifact referenced by the receipt to the selected upstream worker.
 	var artifact artifact
 	if e = p.Peer.api(ctx, t.Repository, "GET", fmt.Sprintf("/actions/artifacts/%d", evidence.ArtifactID), nil, &artifact); e != nil {
@@ -623,10 +629,45 @@ func (p *PublicationProvider) publicationResult(ctx context.Context, t publicati
 	out.Inventory = live
 	return out, nil
 }
-func (p *PublicationProvider) ReconcileLive(ctx context.Context, t publication.Target, snapshot *publication.Snapshot) (*publication.Evidence, []byte, error) {
-	r, e := p.Peer.Store.Get(ctx, publicationSourceKey(t.RepositoryID, &Publication{Target: t.Name}, snapshot.Manifest.SourceSHA))
+func (p *PublicationProvider) ReconcileLive(ctx context.Context, t publication.Target, state *publication.State) (*publication.Evidence, []byte, error) {
+	if state == nil || state.Snapshot == nil || state.Target.Key() != t.Key() || state.Target.Repository != t.Repository {
+		return nil, nil, publication.ErrInvalid
+	}
+	source := state.Snapshot.Manifest.SourceSHA
+	operation := ""
+	recorded := state.LastPublication
+	if recorded != nil && recorded.SourceSHA == source {
+		if recorded.Target != t.Name || recorded.WorkflowSHA != source || recorded.WorkerRunID <= 0 || (recorded.OperationKey != "" && !namePattern.MatchString(recorded.OperationKey)) {
+			return nil, nil, publication.ErrInvalid
+		}
+		operation = recorded.OperationKey
+	} else {
+		recorded = nil
+		// Bounded compatibility with snapshots written before publisher identity
+		// was retained explicitly. A confirmed release's last dispatched intent
+		// is its scoped publisher key; ordinary publication remains the fallback.
+		for index := len(state.Recent) - 1; index >= 0; index-- {
+			outcome := state.Recent[index]
+			if outcome.State != "confirmed" || len(outcome.AttemptsDetail) == 0 {
+				continue
+			}
+			intent := outcome.AttemptsDetail[len(outcome.AttemptsDetail)-1]
+			if intent.SourceSHA == source && intent.Dispatched && namePattern.MatchString(intent.ID) {
+				operation = intent.ID
+				break
+			}
+		}
+	}
+	r, e := p.Peer.Store.Get(ctx, publicationSourceKey(t.RepositoryID, &Publication{Target: t.Name, OperationKey: operation}, source))
+	if errors.Is(e, ErrNotFound) && recorded == nil && operation != "" {
+		operation = ""
+		r, e = p.Peer.Store.Get(ctx, publicationSourceKey(t.RepositoryID, &Publication{Target: t.Name}, source))
+	}
 	if e != nil {
 		return nil, nil, e
+	}
+	if r.Publication == nil || r.Publication.Target != t.Name || r.Publication.OperationKey != operation || r.RepositoryID != t.RepositoryID || r.Repository != t.Repository || r.SourceSHA != source || r.WorkflowSHA != source || r.Ref != t.Branch || (recorded != nil && (r.Attempt == nil || r.Attempt.RunID != recorded.WorkerRunID)) {
+		return nil, nil, publication.ErrInvalid
 	}
 	o, e := p.publicationResult(ctx, t, r)
 	if e != nil {
@@ -634,6 +675,14 @@ func (p *PublicationProvider) ReconcileLive(ctx context.Context, t publication.T
 	}
 	if o.State != "confirmed" {
 		return nil, nil, errors.New("no authenticated completed publication covers the current live revision")
+	}
+	if recorded != nil {
+		expected, actual := *recorded, *o.Evidence
+		expected.RenderedAt = expected.RenderedAt.UTC()
+		actual.RenderedAt = actual.RenderedAt.UTC()
+		if expected != actual {
+			return nil, nil, publication.ErrInvalid
+		}
 	}
 	return o.Evidence, o.Inventory, nil
 }

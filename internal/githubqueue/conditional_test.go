@@ -4,10 +4,107 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"sluicework/internal/publication"
 	"strings"
 	"testing"
 )
+
+type publicationArtifactFixture struct {
+	*mockRepository
+	receipt []byte
+}
+
+func (f publicationArtifactFixture) PublicationArtifact(_ context.Context, id int64, _ string, filename string, _ int) ([]byte, error) {
+	if id != 202 || filename != "publication.json" {
+		return nil, fmt.Errorf("unexpected metadata request")
+	}
+	return f.receipt, nil
+}
+
+type publicationHTTPFixture func(*http.Request) (*http.Response, error)
+
+func (f publicationHTTPFixture) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestReconcileLiveResolvesExactScheduledPublisher(t *testing.T) {
+	for _, mode := range []string{"scheduled", "legacy-receipt", "legacy-history", "ordinary", "wrong-worker", "wrong-operation", "wrong-artifact", "wrong-live-inventory", "wrong-recorded-release"} {
+		t.Run(mode, func(t *testing.T) {
+			peer, m, _ := peerFixture(t)
+			target := conditionalTarget()
+			source := strings.Repeat("a", 40)
+			operation := "00000000-0000-4000-8000-000000000001"
+			if mode == "ordinary" {
+				operation = ""
+			}
+			r := Request{ID: "00000000-0000-4000-8000-000000000002", Repository: target.Repository, RepositoryID: target.RepositoryID, SourceSHA: source, WorkflowSHA: source, Ref: "main", WorkerWorkflow: "publisher.yml", State: "completed", Publication: &Publication{Target: target.Name, OperationKey: operation, Upstream: &UpstreamBuild{WorkerRunID: 151}}, Attempt: &Attempt{RequestID: "00000000-0000-4000-8000-000000000003", RunID: 201, Target: Target{Platform: "linux-x64", Host: "cloud"}}}
+			peer.Store = publicationReader{rows: map[string]Request{r.Key(): r}}
+			inventory, _ := json.Marshal(publication.Inventory{SchemaVersion: 1, RepositoryID: target.RepositoryID, Target: target.Name, SourceSHA: source, RenderedAt: peer.now(), Entries: []publication.Entry{}})
+			evidence := publication.Evidence{Version: 2, RequestID: "release-one", OperationKey: operation, Target: target.Name, SourceSHA: source, WorkflowSHA: source, WorkerRunID: 201, ArtifactID: 301, ArtifactDigest: publication.Hash([]byte("synthetic bundle")), RenderedAt: peer.now(), InventoryDigest: publication.Hash(inventory), LiveRevision: source, Generation: 1, ManifestDigest: publication.Hash([]byte("manifest")), DueDigest: publication.Hash(nil)}
+			recorded := evidence
+			state := &publication.State{Target: target, Snapshot: &publication.Snapshot{Manifest: publication.Manifest{SourceSHA: source}}, LastPublication: &recorded}
+			if mode == "legacy-history" {
+				state.LastPublication = nil
+				state.Recent = []publication.Outcome{{State: "confirmed", AttemptsDetail: []publication.Intent{{ID: operation, SourceSHA: source, Dispatched: true}}}}
+			}
+			if mode == "wrong-worker" {
+				recorded.WorkerRunID = 999
+			}
+			if mode == "wrong-recorded-release" {
+				recorded.RequestID = "other-release"
+			}
+			if mode == "legacy-receipt" {
+				evidence.OperationKey = ""
+			}
+			if mode == "wrong-operation" {
+				evidence.OperationKey = "other-operation"
+			}
+			receipt, _ := json.Marshal(publicationRecord{Version: 2, Repository: r.Repository, SourceSHA: source, RunID: 201, Target: target.Name, OperationKey: operation, Status: "published", Evidence: &evidence})
+			peer.Clients[r.Repository] = publicationArtifactFixture{m, receipt}
+			m.call = func(method, path string, body any) (any, error) {
+				if method != "GET" {
+					t.Fatal("reconciliation attempted a write", method, path)
+				}
+				switch path {
+				case "/repos/o/r/actions/workflows/publisher.yml":
+					return map[string]any{"id": 10}, nil
+				case "/repos/o/r/actions/runs/201":
+					return map[string]any{"id": 201, "run_attempt": 1, "workflow_id": 10, "path": ".github/workflows/publisher.yml", "event": "workflow_dispatch", "head_sha": source, "head_branch": "main", "display_title": r.RunTitle(), "status": "completed", "conclusion": "success", "repository": map[string]any{"id": 7, "full_name": r.Repository, "private": true}, "head_repository": map[string]string{"full_name": r.Repository}}, nil
+				case "/repos/o/r/actions/runs/201/jobs?per_page=100":
+					return map[string]any{"total_count": 1, "jobs": []any{map[string]any{"runner_id": 99, "status": "completed", "conclusion": "success"}}}, nil
+				case "/repos/o/r/actions/runs/201/artifacts?per_page=100":
+					return map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 202, "name": publicationArtifactName(r), "size_in_bytes": len(receipt), "digest": publication.Hash(receipt), "workflow_run": map[string]any{"id": 201, "head_sha": source}}}}, nil
+				case "/repos/o/r/actions/artifacts/301":
+					worker := 151
+					if mode == "wrong-artifact" {
+						worker = 999
+					}
+					return map[string]any{"id": 301, "digest": evidence.ArtifactDigest, "workflow_run": map[string]any{"id": worker, "head_sha": source}}, nil
+				}
+				return nil, fmt.Errorf("unexpected request %s", path)
+			}
+			provider := PublicationProvider{Peer: peer, HTTP: &http.Client{Transport: publicationHTTPFixture(func(request *http.Request) (*http.Response, error) {
+				if request.URL.String() != target.Origin+target.InventoryPath {
+					t.Fatal("unapproved inventory origin")
+				}
+				body := string(inventory)
+				if mode == "wrong-live-inventory" {
+					body = "{}"
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}}
+			got, live, err := provider.ReconcileLive(context.Background(), target, state)
+			if strings.HasPrefix(mode, "wrong-") {
+				if err == nil {
+					t.Fatal("unrelated publisher accepted", mode)
+				}
+			} else if err != nil || got == nil || got.OperationKey != operation || string(live) != string(inventory) {
+				t.Fatal("selected publisher not reconciled", got, err)
+			}
+		})
+	}
+}
 
 func conditionalTarget() publication.Target {
 	return publication.Target{Repository: "o/r", RepositoryID: 7, Name: "site", Branch: "main", Owner: "test", Timezone: "Etc/UTC", HugoVersion: "0.170.1", TimezoneDataVersion: "utc", Origin: "https://example.test", InventoryPath: "/inventory.json", BuildWorkflow: "ci.yml", ManifestWorkflow: "index.yml", AutomationActorID: 200001}

@@ -58,6 +58,7 @@ type fakeProvider struct {
 	busy           bool
 	liveEvidence   *Evidence
 	live           []byte
+	reconciled     *State
 	store          Store
 }
 
@@ -107,7 +108,8 @@ func (f *fakeProvider) Observe(_ context.Context, _ Target, i Intent, _ *Release
 	}
 	return Observation{State: "pending", RunID: i.RunID}, nil
 }
-func (f *fakeProvider) ReconcileLive(context.Context, Target, *Snapshot) (*Evidence, []byte, error) {
+func (f *fakeProvider) ReconcileLive(_ context.Context, _ Target, state *State) (*Evidence, []byte, error) {
+	f.reconciled = state
 	return f.liveEvidence, f.live, nil
 }
 func newFixture(t *testing.T, entries []Entry) (*Service, *SQLiteStore, *fakeProvider, *time.Time) {
@@ -157,6 +159,7 @@ func coverage(v State, at time.Time) (Evidence, []byte) {
 	if v.Active != nil {
 		e.RequestID = v.Active.ID
 		e.DueDigest = v.Active.DueDigest()
+		e.OperationKey = v.Active.Attempts[len(v.Active.Attempts)-1].ID
 	}
 	return e, inventory
 }
@@ -364,6 +367,86 @@ func TestRestoreIsPausedAndPreservesCoverageAndIntent(t *testing.T) {
 	v.Target.Enabled = true
 	if _, e = s.SaveTarget(ctx, v.Target, v.Revision); e == nil {
 		t.Fatal("restore enabled without reconciliation")
+	}
+}
+
+func TestRestoreReconcilesScheduledPublisherBeforeAndAfterArchival(t *testing.T) {
+	for _, archived := range []bool{false, true} {
+		t.Run(map[bool]string{false: "in-flight", true: "archived"}[archived], func(t *testing.T) {
+			s, store, f, now := newFixture(t, []Entry{futureEntry()})
+			*now = futureEntry().PublishAt
+			if err := s.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			v := mustState(t, store)
+			evidence, inventory := coverage(v, *now)
+			intent := v.Active.Attempts[0]
+			f.observations[intent.ID] = Observation{State: "confirmed", Evidence: &evidence, Inventory: inventory}
+			if archived {
+				*now = now.Add(time.Minute)
+				if err := s.Tick(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if mustState(t, store).Active != nil {
+					t.Fatal("fixture publisher did not finish before backup")
+				}
+			}
+			backup, err := Export(ctx, store, s.Owner, *now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "restore.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			restored, err := NewSQLite(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = Restore(ctx, restored, backup, s.Owner); err != nil {
+				t.Fatal(err)
+			}
+			s.Store, f.store = restored, restored
+			f.liveEvidence, f.live = &evidence, inventory
+			v = mustState(t, restored)
+			if err = s.Reconcile(ctx, v.Target.Key(), v.Revision); err != nil {
+				t.Fatal(err)
+			}
+			v = mustState(t, restored)
+			if v.Target.Enabled || v.RestoreRequired || v.Active != nil || v.LastPublication == nil || *v.LastPublication != evidence || len(v.Recent) != 1 || v.Recent[0].AttemptsDetail[0].ID != intent.ID {
+				t.Fatal("restored publisher identity or pause lost", v)
+			}
+			if archived && (f.reconciled == nil || f.reconciled.LastPublication.OperationKey != intent.ID) {
+				t.Fatal("reconciliation omitted the archived publisher identity")
+			}
+			if !archived && f.reconciled != nil {
+				t.Fatal("already authenticated active publisher was resolved again")
+			}
+			if err = s.Tick(ctx); err != nil || len(f.dispatches) != 1 {
+				t.Fatal("restore duplicated publication", err, f.dispatches)
+			}
+		})
+	}
+}
+
+func TestPublisherIdentitySurvivesEmptyTimetableAndResetsWithPolicy(t *testing.T) {
+	s, store, _, now := newFixture(t, []Entry{})
+	v := mustState(t, store)
+	evidence, inventory := coverage(v, *now)
+	evidence.OperationKey = "00000000-0000-4000-8000-000000000001"
+	if err := s.RecordCoverage(ctx, v.Target.Key(), evidence, inventory); err != nil {
+		t.Fatal(err)
+	}
+	v = mustState(t, store)
+	if v.LastPublication == nil || *v.LastPublication != evidence || len(v.Occurrences) != 0 {
+		t.Fatal("empty timetable dropped publisher identity")
+	}
+	v.Target.Enabled = false
+	v.Target.Origin = "https://other.example.test"
+	changed, err := s.SaveTarget(ctx, v.Target, v.Revision)
+	if err != nil || changed.LastPublication != nil || changed.Snapshot != nil || !changed.RestoreRequired {
+		t.Fatal("changed policy retained previous publisher identity", err)
 	}
 }
 func TestManifestValidationAndSourceOrdering(t *testing.T) {

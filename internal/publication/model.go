@@ -275,6 +275,7 @@ func (r Release) DueDigest() string {
 }
 
 type Evidence struct {
+	OperationKey    string    `json:"operationKey,omitempty"`
 	Version         int       `json:"version"`
 	RequestID       string    `json:"requestId"`
 	Target          string    `json:"target"`
@@ -306,6 +307,7 @@ type Outcome struct {
 	Attempts       int       `json:"attempts"`
 }
 type State struct {
+	LastPublication  *Evidence             `json:"lastPublication,omitempty"`
 	Target           Target                `json:"target"`
 	Revision         int64                 `json:"revision"`
 	Generation       int64                 `json:"generation"`

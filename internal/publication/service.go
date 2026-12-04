@@ -29,7 +29,7 @@ type Provider interface {
 	BusyBuild(context.Context, Target, string) (bool, error)
 	Dispatch(context.Context, Target, Intent, *Release) (int64, error)
 	Observe(context.Context, Target, Intent, *Release) (Observation, error)
-	ReconcileLive(context.Context, Target, *Snapshot) (*Evidence, []byte, error)
+	ReconcileLive(context.Context, Target, *State) (*Evidence, []byte, error)
 }
 type Service struct {
 	noops    sync.Map // Bounded by configured targets; no per-minute durable history.
@@ -149,6 +149,7 @@ func (s *Service) SaveTarget(ctx context.Context, t Target, expected int64) (Sta
 			return v, ErrConflict
 		}
 		v.Snapshot = nil
+		v.LastPublication = nil
 		for key, o := range v.Occurrences {
 			if o.Confirmed != nil {
 				o.PreviousEvidence = append(o.PreviousEvidence, *o.Confirmed)
@@ -713,11 +714,7 @@ func (s *Service) advance(ctx context.Context, v *State) error {
 	return s.Store.Save(ctx, v)
 }
 func (s *Service) finish(ctx context.Context, v *State, status string) error {
-	r := v.Active
-	v.Recent = append(v.Recent, Outcome{RequestID: r.ID, State: status, At: s.now(), Attempts: len(r.Attempts), AttemptsDetail: slices.Clone(r.Attempts)})
-	if len(v.Recent) > 20 {
-		v.Recent = v.Recent[len(v.Recent)-20:]
-	}
+	s.archiveRelease(v, status)
 	v.Active = nil
 	v.Issue = ""
 	s.evaluate(v, s.now())
@@ -729,12 +726,20 @@ func (s *Service) finish(ctx context.Context, v *State, status string) error {
 	return s.Store.Save(ctx, v)
 }
 
+func (s *Service) archiveRelease(v *State, status string) {
+	r := v.Active
+	v.Recent = append(v.Recent, Outcome{RequestID: r.ID, State: status, At: s.now(), Attempts: len(r.Attempts), AttemptsDetail: slices.Clone(r.Attempts)})
+	if len(v.Recent) > 20 {
+		v.Recent = v.Recent[len(v.Recent)-20:]
+	}
+}
+
 func (s *Service) confirm(ctx context.Context, v *State, e Evidence, raw []byte, reconcile bool) error {
 	var inventory Inventory
 	if Decode(raw, &inventory) != nil || inventory.SchemaVersion != 1 || inventory.RepositoryID != v.Target.RepositoryID || inventory.Target != v.Target.Name || inventory.SourceSHA != e.SourceSHA || !inventory.RenderedAt.Equal(e.RenderedAt) || inventory.Entries == nil || len(inventory.Entries) > MaxEntries || Hash(raw) != e.InventoryDigest {
 		return ErrInvalid
 	}
-	if e.Version != 2 || e.Target != v.Target.Name || !sha.MatchString(e.SourceSHA) || e.WorkflowSHA != e.SourceSHA || e.LiveRevision != e.SourceSHA || e.WorkerRunID <= 0 || e.ArtifactID <= 0 || !digest.MatchString(e.ArtifactDigest) || e.RenderedAt.IsZero() || e.RenderedAt.After(s.now().Add(30*time.Second)) {
+	if e.Version != 2 || (e.OperationKey != "" && !name.MatchString(e.OperationKey)) || e.Target != v.Target.Name || !sha.MatchString(e.SourceSHA) || e.WorkflowSHA != e.SourceSHA || e.LiveRevision != e.SourceSHA || e.WorkerRunID <= 0 || e.ArtifactID <= 0 || !digest.MatchString(e.ArtifactDigest) || e.RenderedAt.IsZero() || e.RenderedAt.After(s.now().Add(30*time.Second)) {
 		return ErrInvalid
 	}
 	current, err := s.Provider.Current(ctx, v.Target)
@@ -793,6 +798,10 @@ func (s *Service) confirm(ctx context.Context, v *State, e Evidence, raw []byte,
 		o.Confirmed = &copy
 		v.Occurrences[key] = o
 	}
+	// Preserve the exact authenticated publisher even for an empty timetable,
+	// after the active reservation is archived, and across backup/restore.
+	copy := e
+	v.LastPublication = &copy
 	return nil
 }
 
@@ -809,6 +818,7 @@ func (s *Service) Reconcile(ctx context.Context, key string, expected int64) err
 	if s.Provider == nil {
 		return ErrInvalid
 	}
+	alreadyConfirmed := false
 	if v.Active != nil {
 		o, e := s.Provider.Observe(ctx, v.Target, v.Active.Attempts[len(v.Active.Attempts)-1], v.Active)
 		if e != nil {
@@ -834,7 +844,9 @@ func (s *Service) Reconcile(ctx context.Context, key string, expected int64) err
 				}
 				return e
 			}
+			alreadyConfirmed = true
 		}
+		s.archiveRelease(&v, o.State)
 		v.Active = nil
 	}
 	if v.Refresh != nil {
@@ -871,8 +883,8 @@ func (s *Service) Reconcile(ctx context.Context, key string, expected int64) err
 		}
 		v.Refresh = nil
 	}
-	if v.Snapshot != nil {
-		evidence, raw, e := s.Provider.ReconcileLive(ctx, v.Target, v.Snapshot)
+	if v.Snapshot != nil && !alreadyConfirmed {
+		evidence, raw, e := s.Provider.ReconcileLive(ctx, v.Target, &v)
 		if e != nil {
 			return e
 		}

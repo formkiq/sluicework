@@ -1,17 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {generateHugoManifest,validatePublicationManifest,buildPublicationInventory,verifyRenderedInventory} from './hugo-publication.mjs'
+import {generateHugoManifest,validatePublicationManifest,buildPublicationInventory,verifyRenderedInventory,hugoReleaseVersion} from './hugo-publication.mjs'
 const sourceSha='a'.repeat(40)
 const target={target:'site',repository:'example-org/site',repositoryId:100001,ref:'main',origin:'https://example.test',timezone:'Etc/UTC',stableIdParam:'publicationId',sections:['blog'],hugoVersion:'0.170.1',timezoneDataVersion:'utc'}
 function fixture(){const cwd=mkdtempSync(join(tmpdir(),'publication-hugo-test-'));mkdirSync(join(cwd,'content/blog'),{recursive:true});mkdirSync(join(cwd,'layouts'),{recursive:true});writeFileSync(join(cwd,'hugo.toml'),'baseURL="https://example.test/"\ntimeZone="Etc/UTC"\n[frontmatter]\npublishDate=["release","publishdate","date"]\n');writeFileSync(join(cwd,'layouts/single.html'),'{{ errorf "Content rendering must not run in metadata mode" }}');writeFileSync(join(cwd,'layouts/home.html'),'{{ errorf "Site rendering must not run in metadata mode" }}');return cwd}
 function page(cwd,path,text){const full=join(cwd,'content',path);mkdirSync(join(full,'..'),{recursive:true});writeFileSync(full,text)}
 let actual
-try{actual=/\bhugo v([^+\s]+)/.exec(execFileSync('hugo',['version'],{encoding:'utf8',stdio:['ignore','pipe','pipe']}))?.[1]}catch{}
+try{actual=hugoReleaseVersion(execFileSync('hugo',['version'],{encoding:'utf8',stdio:['ignore','pipe','pipe']}))}catch{}
 if(process.env.SLUICEWORK_REQUIRE_HUGO==='1'&&actual!=='0.170.1')throw Error('The pinned Hugo CLI is required for CI publication fixtures')
+test('Hugo release normalization accepts official metadata and rejects development versions',()=>{
+ for(const value of ['hugo v0.170.1 linux/amd64','hugo v0.170.1+withdeploy darwin/arm64','hugo v0.170.1-0123456789abcdef0123456789abcdef01234567+extended linux/amd64','hugo v0.170.1-0123456+extended+withdeploy linux/arm64'])assert.equal(hugoReleaseVersion(value),'0.170.1')
+ for(const value of ['hugo v0.170.1-DEV linux/amd64','hugo v0.170.1-rc.1 linux/amd64','hugo v0.170.10oops','other v0.170.1','hugo v0.170'])assert.throws(()=>hugoReleaseVersion(value))
+ assert.equal(hugoReleaseVersion('hugo v0.170.10 linux/amd64'),'0.170.10')
+})
 test('pinned Hugo extracts full desired state without content rendering or production flags', {skip:!actual},()=>{
   const cwd=fixture()
   try{
@@ -32,6 +37,50 @@ test('pinned Hugo extracts full desired state without content rendering or produ
     assert.equal(expired.entries.length,2)
     assert.throws(()=>verifyRenderedInventory(inv,join(cwd,'missing-site')))
   }finally{rmSync(cwd,{recursive:true,force:true})}
+})
+
+test('official release commit suffix is accepted by production metadata extraction',{skip:!actual},()=>{
+ const cwd=fixture()
+ try{
+  page(cwd,'blog/post.md','---\ntitle: Post\nrelease: 2030-06-10\nparams:\n  publicationId: stable-post\n---\nText')
+  const wrapper=join(cwd,'official-hugo')
+  writeFileSync(wrapper,'#!/usr/bin/env python3\nimport os,sys\nif sys.argv[1:]==["version"]:\n print("hugo v'+actual+'-0123456789abcdef0123456789abcdef01234567+extended linux/amd64 BuildDate=2030-01-01T00:00:00Z VendorInfo=gohugoio")\nelse:\n os.execvp("hugo",["hugo",*sys.argv[1:]])\n',{mode:0o700})
+  const m=generateHugoManifest({cwd,hugo:wrapper,target:{...target,hugoVersion:actual},sourceSha,configFiles:['hugo.toml'],tzdataVersion:'utc',now:'2030-06-07T12:00:00Z'})
+  assert.equal(m.generator.hugoVersion,actual)
+  assert.equal(m.entryCount,1)
+ }finally{rmSync(cwd,{recursive:true,force:true})}
+})
+
+test('managed Markdown and HTML branch bundles are complete and obey Hugo eligibility',{skip:!actual},()=>{
+ const cwd=fixture()
+ try{
+  // HTML content remains an explicit production-site security decision; the
+  // metadata adapter must not enable it on the repository's behalf.
+  writeFileSync(join(cwd,'hugo.toml'),'baseURL="https://example.test/"\ntimeZone="Etc/UTC"\n[frontmatter]\npublishDate=["release","publishdate","date"]\n[security]\nallowContent=["^text/markdown$","^text/html$"]\n')
+  writeFileSync(join(cwd,'layouts/list.html'),'{{ errorf "Site list rendering must not run in metadata mode" }}')
+  page(cwd,'blog/_index.md','---\ntitle: Blog listing\n---\nListing')
+  page(cwd,'blog/navigation/_index.md','---\ntitle: Structural navigation\n---\nListing')
+  for(const extension of ['md','html'])page(cwd,`blog/${extension}-article/_index.${extension}`,`---\ntitle: ${extension} article\nrelease: 2030-06-10\nparams:\n  publicationId: stable-${extension}\n---\nArticle`)
+  page(cwd,'blog/hidden/_index.md','---\ntitle: Not renderable\nrelease: 2030-06-10\nbuild:\n  render: never\n---\nHidden')
+  page(cwd,'blog/draft/_index.html','---\ntitle: Draft\nrelease: 2030-06-10\ndraft: true\n---\nDraft')
+  const options={cwd,target:{...target,hugoVersion:actual},sourceSha,configFiles:['hugo.toml'],tzdataVersion:'utc',now:'2030-06-07T12:00:00Z'}
+  const m=generateHugoManifest(options)
+  assert.equal(m.complete,true);assert.equal(m.entryCount,2)
+  assert.deepEqual(m.entries.map(e=>e.contentId).sort(),['stable-html','stable-md'])
+  assert.deepEqual(m.entries.map(e=>e.canonicalPath).sort(),['/blog/html-article/','/blog/md-article/'])
+  assert.ok(m.entries.every(e=>e.publishAt==='2030-06-10T00:00:00Z'))
+  writeFileSync(join(cwd,'layouts/list.html'),'{{ .Title }}')
+  writeFileSync(join(cwd,'layouts/home.html'),'{{ .Title }}')
+  const output=join(cwd,'rendered')
+  execFileSync('hugo',['--config','hugo.toml','--destination',output,'--clock','2030-06-10T00:01:00Z'],{cwd,stdio:['ignore','pipe','pipe']})
+  assert.ok(existsSync(join(output,'blog/html-article/index.html')))
+  assert.ok(existsSync(join(output,'blog/md-article/index.html')))
+  verifyRenderedInventory(buildPublicationInventory(m,{sourceSha,renderedAt:'2030-06-10T00:01:00Z'}),output)
+  page(cwd,'blog/missing/_index.md','---\ntitle: Missing ID\nrelease: 2030-06-10\n---\nText')
+  assert.throws(()=>generateHugoManifest(options))
+  page(cwd,'blog/missing/_index.md','---\ntitle: Missing date\nparams:\n  publicationId: stable-missing-date\n---\nText')
+  assert.throws(()=>generateHugoManifest(options))
+ }finally{rmSync(cwd,{recursive:true,force:true})}
 })
 test('missing IDs, required dates, duplicate identities and mismatched pins fail visibly',{skip:!actual},()=>{
   const cwd=fixture();const t={...target,hugoVersion:actual}

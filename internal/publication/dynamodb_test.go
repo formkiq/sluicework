@@ -136,6 +136,9 @@ func TestDynamoLargeSnapshotAtomicHeadAndDurableRetention(t *testing.T) {
 		t.Fatal("fixture exceeds accepted input bound")
 	}
 	v.Snapshot = &Snapshot{Manifest: m, Raw: raw(m), Digest: Hash(raw(m)), Generation: 1}
+	evidence, _ := coverage(v, m.GeneratedAt)
+	evidence.OperationKey = "00000000-0000-4000-8000-000000000001"
+	v.LastPublication = &evidence
 	if e := store.Save(ctx, &v); e != nil {
 		t.Fatal(e)
 	}
@@ -182,7 +185,7 @@ func TestDynamoLargeSnapshotAtomicHeadAndDurableRetention(t *testing.T) {
 		t.Fatal(e)
 	}
 	restored, e := empty.Get(ctx, v.Target.Key())
-	if e != nil || !restored.RestoreRequired || restored.Target.Enabled || len(restored.Occurrences) != 4000 {
+	if e != nil || !restored.RestoreRequired || restored.Target.Enabled || len(restored.Occurrences) != 4000 || restored.LastPublication == nil || *restored.LastPublication != evidence {
 		t.Fatal("serverless restore lost durable ledger or resumed work", e)
 	}
 }
