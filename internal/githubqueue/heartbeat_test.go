@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -233,6 +234,40 @@ func TestHeartbeatRateLimitStopsTheRemainingRepositoryRefreshes(t *testing.T) {
 	}
 }
 
+type heartbeatDeadlineRepository struct {
+	*mockRepository
+	request func(context.Context, string, string, any, any) error
+}
+
+func (r heartbeatDeadlineRepository) QueueRequest(ctx context.Context, method, path string, body, out any) error {
+	return r.request(ctx, method, path, body, out)
+}
+
+func TestHeartbeatRepositoryTimeoutDoesNotSpendOtherRepositoriesBudget(t *testing.T) {
+	p, m, _ := peerFixture(t)
+	second := p.Config.Repositories[0]
+	second.Name, second.ID = "o/second", 8
+	p.Config.Repositories = append(p.Config.Repositories, second)
+	reads := 0
+	client := heartbeatDeadlineRepository{mockRepository: m, request: func(ctx context.Context, method, path string, body, out any) error {
+		end, ok := ctx.Deadline()
+		if !ok || time.Until(end) <= 0 || time.Until(end) > dispatcherHeartbeatRepositoryBudget {
+			t.Fatal("repository call has no independent bounded deadline")
+		}
+		reads++
+		if reads == 1 {
+			return context.DeadlineExceeded
+		}
+		return m.QueueRequest(ctx, method, path, body, out)
+	}}
+	for _, repo := range p.Config.Repositories {
+		p.Clients[repo.Name] = client
+	}
+	if err := p.Heartbeat(context.Background()); !errors.Is(err, context.DeadlineExceeded) || reads != 2 {
+		t.Fatal("one timed-out repository blocked another", err, reads)
+	}
+}
+
 func TestHeartbeatBudgetRotationSurvivesColdStarts(t *testing.T) {
 	p, m, _ := peerFixture(t)
 	base := p.now()
@@ -260,5 +295,102 @@ func TestHeartbeatBudgetRotationSurvivesColdStarts(t *testing.T) {
 	}
 	if len(seen) != 3 {
 		t.Fatal("cold-start heartbeat order starved a repository", len(seen))
+	}
+}
+
+// A logical invocation deadline avoids real sleeps. The synthetic transport
+// charges each healthy lookup/write one second, including cold cache reads.
+type heartbeatClockBudget struct {
+	context.Context
+	now   *time.Time
+	until time.Time
+}
+
+func (c heartbeatClockBudget) Err() error {
+	if !c.now.Before(c.until) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestHeartbeatFreshnessAcrossFullHealthyRepositorySweeps(t *testing.T) {
+	for _, count := range []int{9, 10} {
+		for _, cold := range []bool{false, true} {
+			t.Run(fmt.Sprintf("repositories-%d/cold-%t", count, cold), func(t *testing.T) {
+				p, m, _ := peerFixture(t)
+				base := p.now()
+				now := base
+				p.Now = func() time.Time { return now }
+				at := map[string]time.Time{}
+				writes := map[string]int{}
+				original := p.Config.Repositories[0]
+				p.Config.Repositories = nil
+				for i := range count {
+					repo := original
+					repo.Name, repo.ID = fmt.Sprintf("example-org/site-%d", i), int64(100001+i)
+					p.Config.Repositories = append(p.Config.Repositories, repo)
+					p.Clients[repo.Name], at[repo.Name] = m, base
+				}
+				var worst time.Duration
+				var budget heartbeatClockBudget
+				checkAges := func() {
+					for _, published := range at {
+						worst = max(worst, now.Sub(published))
+					}
+				}
+				m.call = func(method, path string, body any) (any, error) {
+					checkAges()
+					if err := budget.Err(); err != nil {
+						return nil, err
+					}
+					// Healthy provider calls all complete in one second. A write
+					// that cannot finish inside the invocation is not accepted.
+					end := now.Add(time.Second)
+					if end.After(budget.until) {
+						now = budget.until
+						return nil, context.DeadlineExceeded
+					}
+					now = end
+					checkAges()
+					repo := strings.Join(strings.Split(path, "/")[2:4], "/")
+					if method == "GET" {
+						health, _ := json.Marshal(map[string]any{"version": 3, "backendId": "test", "ready": true, "publicationContract": 1, "at": at[repo]})
+						return map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 9, "name": "Sluicework dispatcher", "head_sha": original.HeartbeatSHA, "external_id": "sluicework-dispatcher:test", "status": "completed", "conclusion": "neutral", "app": map[string]int{"id": 55}, "output": map[string]string{"text": string(health)}}}}, nil
+					}
+					var health struct {
+						At time.Time `json:"at"`
+					}
+					if err := json.Unmarshal([]byte(body.(map[string]any)["output"].(map[string]string)["text"]), &health); err != nil {
+						t.Fatal(err)
+					}
+					if health.At.Sub(at[repo]) < DispatcherHeartbeatRefresh {
+						t.Fatal("healthy record was rewritten before the refresh deadline")
+					}
+					at[repo], writes[repo] = health.At, writes[repo]+1
+					return nil, nil
+				}
+				for minute := range 30 {
+					now = base.Add(time.Duration(minute)*time.Minute + 3*time.Second)
+					checkAges() // Include time between invocation boundaries.
+					if cold {
+						p.heartbeatNext = nil
+					}
+					budget = heartbeatClockBudget{Context: context.Background(), now: &now, until: now.Add(dispatcherHeartbeatBudget)}
+					if err := p.heartbeat(budget); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatal(err)
+					}
+					checkAges()
+				}
+				if worst >= 6*time.Minute {
+					t.Fatalf("healthy dispatcher let a heartbeat expire: worst age %s, consumer expiry 6m", worst)
+				}
+				t.Logf("Worst observed heartbeat age across thirty minute ticks: %s", worst)
+				for repo := range at {
+					if writes[repo] == 0 {
+						t.Fatal("repository never refreshed", repo)
+					}
+				}
+			})
+		}
 	}
 }

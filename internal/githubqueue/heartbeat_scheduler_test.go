@@ -17,6 +17,7 @@ type heartbeatGitHub struct {
 	events *[]string
 	err    error
 	beats  int
+	budget time.Duration
 }
 
 func (g *heartbeatGitHub) Heartbeat(ctx context.Context) error {
@@ -26,10 +27,26 @@ func (g *heartbeatGitHub) Heartbeat(ctx context.Context) error {
 		g.t.Fatal("readiness publication bypassed queue locking")
 	}
 	end, ok := ctx.Deadline()
+	g.budget = time.Until(end)
 	if !ok || time.Until(end) > dispatcherHeartbeatBudget {
 		g.t.Fatal("heartbeat has no independent bounded budget")
 	}
 	return g.err
+}
+
+func TestHeartbeatSweepBudgetLeavesTimeForSchedulerWork(t *testing.T) {
+	for _, timeout := range []time.Duration{50 * time.Second, 8 * time.Second} {
+		e, s, g, _ := fixture()
+		events := []string{}
+		source := &heartbeatGitHub{fakeGitHub: g, t: t, store: s, events: &events}
+		e.GitHub = source
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		err := e.Tick(ctx)
+		cancel()
+		if err != nil || source.budget < timeout*2/5 || source.budget > timeout/2 || !slices.Contains(events, "discover") || s.leased {
+			t.Fatal("heartbeat sweep lost its share or consumed the scheduler reserve", timeout, source.budget, err, events)
+		}
+	}
 }
 func (g *heartbeatGitHub) Discover(ctx context.Context) ([]Request, error) {
 	*g.events = append(*g.events, "discover")

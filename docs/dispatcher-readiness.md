@@ -16,11 +16,16 @@ Fresh malformed/unready records are repaired, not reused. Duplicate owned checks
 remain an ambiguity requiring investigation; the dispatcher does not delete or
 choose among them automatically.
 
-After acquiring the durable queue lease, the scheduler gives heartbeat updates a
-bounded five-second budget before fleet reconciliation, worker observation and
-terminal completion callbacks. Discovery does not repeat that attempt in the
-same tick. Heartbeat failures remain visible to the operator while unrelated
-accepted work and completion processing continue. The original observation-before-
+After acquiring the durable queue lease, the scheduler gives heartbeat updates
+at most half the remaining tick, capped at **25 seconds**, before fleet
+reconciliation, worker observation and terminal completion callbacks. Each
+repository gets its own **five-second** limit inside that sweep. Ten cold
+repositories with one-second lookups and writes need 20 seconds; rereading
+fresh records cannot consume all the time needed by due records. At least half
+the remaining 50-second tick stays available for queue work. Direct discovery
+also bounds its heartbeat sweep to 25 seconds. Discovery does not repeat the
+early attempt in the same tick. Heartbeat failures remain visible to the operator
+while unrelated accepted work and completion processing continue. The original observation-before-
 discovery ordering and all source, workflow, App and request checks remain.
 
 Repositories rotate through the bounded heartbeat budget. A non-rate-limit
@@ -40,7 +45,11 @@ record written at `00:00:59` becomes due at `00:05:59`; a `00:06:00` tick with
 before publication completes. This is a reproducible timing weakness, **not a
 proven diagnosis of a particular production incident**.
 
-Deterministic tests inject clocks and API delays, check the two-minute refresh
+Deterministic tests measure actual heartbeat ages over thirty minute ticks for
+nine and ten repositories, with one-second lookups/writes and both warm and
+repeatedly discarded caches. The former shared five-second sweep let healthy
+records exceed the six-minute expiry even though traversal eventually reached
+every repository. Tests also check the two-minute refresh
 and cold-reuse boundaries, fail reads/writes and recover, and verify queue-lease,
 completion, authentication and backoff behavior. Consumer fixtures retain exact
 six-minute and 30-second boundaries and reject wrong identities and ambiguity.

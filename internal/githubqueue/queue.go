@@ -277,7 +277,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	if publisher, ok := e.GitHub.(interface{ Heartbeat(context.Context) error }); ok {
 		budget := dispatcherHeartbeatBudget
 		if end, ok := ctx.Deadline(); ok {
-			budget = min(budget, time.Until(end)/8)
+			budget = min(budget, time.Until(end)/2)
 		}
 		readinessCtx, done := context.WithTimeout(ctx, budget)
 		readinessErr = publisher.Heartbeat(readinessCtx)

@@ -163,7 +163,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 		p.seen = map[string]bool{}
 	}
 	if attempted, _ := ctx.Value(heartbeatAttemptedKey{}).(bool); !attempted {
-		if err := p.heartbeat(ctx); err != nil {
+		if err := p.Heartbeat(ctx); err != nil {
 			return nil, err
 		}
 	}
