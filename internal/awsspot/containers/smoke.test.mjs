@@ -110,7 +110,12 @@ test('acknowledged delivery is default-off and grants only allocation stream wri
  assert.deepEqual(trust.Action,'sts:AssumeRole')
  assert.ok(trust.Principal.AWS['Fn::Sub'].endsWith(':role/${DispatcherRoleName}'))
  const setup=t.Resources.HookDeliveryDispatcherPermissions.Properties.PolicyDocument.Statement
- assert.deepEqual(setup.map(v=>v.Action),[['logs:CreateLogStream'],['sts:AssumeRole']])
+ assert.deepEqual(setup.map(v=>v.Action),[['logs:CreateLogStream','logs:GetLogEvents'],['sts:AssumeRole']])
+ assert.equal(setup[0].Resource['Fn::Sub'],'${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*')
+ assert.equal(t.Parameters.WorkerLifecycleDelivery.Default,'false')
+ const imageGuard=t.Rules.HookDeliveryHasDestinationAndImage.Assertions[1].Assert['Fn::Or']
+ assert.deepEqual(imageGuard[0],{'Fn::Not':[{'Fn::Equals':[{Ref:'ContainerImageId'},'']}]})
+ assert.deepEqual(imageGuard[1],{'Fn::And':[{'Fn::Equals':[{Ref:'WorkerLifecycleDelivery'},'true']},{'Fn::Not':[{'Fn::Equals':[{Ref:'X64ImageId'},'']}]}]})
  assert.ok(!Object.values(t.Resources).some(v=>v.Type==='AWS::IAM::InstanceProfile'||v.Type==='AWS::Logs::LogGroup'))
  const service=JSON.parse(await readFile('infrastructure/priority-queue/service.json','utf8'))
  assert.equal(service.Resources.Logs.Properties.RetentionInDays,14)

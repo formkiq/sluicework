@@ -9,7 +9,7 @@ __PRIVATE_CONFIG__
 SLUICEWORK_PRIVATE_CONFIG
 # Independent lifetime protection works even if the controller becomes unavailable.
 remaining=$((__EXPIRES_EPOCH__ - $(date +%s)))
-if ((remaining <= 0)); then systemctl poweroff --no-block; exit 0; fi
+if [ "$remaining" -le 0 ]; then systemctl poweroff --no-block; exit 0; fi
 shutdown -h +$(((remaining + 59) / 60)) >/dev/null 2>&1
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
@@ -51,18 +51,11 @@ cat > /usr/local/libexec/sluicework-spot-start.sh <<'SH'
 exec /usr/bin/python3 /usr/local/libexec/sluicework-spot-start.py
 SH
 chmod 0555 /usr/local/libexec/sluicework-spot-start.sh
-cat > /usr/local/libexec/sluicework-spot-run <<'PY'
-#!/usr/bin/python3
-import json,os,pathlib,subprocess,time
-c=json.loads(pathlib.Path('/run/sluicework-spot/config.json').read_text())
-threads=str(c['cpus']);env={**os.environ,'HOME':'/home/runner','ACTIONS_RUNNER_HOOK_JOB_STARTED':'/usr/local/libexec/sluicework-spot-start.sh','CARGO_BUILD_JOBS':threads,'CMAKE_BUILD_PARALLEL_LEVEL':threads,'MAKEFLAGS':'-j'+threads,'NX_PARALLEL':threads,'OMP_NUM_THREADS':threads,'OPENBLAS_NUM_THREADS':threads}
-try:
- subprocess.run(['runuser','-u','runner','--','setpriv','--no-new-privs','--','env',*[k+'='+v for k,v in env.items() if k in ['HOME','ACTIONS_RUNNER_HOOK_JOB_STARTED','CARGO_BUILD_JOBS','CMAKE_BUILD_PARALLEL_LEVEL','MAKEFLAGS','NX_PARALLEL','OMP_NUM_THREADS','OPENBLAS_NUM_THREADS']],'/opt/sluicework-runner/run.sh','--jitconfig',c['jit']],cwd='/opt/sluicework-runner',timeout=max(1,c['expires']-int(time.time())),check=False)
-except Exception:
- print('Spot runner stopped before completing its assigned build',flush=True)
-finally:
- subprocess.run(['systemctl','poweroff','--no-block'],check=False)
-PY
+__NATIVE_ASSETS__
+cat > /usr/local/libexec/sluicework-spot-run <<'SH'
+#!/bin/sh
+exec /usr/bin/python3 /usr/local/libexec/sluicework-native/native.py
+SH
 chmod 0555 /usr/local/libexec/sluicework-spot-run
 cat > /etc/systemd/system/sluicework-spot.service <<'UNIT'
 [Unit]

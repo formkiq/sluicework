@@ -19,6 +19,18 @@ SENDERS = {'unknown', 'listener', 'root', 'kernel'}
 
 
 def validate(value):
+    if isinstance(value, dict) and value.get('version') == 2:
+        fields = {'version', 'phase', 'at', 'category', 'kernelOom', 'exitCode', 'signal'}
+        if set(value) != fields or type(value['version']) is not int or value['phase'] != 'listener_exit': return False
+        if type(value['at']) is not int or not 0 < value['at'] <= 9999999999999: return False
+        if not isinstance(value['category'], str) or value['category'] not in {'completed','runner_lost','signal','lifetime','oom','unknown'}: return False
+        if value['kernelOom'] is not None and type(value['kernelOom']) is not bool: return False
+        for field, limit in [('exitCode',255),('signal',64)]:
+            if value[field] is not None and (type(value[field]) is not int or not 0 <= value[field] <= limit): return False
+        if value['signal'] == 0 or value['signal'] is not None and value['exitCode'] is not None: return False
+        if value['category'] == 'oom' and value['kernelOom'] is not True: return False
+        if value['category'] == 'runner_lost' and (value['kernelOom'] is not False or not (value['exitCode'] not in (None,0) or value['signal'] not in (None,1,2,15))): return False
+        return True
     if not isinstance(value, dict) or set(value) != FIELDS: return False
     if type(value['version']) is not int or value['version'] != 1: return False
     for field, limit in [('sequence', 64), ('elapsedMs', 86400000)]:
@@ -57,6 +69,10 @@ class Lifecycle:
         value = dict(version=1, sequence=self.sequence, elapsedMs=min(86400000, max(0, int((time.monotonic()-self.start)*1000))),
                      component=component, event=event, reason=reason, exitCode=code, signal=sig, sender=sender)
         if not validate(value): return
+        self.write(value)
+
+    def write(self, value):
+        if not validate(value): return
         data = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
         # Each destination is independent. Diagnostics never change supervision.
         try:
@@ -71,6 +87,14 @@ class Lifecycle:
             if destination is not None:
                 try: destination(payload)
                 except Exception: pass
+
+    def worker_status(self, result, reason, baseline):
+        current = oom_count()
+        oom = None if baseline is None or current is None or current < baseline else current > baseline
+        category = 'oom' if oom else 'lifetime' if reason in ('lifetime_expired','lifetime_expiring') else 'signal' if reason == 'supervisor_signal' or result in (-1,-2,-15,129,130,143) else 'completed' if result == 0 else 'runner_lost' if result is not None and oom is False else 'unknown'
+        self.write(dict(version=2, phase='listener_exit', at=int(time.time()*1000), category=category, kernelOom=oom,
+                        exitCode=result if result is not None and 0 <= result <= 255 else None,
+                        signal=-result if result is not None and -64 <= result < 0 else None))
 
     def drain(self):
         if self.socket is None: return
@@ -98,3 +122,13 @@ class Lifecycle:
             self.socket.close()
             try: (self.root/'lifecycle.sock').unlink()
             except OSError: pass
+
+
+def oom_count(path=Path('/proc/vmstat')):
+    try:
+        # Kernel-global within this single-job VM, including rootless daemon
+        # cgroups. A root cgroup need not expose memory.events at all.
+        fields = dict(line.split() for line in path.read_text()[:65536].splitlines())
+        count = int(fields['oom_kill'])
+        return count if count >= 0 else None
+    except (OSError, ValueError, KeyError): return None

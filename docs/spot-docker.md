@@ -1,6 +1,6 @@
 # Docker on ephemeral Linux Spot runners
 
-Current development images are **shell v9 / Actions v18**, pending the
+Current development images are **shell v10 / Actions v19**, pending the
 [long-running shutdown qualification](spot-worker-lifecycle.md). Earlier image
 revisions and live-trial reports below describe historical qualification; rebuild
 both matched images for the new dispatcher and drain older Docker allocations.
@@ -49,7 +49,7 @@ when changing the runner, Docker, bootstrap assets or isolation helper.
 
 The recipe installs assets and an image manifest; it does not create AWS resources
 or publish an AMI. Bake an account-owned, single-EBS-root AMI, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-v9`, and retain its exact ID and
+`sluicework:image-version=ubuntu24.04-docker29.10.1-v10`, and retain its exact ID and
 build record privately. The manifest records compiled helper/probe hashes. Add
 that image to the reviewed Spot template's optional `DockerImageId` parameter and
 private dispatcher configuration:
@@ -60,7 +60,7 @@ private dispatcher configuration:
     "id": "ami-00000000000000003",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-v9"
+    "version": "ubuntu24.04-docker29.10.1-v10"
   },
   "volumeGiB": 32
 }

@@ -13,8 +13,8 @@ import (
 const DefaultMaxConcurrent = 3
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
-const DockerImageVersion = "ubuntu24.04-docker29.10.1-v9"
-const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v18"
+const DockerImageVersion = "ubuntu24.04-docker29.10.1-v10"
+const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v19"
 const ContainerProfile = "x64-actions-containers"
 const ContainerModes = "docker-job-v1,docker-service-v1,docker-action-v1"
 const DockerVersion = "29.10.1"
@@ -42,6 +42,7 @@ func Profiles() []Profile {
 		{ID: "standard", InstanceType: "c8gn.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 		{ID: "memory", InstanceType: "m8g.large", CPUs: 2, MemoryMiB: 8192, MaxPrice: "0.08"},
 		{ID: "x64-standard", Platform: "linux-x64", InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
+		{ID: "x64-memory", Platform: "linux-x64", InstanceType: "m6i.large", CPUs: 2, MemoryMiB: 8192, MaxPrice: "0.08"},
 		{ID: "x64-docker", DockerVersion: DockerVersion, RunnerVersion: "2.338.2", Platform: "linux-x64", Capability: DockerCapability, ImageVersion: DockerImageVersion, InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 		{ID: ContainerProfile, ContainerModes: ContainerModes, DockerVersion: DockerVersion, RunnerVersion: "2.338.2", Platform: "linux-x64", Capability: DockerCapability, ImageVersion: ContainerImageVersion, InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 	}
