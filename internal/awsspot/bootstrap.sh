@@ -14,6 +14,9 @@ shutdown -h +$(((remaining + 59) / 60)) >/dev/null 2>&1
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y --no-install-recommends ca-certificates curl git python3 tar gzip unzip zip file xz-utils iptables util-linux libicu74 libssl3t64 zlib1g libkrb5-3 build-essential pkg-config
+# Headless Chromium needs these OS libraries before an unprivileged job can
+# install its own browser binary. Keep host provisioning in trusted startup.
+apt-get install -y --no-install-recommends fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2
 id runner >/dev/null 2>&1 || useradd --create-home --shell /bin/bash runner
 # Workflow steps run as an unprivileged account: no sudo, and no instance
 # metadata (which holds this machine's private user data and runner grant).

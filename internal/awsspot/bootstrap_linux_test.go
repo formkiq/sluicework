@@ -241,3 +241,49 @@ func TestUbuntuBootstrapDockerIdentityPolicy(t *testing.T) {
 		t.Log(string(out))
 	}
 }
+
+// Install the actual standard bootstrap package commands into a minimal Ubuntu
+// fixture, then load Chromium's runtime libraries as an unprivileged user.
+func TestUbuntuBootstrapBrowserLibraries(t *testing.T) {
+	if os.Getenv("SLUICEWORK_TEST_SPOT_BOOTSTRAP") != "1" {
+		t.Skip("requires disposable Linux Docker host")
+	}
+	if runtime.GOOS != "linux" {
+		t.Fatal("browser libraries require native Linux")
+	}
+	commands := []string{}
+	for _, line := range strings.Split(bootstrap, "\n") {
+		if strings.HasPrefix(line, "apt-get install ") {
+			commands = append(commands, line)
+		}
+	}
+	if len(commands) == 0 {
+		t.Fatal("standard startup has no package provisioning")
+	}
+	dir := t.TempDir()
+	dockerfile := "FROM ubuntu:24.04\nENV DEBIAN_FRONTEND=noninteractive\nRUN apt-get update -qq && " + strings.Join(commands, " && ") + " && rm -rf /var/lib/apt/lists/*\nUSER 65534:65534\n"
+	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(dockerfile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	image := "sluicework-browser-libraries-test:" + strconv.Itoa(os.Getpid())
+	t.Cleanup(func() {
+		cleanup, done := context.WithTimeout(context.Background(), 20*time.Second)
+		defer done()
+		_ = exec.CommandContext(cleanup, "docker", "image", "rm", "--force", image).Run()
+	})
+	if out, err := exec.CommandContext(ctx, "docker", "build", "--tag", image, dir).CombinedOutput(); err != nil {
+		t.Fatalf("install actual standard runner packages: %v\n%s", err, out)
+	}
+	code := `import ctypes,os
+assert os.geteuid() != 0
+for library in ['libatk-1.0.so.0','libatk-bridge-2.0.so.0','libatspi.so.0','libnss3.so','libnspr4.so','libgbm.so.1','libdrm.so.2','libasound.so.2','libcups.so.2','libdbus-1.so.3','libpango-1.0.so.0','libcairo.so.2','libglib-2.0.so.0','libX11.so.6','libxcb.so.1','libXcomposite.so.1','libXdamage.so.1','libXext.so.6','libXfixes.so.3','libxkbcommon.so.0','libXrandr.so.2']:
+ ctypes.CDLL(library)
+print('standard-browser-libraries-ready')
+`
+	out, err := exec.CommandContext(ctx, "docker", "run", "--rm", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", image, "python3", "-B", "-c", code).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "standard-browser-libraries-ready" {
+		t.Fatalf("unprivileged browser library loading: %v\n%s", err, out)
+	}
+}
