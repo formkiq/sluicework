@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 exec /usr/bin/python3 - <<'PY'
-import json, os, pathlib, subprocess
+import json, os, pathlib, signal, subprocess, sys
 
 status = pathlib.Path('/proc/self/status').read_text().splitlines()
 values = dict(line.split(':', 1) for line in status if ':' in line)
@@ -22,4 +22,9 @@ for host in ('169.254.169.254', '[fd00:ec2::254]'):
     assert result.returncode != 0, 'Runner reached fake IMDS: ' + host
 pathlib.Path('/home/runner/proof.json').write_text(json.dumps({'uid': os.getuid(), 'noNewPrivileges': True,
                                                             'metadataBlocked': True, 'privateGrantBlocked': True}))
+mode = pathlib.Path('/opt/sluicework-runner/fixture-mode')
+if mode.exists():
+    selected = mode.read_text()
+    if selected == 'exit143': sys.exit(143)
+    if selected == 'sigterm': os.kill(os.getpid(), signal.SIGTERM)
 PY

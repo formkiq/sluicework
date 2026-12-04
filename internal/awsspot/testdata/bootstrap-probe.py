@@ -8,6 +8,7 @@ import socket
 import subprocess
 import sys
 import threading
+import signal
 
 
 def run(*args, **kwargs):
@@ -95,6 +96,29 @@ try:
     assert proof['uid'] != 0 and proof['metadataBlocked'] and proof['privateGrantBlocked']
     assert 'systemctl poweroff --no-block' in Path('/root/stub-calls').read_text()
     print('PASS bootstrap privilege drop, sudo denial, IPv4/IPv6 metadata isolation and shutdown')
+    # Real Ubuntu launch chain, real privilege drop, and real wait statuses.
+    # Neither runuser's 128+signal nor run.sh's zero may masquerade as a
+    # listener result. Host poweroff remains stubbed in this disposable VM.
+    mode_path = Path('/opt/sluicework-runner/fixture-mode')
+    journal = Path('/run/sluicework-spot/lifecycle.jsonl')
+    for mode in ('exit143', 'sigterm'):
+        mode_path.write_text(mode)
+        mode_path.chmod(0o644)
+        old = subprocess.run(['/usr/sbin/runuser', '-u', 'runner', '--', '/usr/bin/setpriv', '--no-new-privs', '--',
+                              '/opt/sluicework-runner/bin/Runner.Listener', 'run'], capture_output=True)
+        assert old.returncode == 143, (mode, old.returncode)
+        masked = subprocess.run(['/usr/sbin/runuser', '-u', 'runner', '--', '/usr/bin/setpriv', '--no-new-privs', '--',
+                                 '/opt/sluicework-runner/run.sh'], cwd='/opt/sluicework-runner', capture_output=True)
+        assert masked.returncode == 0, (mode, masked.returncode)
+        journal.unlink()
+        run('/usr/local/libexec/sluicework-spot-run', env=env, timeout=15)
+        records = [json.loads(line) for line in journal.read_text().splitlines()]
+        exited = [record for record in records if record['component'] == 'listener' and record['event'] == 'exited']
+        assert len(exited) == 1, (mode, records)
+        assert exited[0]['sender'] == 'unknown'
+        assert (exited[0]['exitCode'], exited[0]['signal']) == ((143, None) if mode == 'exit143' else (None, signal.SIGTERM)), (mode, exited)
+        assert records[-1]['event'] == 'poweroff' and records[-1]['reason'] == 'unexpected_exit'
+    print('PASS actual listener SIGTERM and explicit exit 143 remain distinct through Ubuntu launcher')
 finally:
     for server in servers:
         server.shutdown()

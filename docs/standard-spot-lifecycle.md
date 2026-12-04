@@ -1,8 +1,9 @@
 # Standard AMD64 Spot shutdown diagnostics
 
 New `x64-standard` allocations record the native runner supervisor's observations
-before requesting poweroff. This addresses a diagnostic gap: the earlier wrapper
-discarded `run.sh`'s return value. It does not establish what initiated historical
+before requesting poweroff. The earlier wrapper discarded `run.sh`'s return
+value, and `run.sh` and `runuser` can fold the listener's original wait status.
+This does not establish what initiated historical
 shutdowns or change retry, placement, fleet capacity or artifact verification.
 
 ## Records and interpretation
@@ -27,6 +28,13 @@ it could not see. Missing evidence remains unknown.
 In particular, exit code 143 stays an exit code. It is not rewritten into proof
 of an external SIGTERM or AWS reclaim. An unexpected supervisor error with no
 child result records `unexpected_exit` with no invented code or signal.
+The v2 root supervisor starts `bin/Runner.Listener run --jitconfig ...` through
+`setpriv` and a cleared environment. Both exec in place, so the supervisor waits
+on the actual listener. There is no `runuser` or shell status conversion and no
+automatic listener restart. UID/GID dropping, reviewed supplementary groups,
+`no_new_privs`, the job-start gate and one-job registration remain enforced.
+The systemd-owned VM needs no interactive PAM session. Signal sender remains
+unknown even when the kernel wait status proves termination by a signal.
 GitHub's authenticated selected terminal run remains authoritative for the job.
 EC2 `Client.InstanceInitiatedShutdown` remains `guest_shutdown`; only confirmed
 AWS Spot reason codes authorize the existing interruption fallback.
@@ -51,9 +59,12 @@ Credentials stay in root-only bootstrap configuration and never enter the job's
 environment or diagnostic records. Existing metadata denial and privilege
 restrictions remain enforced.
 
-The opt-in route must have `runtimeMinutes` at most **55**. Longer grants need a
-separately reviewed renewal protocol. Export-disabled standard profiles retain
-their configured runtime. With export enabled, shutdown starts two seconds
+Acknowledged export requires `runtimeMinutes` at most **55**. Enabling the flag
+does not block longer standard allocations: they keep VM-local recording and
+their full configured runtime, request no grant, and emit the fixed private
+grant status `skipped_runtime_limit`. Longer grants need a separately reviewed
+renewal protocol. Export-disabled standard profiles also retain their configured
+runtime. When a grant is present, shutdown starts two seconds
 inside that same deadline; a hung child is stopped with one second reserved for
 the existing sealed-outbox flush. No deadline is extended. The systemd unit
 signals the root supervisor first (`KillMode=mixed`), allowing it to seal and
@@ -66,7 +77,10 @@ diagnostics; a trial must verify acknowledged delivery was actually prepared.
 
 ## Packaging and upgrade behavior
 
-The new supervisor revision is frozen in each native allocation before launch.
+The new `native-lifecycle-v2` supervisor revision is frozen in each native
+allocation before launch. Already accepted `native-lifecycle-v1` allocations
+keep their original wrapper and byte-identical launch payload for recovery;
+their wrapper status cannot prove the listener's original signal or exit code.
 Pre-upgrade allocations with no revision retain byte-identical legacy bootstrap
 code, including during uncertain EC2 launch recovery. New native allocations
 receive reviewed scripts through gzip-compressed private user data; no mutable
@@ -83,7 +97,11 @@ ordinary native workers are not upgraded or restarted in place.
 Local fixtures exercise real disposable child processes and the running uploader
 with synthetic CloudWatch responses. They cover clean completion, exit 143,
 direct child SIGTERM with unknown sender, supervisor SIGTERM, expiry, full-disk
-failures, partial rejection, expired grants and unavailable delivery. This is not
+failures, partial rejection, expired grants and unavailable delivery. The Ubuntu
+bootstrap fixture runs the rendered production launcher with real privilege
+dropping and synthetic listeners that exit 143 or die from SIGTERM. It also
+demonstrates that `runuser` returns 143 for both as a negative control. Poweroff
+is stubbed only inside that network-isolated disposable container. This is not
 live Spot qualification.
 
 1. Use an isolated approved trial route and fresh native AMD64 Spot capacity,

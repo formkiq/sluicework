@@ -34,6 +34,11 @@ var jobStartHook string
 //go:embed native-supervise.py
 var nativeSupervisor string
 
+// Keep the exact v1 launch payload for already accepted/uncertain allocations.
+//
+//go:embed native-supervise-v1.py
+var nativeSupervisorV1 string
+
 func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 	if e := s.Validate(); e != nil {
 		return "", e
@@ -100,7 +105,7 @@ PY
 	}
 	script := strings.ReplaceAll(bootstrap, "__EXPIRES_EPOCH__", strconv.FormatInt(s.Expires.Unix(), 10))
 	script = strings.Replace(script, "__JOB_START_HOOK__", jobStartHook, 1)
-	assets, e := nativeRuntimeAssets(s.HookGrant != nil)
+	assets, e := nativeRuntimeAssetsVersion(s.NativeLifecycleVersion, s.HookGrant != nil)
 	if e != nil {
 		return "", e
 	}
@@ -125,7 +130,16 @@ PY
 // Native stock images receive reviewed assets through private user data; no
 // baked Docker image, remote script download or instance identity is needed.
 func nativeRuntimeAssets(delivery bool) (map[string]string, error) {
+	return nativeRuntimeAssetsVersion(spot.NativeLifecycleVersion, delivery)
+}
+
+func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]string, error) {
 	assets := map[string]string{"supervise.py": nativeSupervisor}
+	if version == spot.NativeLifecycleV1 {
+		assets["supervise.py"] = nativeSupervisorV1
+	} else if version != spot.NativeLifecycleVersion {
+		return nil, errors.New("unreviewed native supervisor revision")
+	}
 	lifecycle, e := dockerAssets.ReadFile("docker/lifecycle.py")
 	if e != nil {
 		return nil, e

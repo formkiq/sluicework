@@ -2,6 +2,7 @@ package spot
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -164,18 +165,56 @@ func TestStandardLifecycleDeliveryRequiresItsOwnOptInAndKeepsRuntime(t *testing.
 		})
 	}
 }
-func TestStandardDeliveryLimitAppliesOnlyToOptedInAMD64(t *testing.T) {
-	c, _, cloud, runners, _ := fixture(t)
+func TestStandardDeliveryLimitDoesNotBlockOtherNativeRoutes(t *testing.T) {
+	c, store, cloud, _, now := fixture(t)
 	enableX64(c)
+	issuer := &grantCloud{fakeCloud: cloud}
+	c.Cloud = issuer
 	c.Infrastructure.StandardLifecycleDelivery = true
 	if c.Infrastructure.Validate(c.Approved) == nil {
 		t.Fatal("standard export without private destination accepted")
 	}
 	c.Infrastructure.HookDiagnosticsDelivery = &HookDeliveryConfig{RoleARN: "arn:aws:iam::123456789012:role/example-hook-writer", LogGroupARN: "arn:aws:logs:eu-central-1:123456789012:log-group:/example/private"}
-	j := x64Job("too-long", "org/one")
-	j.Policy.RuntimeMinutes = 56
-	if _, _, err := c.Ensure(context.Background(), j); err == nil || runners.created != 0 || len(cloud.calls) != 0 {
-		t.Fatal("unsupported delivery lifetime reached registration", err)
+	var reports []HookGrantStatus
+	c.PrivateHookGrantLog = func(v HookGrantStatus) { reports = append(reports, v) }
+	for _, minutes := range []int{55, 56, 90, 180} {
+		j := x64Job(fmt.Sprintf("runtime-%d", minutes), "org/one")
+		j.Policy.RuntimeMinutes = minutes
+		a, ready, err := c.Ensure(context.Background(), j)
+		if err != nil || !ready {
+			t.Fatal("diagnostics blocked an existing route", minutes, err)
+		}
+		state, _ := store.Load(context.Background())
+		spec := state.Allocations[j.ID].Spec
+		if !spec.Expires.Equal(now.Add(time.Duration(minutes)*time.Minute)) || spec.Validate() != nil || spec.NativeLifecycleVersion != NativeLifecycleVersion {
+			t.Fatal("diagnostics changed allocation lifetime or supervisor", minutes)
+		}
+		if (spec.HookDelivery != nil) != (minutes == 55) || (spec.HookGrant != nil) != (minutes == 55) {
+			t.Fatal("unsupported grant requested or trial delivery lost", minutes)
+		}
+		want := "prepared"
+		if minutes > 55 {
+			want = "skipped_runtime_limit"
+		}
+		if len(reports) != 1 || reports[0] != (HookGrantStatus{AllocationID: spec.ClientToken, Status: want}) {
+			t.Fatal("missing private delivery decision", reports)
+		}
+		// A recovered reservation must keep its original local/export decision.
+		restarted := &Controller{BackendID: c.BackendID, Approved: c.Approved, Infrastructure: c.Infrastructure, Settings: c.Settings,
+			Store: c.Store, Cloud: c.Cloud, Runners: c.Runners, Now: c.Now, PrivateHookGrantLog: c.PrivateHookGrantLog}
+		if _, _, err = restarted.Ensure(context.Background(), j); err != nil || len(reports) != 1 {
+			t.Fatal("recovery changed delivery policy", err, reports)
+		}
+		instance := cloud.instances[a.InstanceID]
+		instance.State = "terminated"
+		cloud.instances[a.InstanceID] = instance
+		if done, err := c.Retire(context.Background(), j.ID); err != nil || !done {
+			t.Fatal("trial retained capacity", err)
+		}
+		reports = nil
+	}
+	if issuer.grants != 1 {
+		t.Fatal("long native routes requested grants", issuer.grants)
 	}
 	if _, ready, err := c.Ensure(context.Background(), job("legacy-arm", "org/one")); err != nil || !ready {
 		t.Fatal("standard AMD64 opt-in altered ARM runtime", err)

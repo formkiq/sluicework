@@ -3,6 +3,7 @@ package awsspot
 import (
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -131,6 +132,35 @@ func TestLegacyNativeBootstrapRemainsByteIdenticalAcrossUpgrade(t *testing.T) {
 	s.NativeLifecycleVersion = "unreviewed"
 	if _, err := RenderBootstrap(s); err == nil {
 		t.Fatal("unreviewed native revision accepted")
+	}
+}
+
+func TestNativeV1StatusWrapperStaysFrozenForAcceptedAllocations(t *testing.T) {
+	// Already accepted v1 allocations can have an uncertain EC2 launch. Their
+	// client token must reconcile with the original byte-identical user data.
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(nativeSupervisorV1))) != "49e8c86f5a36aa07972695492d07ecf133aed35aa5a88c71d58a32bbb11296f4" {
+		t.Fatal("accepted v1 supervisor changed")
+	}
+	for _, delivery := range []bool{false, true} {
+		s := nativeX64Spec()
+		s.NativeLifecycleVersion = spot.NativeLifecycleV1
+		if delivery {
+			s.HookDelivery = hookGrantSpec().HookDelivery
+			s.Job.Policy.RuntimeMinutes = 55
+		}
+		old, err := RenderBootstrap(s)
+		if err != nil {
+			t.Fatal("cannot reconcile accepted native v1", err)
+		}
+		assets, err := nativeRuntimeAssetsVersion(spot.NativeLifecycleV1, delivery)
+		if err != nil || assets["supervise.py"] != nativeSupervisorV1 {
+			t.Fatal("v1 allocation received v2 status semantics", err)
+		}
+		s.NativeLifecycleVersion = spot.NativeLifecycleVersion
+		fresh, err := RenderBootstrap(s)
+		if err != nil || fresh == old {
+			t.Fatal("new allocation did not bind direct-listener supervision", err)
+		}
 	}
 }
 

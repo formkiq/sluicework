@@ -49,9 +49,12 @@ def main():
                 PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', ACTIONS_RUNNER_HOOK_JOB_STARTED='/usr/local/libexec/sluicework-spot-start.sh',
                 CARGO_BUILD_JOBS=threads, CMAKE_BUILD_PARALLEL_LEVEL=threads, MAKEFLAGS='-j'+threads,
                 NX_PARALLEL=threads, OMP_NUM_THREADS=threads, OPENBLAS_NUM_THREADS=threads)
-            child = subprocess.Popen(['/usr/sbin/runuser', '-u', 'runner', '--', '/usr/bin/setpriv', '--no-new-privs', '--',
+            # setpriv and env exec in place: this parent waits on the actual
+            # listener, not runuser or run.sh (both fold signal/exit status).
+            # No PAM session is required for this systemd-owned one-job VM.
+            child = subprocess.Popen(['/usr/bin/setpriv', '--no-new-privs', '--reuid=runner', '--regid=runner', '--init-groups', '--',
                 '/usr/bin/env', '-i', *[key+'='+value for key, value in env.items()],
-                '/opt/sluicework-runner/run.sh', '--jitconfig', config['jit']],
+                '/opt/sluicework-runner/bin/Runner.Listener', 'run', '--jitconfig', config['jit']],
                 cwd='/opt/sluicework-runner', start_new_session=True, close_fds=True)
             note('listener', 'started')
         signalled = False

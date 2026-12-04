@@ -41,7 +41,8 @@ class NativeSupervisor(unittest.TestCase):
                     while not ready.exists() and process.poll() is None and time.monotonic() < end: time.sleep(0.01)
                     self.assertTrue(ready.exists(), 'Disposable uploader did not become ready')
                     return process
-                self.assertEqual(command[:7], ['/usr/sbin/runuser','-u','runner','--','/usr/bin/setpriv','--no-new-privs','--'])
+                self.assertEqual(command[:6], ['/usr/bin/setpriv','--no-new-privs','--reuid=runner','--regid=runner','--init-groups','--'])
+                self.assertEqual(command[-4:-2], ['/opt/sluicework-runner/bin/Runner.Listener', 'run'])
                 self.assertIn('-i', command)
                 self.assertFalse(any('hookGrant' in arg or 'synthetic-private-grant' in arg for arg in command))
                 code = 'import time;time.sleep(0.3)' if result == 'clean' else 'raise SystemExit(143)' if result == 'early' else 'import os,signal;os.kill(os.getpid(),signal.SIGTERM)' if result == 'external' else 'import time;time.sleep(10)'

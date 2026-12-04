@@ -114,7 +114,16 @@ func TestUbuntuBootstrapPrivilegesAndMetadataFirewall(t *testing.T) {
 	var archive bytes.Buffer
 	gz := gzip.NewWriter(&archive)
 	tw := tar.NewWriter(gz)
-	if e = tw.WriteHeader(&tar.Header{Name: "run.sh", Mode: 0755, Size: int64(len(runner))}); e != nil {
+	// Deliberately retain a status-masking shell wrapper as a negative control.
+	// The reviewed supervisor must exec the listener, never this wrapper.
+	wrapper := []byte("#!/bin/sh\n./bin/Runner.Listener run \"$@\"\nexit 0\n")
+	if e = tw.WriteHeader(&tar.Header{Name: "run.sh", Mode: 0755, Size: int64(len(wrapper))}); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = tw.Write(wrapper); e != nil {
+		t.Fatal(e)
+	}
+	if e = tw.WriteHeader(&tar.Header{Name: "bin/Runner.Listener", Mode: 0755, Size: int64(len(runner))}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = tw.Write(runner); e != nil {

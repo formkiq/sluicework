@@ -11,7 +11,8 @@ import (
 )
 
 const DefaultMaxConcurrent = 3
-const NativeLifecycleVersion = "native-lifecycle-v1"
+const NativeLifecycleVersion = "native-lifecycle-v2"
+const NativeLifecycleV1 = "native-lifecycle-v1"
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
 const DockerImageVersion = "ubuntu24.04-docker29.10.1-v9"

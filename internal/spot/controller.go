@@ -193,12 +193,19 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		if profile.Capability == "" {
 			spec.NativeLifecycleVersion = NativeLifecycleVersion
 		}
+		skipStandardDelivery := false
 		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || (profile.ID == "x64-docker" && c.Infrastructure.WorkerLifecycleDelivery) || (profile.ID == "x64-standard" && c.Infrastructure.StandardLifecycleDelivery)) {
 			if j.Policy.RuntimeMinutes > 55 {
-				return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
+				if profile.ID != "x64-standard" {
+					return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
+				}
+				// A diagnostic trial must not reject unrelated long-running
+				// native routes or silently shorten their configured lifetime.
+				skipStandardDelivery = true
+			} else {
+				config := *c.Infrastructure.HookDiagnosticsDelivery
+				spec.HookDelivery = &config
 			}
-			config := *c.Infrastructure.HookDiagnosticsDelivery
-			spec.HookDelivery = &config
 		}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
 		a.Spec.RegistrationScope = c.Infrastructure.RegistrationScope
@@ -210,6 +217,9 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 			continue
 		} else if e != nil {
 			return Allocation{}, e
+		}
+		if skipStandardDelivery && c.PrivateHookGrantLog != nil {
+			c.PrivateHookGrantLog(HookGrantStatus{AllocationID: a.Spec.ClientToken, Status: "skipped_runtime_limit"})
 		}
 		return a, nil
 	}
