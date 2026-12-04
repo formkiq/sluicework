@@ -1,5 +1,10 @@
 # Optional acknowledged private hook delivery
 
+The [worker-lifecycle follow-up](spot-worker-lifecycle.md) adds shell delivery and
+a separate lifecycle envelope with 64 reserved entries/64 KiB. The v15 findings
+below remain historical evidence; current shell v9 / Actions v18 require fresh
+qualification with matching dispatcher and AMIs.
+
 Status: the receiving tester reports that the native AMD64 Actions v15 trial at
 `ba2fa07` passed the final-record retention and cleanup gate. See the
 [qualification record and unresolved first-attempt SIGTERM](spot-actions-v15-qualification.md).

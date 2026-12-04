@@ -14,7 +14,7 @@ import (
 //go:embed bootstrap.sh
 var bootstrap string
 
-//go:embed docker/prepare.py docker/probe.py docker/daemon.sh docker/deny-containers.js docker/worker-launch.c docker/probe.c docker/bootstrap.py docker/listen.py
+//go:embed docker/prepare.py docker/probe.py docker/daemon.sh docker/deny-containers.js docker/worker-launch.c docker/probe.c docker/bootstrap.py docker/listen.py docker/supervise.py docker/lifecycle.py
 var dockerAssets embed.FS
 
 //go:embed containers/engine.mjs containers/policy.mjs containers/preflight.mjs containers/deny-containers.js containers/probe.py containers/diagnostics.mjs containers/collect.py containers/ack_delivery.py containers/listen.py
@@ -61,15 +61,17 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 	if s.Profile.Capability == spot.DockerCapability {
 		// Docker runtime code is shipped in the reviewed AMI, keeping even the
 		// largest allowed JIT grant within EC2's 16 KiB user-data limit.
-		script := "#!/bin/bash\nset -Eeuo pipefail\ntrap 'systemctl poweroff --no-block' ERR\numask 077\ninstall -d -m 0700 /run/sluicework-spot\ncat > /run/sluicework-spot/config.json <<'SLUICEWORK_PRIVATE_CONFIG'\n" + string(b) + "\nSLUICEWORK_PRIVATE_CONFIG\n" + `
+		// The positive-lifetime guard uses the same ERR poweroff trap as other
+		// bootstrap failures; no listener starts on an already-expired VM.
+		script := "#!/bin/bash\nset -Eeuo pipefail\ntrap 'systemctl poweroff --no-block' ERR\numask 077\ninstall -d -m 0700 /run/sluicework-spot\ncat > /run/sluicework-spot/config.json <<'SW'\n" + string(b) + "\nSW\n" + `
 remaining=$((` + strconv.FormatInt(s.Expires.Unix(), 10) + ` - $(date +%s)))
-if ((remaining <= 0)); then systemctl poweroff --no-block; exit 0; fi
+[ "$remaining" -gt 0 ]
 shutdown -h +$(((remaining + 59) / 60)) >/dev/null 2>&1
 python3 - <<'PY'
-import hashlib,json,pathlib,stat,subprocess
-c=json.load(open('/run/sluicework-spot/config.json'));p=pathlib.Path('/usr/local/libexec/sluicework-docker/bootstrap.py');s=p.lstat()
-if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_mode&0o022 or hashlib.sha256(p.read_bytes()).hexdigest()!=c['dockerAssets']['bootstrap.py']:raise SystemExit('Unreviewed Docker bootstrap')
-subprocess.run(['/usr/bin/python3',str(p)],check=True)
+import hashlib as h,json as j,pathlib as p,stat as s,runpy
+c=j.load(open('/run/sluicework-spot/config.json'));f=p.Path('/usr/local/libexec/sluicework-docker/bootstrap.py');m=f.lstat()
+if not s.S_ISREG(m.st_mode) or m.st_uid or m.st_mode&0o022 or h.sha256(f.read_bytes()).hexdigest()!=c['dockerAssets']['bootstrap.py']:raise SystemExit(1)
+runpy.run_path(str(f),run_name='__main__')
 PY
 `
 		if len(script) > 16384 {
@@ -85,11 +87,20 @@ PY
 	return script, nil
 }
 
-// runtimeAssets keeps the shell-only image's source bytes and hashes unchanged.
+// runtimeAssets returns the exact reviewed image assets for each Docker profile.
 func runtimeAssets(profile spot.Profile) (map[string][]byte, error) {
 	result := map[string][]byte{}
-	for _, name := range []string{"prepare.py", "probe.py", "daemon.sh", "deny-containers.js", "worker-launch.c", "probe.c", "bootstrap.py", "listen.py"} {
+	for _, name := range []string{"prepare.py", "probe.py", "daemon.sh", "deny-containers.js", "worker-launch.c", "probe.c", "bootstrap.py", "listen.py", "supervise.py", "lifecycle.py"} {
 		data, err := dockerAssets.ReadFile("docker/" + name)
+		if err != nil {
+			return nil, err
+		}
+		result[name] = data
+	}
+	// Shared private delivery is available to both Docker profiles. Hook records
+	// remain Actions-only; shell workers export only the root lifecycle schema.
+	for _, name := range []string{"collect.py", "ack_delivery.py"} {
+		data, err := containerAssets.ReadFile("containers/" + name)
 		if err != nil {
 			return nil, err
 		}

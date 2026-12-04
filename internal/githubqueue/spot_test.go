@@ -143,6 +143,11 @@ func TestSpotFailureDoesNotRetryButVerifiedInterruptionDoes(t *testing.T) {
 				a.State = "terminated"
 				a.EndReason = "Server.SpotInstanceTermination"
 				f.alloc[r.ID] = a
+			} else {
+				a := f.alloc[r.ID]
+				a.State = "terminated"
+				a.EndReason = "Client.InstanceInitiatedShutdown"
+				f.alloc[r.ID] = a
 			}
 			tick(t, e)
 			if interruption {
@@ -197,6 +202,40 @@ func TestMissingFleetCannotSilentlyBypassExistingSpotReservation(t *testing.T) {
 	}
 }
 
+type reasonFleet struct {
+	*fakeFleet
+	reason string
+}
+
+func (f *reasonFleet) RetireWithReason(ctx context.Context, id, reason string) (bool, error) {
+	f.reason = reason
+	return f.Retire(ctx, id)
+}
+func TestAuthenticatedCancellationAndCompletionRetainDistinctRetirementEvidence(t *testing.T) {
+	for _, conclusion := range []string{"success", "failure", "cancelled"} {
+		e, _, g, f, n := fleetFixture()
+		f.ready = true
+		recording := &reasonFleet{fakeFleet: f}
+		e.Fleet = recording
+		g.incoming = []Request{spotRequest("evidence", High, *n)}
+		tick(t, e)
+		r := g.dispatches[0]
+		a := f.alloc[r.ID]
+		a.State = "terminated"
+		a.EndReason = "Client.InstanceInitiatedShutdown"
+		f.alloc[r.ID] = a
+		observe(g, r, Observation{Found: true, ID: 42, Status: "completed", Conclusion: conclusion, Assigned: true, JobCount: 1})
+		tick(t, e)
+		expected := "job_finished"
+		if conclusion == "cancelled" {
+			expected = "github_cancelled"
+		}
+		if recording.reason != expected || len(f.retired) != 1 {
+			t.Fatal("retirement lost terminal cause", recording.reason, f.retired)
+		}
+	}
+}
+
 func TestLegacyBuildSpotReservationKeepsItsExactOptionalWorkflowBinding(t *testing.T) {
 	e, _, g, f, n := fleetFixture()
 	g.incoming = []Request{spotRequest("legacy", High, *n)}
@@ -207,5 +246,68 @@ func TestLegacyBuildSpotReservationKeepsItsExactOptionalWorkflowBinding(t *testi
 	tick(t, e)
 	if len(f.jobs) != 1 {
 		t.Fatal("waiting reservation was duplicated after reconciliation")
+	}
+}
+
+type supersededSpotGitHub struct{ *fakeGitHub }
+
+func (g supersededSpotGitHub) Dispatch(context.Context, Request) (int64, error) {
+	return 0, ErrSuperseded
+}
+
+func TestSupersededSpotBeforeDispatchIsRetiredAsCleanup(t *testing.T) {
+	e, s, g, f, n := fleetFixture()
+	recording := &reasonFleet{fakeFleet: f}
+	e.Fleet = recording
+	g.incoming = []Request{spotRequest("superseded", High, *n)}
+	tick(t, e)
+	if len(f.jobs) != 1 || s.rows["superseded"].Attempt != nil {
+		t.Fatal("expected an acquired VM before dispatch")
+	}
+	f.ready = true
+	e.GitHub = supersededSpotGitHub{g}
+	tick(t, e)
+	r := s.rows["superseded"]
+	if r.Attempt != nil || r.State != "failed" || r.Spot.Released {
+		t.Fatal("supersession was not isolated before retirement", r)
+	}
+	tick(t, e)
+	if recording.reason != "cleanup" || len(f.retired) != 1 || !s.rows["superseded"].Spot.Released || len(g.dispatches) != 0 {
+		t.Fatal("pre-dispatch cleanup was labelled as a finished job", recording.reason, f.retired)
+	}
+}
+
+func TestSpotRetirementDoesNotInferTerminalWorkerFromPartialState(t *testing.T) {
+	for _, mode := range []string{"missing attempt", "unknown run", "nonterminal run", "other tier", "missing conclusion"} {
+		t.Run(mode, func(t *testing.T) {
+			e, _, _, f, n := fleetFixture()
+			recording := &reasonFleet{fakeFleet: f}
+			e.Fleet = recording
+			r := spotRequest("partial", High, *n)
+			r.Policy.Spot = f.Policy(r.Repository)
+			allocation := spot.PublicAllocation{ID: r.ID}
+			r.Spot = &SpotClaim{Allocation: &allocation}
+			r.Attempt = &Attempt{RunID: 42, Tier: 2}
+			r.State = "completed"
+			r.Conclusion = "cancelled"
+			switch mode {
+			case "missing attempt":
+				r.Attempt = nil
+			case "unknown run":
+				r.Attempt.RunID = 0
+			case "nonterminal run":
+				r.State = "failed"
+			case "other tier":
+				r.Attempt.Tier = r.Policy.CloudTier()
+			case "missing conclusion":
+				r.Conclusion = ""
+			}
+			if err := e.finish(context.Background(), &r); err != nil {
+				t.Fatal(err)
+			}
+			if recording.reason != "cleanup" {
+				t.Fatal("unproven worker result became a terminal-job reason", recording.reason)
+			}
+		})
 	}
 }

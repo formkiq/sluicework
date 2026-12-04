@@ -131,3 +131,23 @@ func TestDynamoRetainsDispatchedRunIdentityAcrossRestart(t *testing.T) {
 		t.Fatal(loaded, err)
 	}
 }
+
+func TestDynamoPreservesPendingSpotFailureDeadlineAcrossReaderRestart(t *testing.T) {
+	_, _, _, _, _, r := runningFailure(t, "shutting-down")
+	original := *r.Attempt.SpotFailure
+	var item map[string]types.AttributeValue
+	client := dynamoMock{put: func(in *dynamodb.PutItemInput) error { item = in.Item; return nil }, get: func(*dynamodb.GetItemInput) *dynamodb.GetItemOutput { return &dynamodb.GetItemOutput{Item: item} }}
+	r.Version = 0
+	writer := &DynamoStore{Client: client, Table: "test"}
+	if err := writer.Save(context.Background(), &r); err != nil {
+		t.Fatal(err)
+	}
+	reader := &DynamoStore{Client: client, Table: "test"}
+	loaded, err := reader.Get(context.Background(), r.Key())
+	if err != nil || loaded.Attempt.SpotFailure == nil || *loaded.Attempt.SpotFailure != original || loaded.Terminal() || !loaded.Active() {
+		t.Fatal("pending terminal observation did not survive Dynamo serialization", loaded, err)
+	}
+	if _, err = loaded.Attempt.SpotFailure.observation(loaded); err != nil {
+		t.Fatal(err)
+	}
+}

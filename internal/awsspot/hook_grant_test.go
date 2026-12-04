@@ -67,6 +67,10 @@ func TestHookGrantIsScopedToOneExistingPrivateStream(t *testing.T) {
 			case "short grant":
 				f.expiration = s.Expires.Add(-time.Minute)
 			case "maximum bootstrap":
+				// Linux clocks can emit all nine fractional digits; Darwin often
+				// emits fewer. Exercise the longest valid JSON timestamp everywhere.
+				s.Expires = s.Expires.Truncate(time.Second).Add(999999999 * time.Nanosecond)
+				f.expiration = s.Expires.Add(2 * time.Minute)
 				s.JIT = strings.Repeat("A", 8192)
 				f.token = strings.Repeat("x", 4096)
 				s.BackendID = strings.Repeat("b", 100)
@@ -120,6 +124,7 @@ func TestPythonCloudWatchSignatureMatchesAWSSigner(t *testing.T) {
 from pathlib import Path
 from unittest import mock
 sys.path.insert(0,str(Path('containers').resolve()))
+sys.path.insert(0,str(Path('docker').resolve()))
 from ack_delivery import CloudWatch
 connection=mock.Mock()
 connection.getresponse.return_value.status=200

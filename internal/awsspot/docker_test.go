@@ -11,6 +11,7 @@ import (
 	"sluicework/internal/spot"
 	"strings"
 	"testing"
+	"time"
 )
 
 func dockerSpec() spot.LaunchSpec {
@@ -22,6 +23,46 @@ func dockerSpec() spot.LaunchSpec {
 	s.ImageOwnerID = "123456789012"
 	return s
 }
+
+func TestDockerBootstrapExpiredLifetimeStillPowersOffBeforeStartingAnything(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash unavailable")
+	}
+	shells := []string{bash}
+	if _, err := os.Stat("/bin/bash"); err == nil && bash != "/bin/bash" {
+		shells = append(shells, "/bin/bash")
+	}
+	for _, shell := range shells {
+		t.Run(shell, func(t *testing.T) {
+			for _, expired := range []bool{false, true} {
+				s := dockerSpec()
+				if expired {
+					s.Expires = time.Now().Add(-time.Minute)
+				} else {
+					s.Expires = time.Now().Add(time.Hour)
+				}
+				script, err := RenderBootstrap(s)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Execute the shipped guard and ERR trap with harmless command stubs.
+				// Exclude configuration writes and all baked bootstrap execution.
+				prefix := script[:strings.Index(script, "install -d")]
+				guard := script[strings.Index(script, "remaining=$(("):strings.Index(script, "python3 - <<'PY'")]
+				out, err := exec.Command(shell, "-c", prefix+"\nexec 3>&1\nsystemctl() { echo poweroff-requested >&3; }\nshutdown() { echo deadline-scheduled >&3; }\n"+guard).CombinedOutput()
+				if expired {
+					if err == nil || strings.TrimSpace(string(out)) != "poweroff-requested" {
+						t.Fatalf("expired bootstrap bypassed poweroff: %v %s", err, out)
+					}
+				} else if err != nil || strings.TrimSpace(string(out)) != "deadline-scheduled" {
+					t.Fatalf("live bootstrap failed to schedule its deadline: %v %s", err, out)
+				}
+			}
+		})
+	}
+}
+
 func TestDockerImageVersionAndSingleRootDiskAreCheckedBeforeLaunch(t *testing.T) {
 	for _, mode := range []string{"valid", "version", "disk"} {
 		t.Run(mode, func(t *testing.T) {

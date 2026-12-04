@@ -10,6 +10,7 @@ from unittest import mock
 
 assets = Path(__file__).resolve().parents[1]/'containers'
 sys.path.insert(0, str(assets))
+sys.path.insert(0, str(assets.parent/'docker'))
 spec = importlib.util.spec_from_file_location('ack_delivery', assets/'ack_delivery.py')
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 record = dict(version=2, operation='start_attach', phase='run_container_step', state='finished', startedAt=1234567890000, elapsedMs=1234,
@@ -22,6 +23,31 @@ def trace(v=record):
                 journal='accepted',serial='disabled',journalAttempts=1,serialAttempts=0,expectedBytes=0,writtenBytes=0)
 
 class Policies(unittest.TestCase):
+    def test_seal_freezes_exact_snapshot_and_rejects_invalid_fences(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out=m.Outbox(Path(tmp)/'private')
+            self.assertFalse(out.seal())  # Empty staging cannot claim delivery.
+            out=m.Outbox(Path(tmp)/'second')
+            out.put(record,trace())
+            self.assertTrue(out.seal())
+            expected={kind+':'+m.hashlib.sha256(m.canonical(value)).hexdigest() for _,kind,value in m.snapshots(out.root)}
+            self.assertEqual(m.sealed_keys(out.root),expected)
+            out.put(dict(record,exitCode=9))
+            self.assertEqual(len(m.snapshots(out.root)),2)
+            fence=out.root/'sealed.json'
+            for bad in ['{"version":1,"version":1,"keys":[]}',json.dumps(dict(version=True,keys=list(expected))),
+                        json.dumps(dict(version=1,keys=list(expected)*2)),json.dumps(dict(version=1,keys=['synthetic-secret']))]:
+                fence.write_text(bad)
+                self.assertIsNone(m.sealed_keys(out.root))
+            fence.unlink();fence.symlink_to(out.root/'missing')
+            self.assertIsNone(m.sealed_keys(out.root))
+    def test_failed_seal_never_reports_a_flush_checkpoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out=m.Outbox(Path(tmp)/'private');out.put(record)
+            with mock.patch.object(m.os,'open',side_effect=OSError('full disk')):
+                self.assertFalse(out.seal())
+            self.assertIsNone(m.sealed_keys(out.root))
+            self.assertTrue(out.sealed)
     def buffer(self, send=lambda *_: {}, expires=100, wall=lambda:1, clock=lambda:0):
         return m.Buffer('a'*64, send, expires, clock=clock, wall=wall)
     def test_only_validated_complete_records_and_reports_leave_outbox(self):
@@ -106,29 +132,27 @@ class Policies(unittest.TestCase):
         self.assertNotIn('synthetic-secret',kwargs['body'].decode())
         conn.close.assert_called_once()
     def test_final_flush_and_cancellation_do_not_wait_for_hung_uploader(self):
-        import runpy, subprocess, signal, time
+        import supervise, subprocess, signal, time
         from types import SimpleNamespace
         from collect import Delivery
-        source=(assets/'listen.py').read_text()
         for cancellation in (False, True):
-            hooks={}; triggered=[False]
+            handlers={}; triggered=[False]
             uploader, listener=mock.Mock(),mock.Mock()
             uploader.wait.side_effect=subprocess.TimeoutExpired('uploader',1)
             def poll():
                 if cancellation and not triggered[0]:
                     triggered[0]=True
-                    hooks[signal.SIGTERM]()
-                    return None
-                return None if cancellation else 0
+                    handlers[signal.SIGTERM](signal.SIGTERM,None)
+                return 0
             listener.poll.side_effect=poll
-            sink=mock.Mock()
+            sink=mock.Mock(); outbox=SimpleNamespace(put=sink,put_lifecycle=mock.Mock(),seal=lambda:True)
             delivery=Delivery(journal=lambda _:True)
-            modules=[{'collect':lambda *_:[record], 'Delivery':lambda:delivery}, {'Outbox':lambda:SimpleNamespace(put=sink)}]
             config=json.dumps(dict(expires=int(time.time())+60,hookGrant={'synthetic':True}))
-            with mock.patch('pathlib.Path.read_text',return_value=config), mock.patch('pwd.getpwnam',return_value=SimpleNamespace(pw_uid=os.getuid())), \
-                 mock.patch('runpy.run_path',side_effect=modules), mock.patch('subprocess.Popen',side_effect=[uploader,listener]) as spawn, \
-                 mock.patch('subprocess.run') as poweroff, mock.patch('signal.signal',side_effect=lambda sig,fn:hooks.update({sig:fn})), mock.patch('os.killpg'):
-                exec(compile(source,'supervisor','exec'),{})
+            with mock.patch('pathlib.Path.read_text',return_value=config), mock.patch.object(supervise.pwd,'getpwnam',return_value=SimpleNamespace(pw_uid=os.getuid())), \
+                 mock.patch.object(supervise,'Lifecycle'), mock.patch.object(supervise,'Delivery',return_value=delivery), mock.patch.object(supervise,'collect',return_value=[record]), \
+                 mock.patch('ack_delivery.Outbox',return_value=outbox), mock.patch.object(supervise.subprocess,'Popen',side_effect=[uploader,listener]) as spawn, \
+                 mock.patch.object(supervise.subprocess,'run') as poweroff, mock.patch.object(supervise.signal,'signal',side_effect=lambda sig,fn:handlers.update({sig:fn})), mock.patch.object(supervise.os,'killpg'):
+                supervise.main(hooks=True)
                 self.assertTrue(poweroff.called)
                 self.assertLessEqual(uploader.wait.call_args.kwargs['timeout'],1)
                 uploader.kill.assert_called_once()

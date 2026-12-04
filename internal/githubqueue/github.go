@@ -894,6 +894,9 @@ func (p *Peer) findCheck(ctx context.Context, repo, sha, name, external string) 
 // Report the accepted capacity budget, rather than the unrelated primary pool
 // window, while a request is waiting for its Spot tier.
 func queueWindowSummary(r Request) string {
+	if !r.Terminal() && r.Attempt != nil && r.Attempt.SpotFailure != nil {
+		return fmt.Sprintf("Spot failure reconciliation deadline %s; original worker failure awaits EC2 termination reason", r.Attempt.SpotFailure.Deadline.UTC().Format(time.RFC3339))
+	}
 	primary := fmt.Sprintf("Primary pool window %s", r.Policy.Wait())
 	if r.Policy.Spot == nil {
 		return primary

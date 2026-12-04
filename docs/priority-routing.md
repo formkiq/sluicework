@@ -553,6 +553,37 @@ truncated or oversized archives. Deploy a runtime supporting this format before
 changing the configuration value; retain the original private JSON for review
 and rollback. Compression does not encrypt configuration or grant permissions.
 
+### Delayed EC2 interruption reasons after a failed build
+
+A selected Spot **build** run can finish with GitHub `failure` before EC2 makes
+its termination reason visible. The dispatcher keeps that result nonterminal for
+up to two minutes from the first scheduler observation, using the persisted
+`attempt.spotFailure` v1 record. It binds the deadline, original run ID and job
+observation to the same VM before the first EC2 lookup, including when that
+lookup fails. The window is separate from capacity wait, startup and maximum
+runner lifetime; scheduler ticks evaluate its absolute UTC deadline.
+Restarts and duplicate ticks do not renew it or release the reservation.
+
+During this window the normal GitHub run/source/attempt authentication still
+applies. The fleet rechecks the original allocation, including enriching an
+already-terminated receipt whose reason was initially empty. Confirmed
+`Server.SpotInstanceShutdown` or `Server.SpotInstanceTermination` observed before
+the persisted deadline uses the existing retirement and same-platform fallback
+path. A fallback is dispatched
+only after positive Spot cleanup, through the existing durable dispatch intent;
+the original attempt and its deadline remain in history.
+
+A different terminal reason, or an expired window without confirmed
+interruption, finalizes the original GitHub failure. An interruption first
+observed at or after the deadline cannot authorize fallback, including a slow
+lookup that crosses the deadline. EC2 read errors do not renew the deadline;
+cleanup keeps its existing ownership checks. A changed VM
+or changed selected worker cannot authorize another run. Successful builds,
+explicit GitHub cancellation, and already-started publication safeguards retain
+their final/blocking behavior. This does not reopen previously finalized builds.
+The queue receipt displays the reconciliation deadline while completion is
+deferred; no GitHub-hosted runner waits for it.
+
 ## PR cancellation and request admission
 
 After installing a completion adapter that recognizes authenticated PR cancellation,

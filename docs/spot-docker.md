@@ -1,5 +1,10 @@
 # Docker on ephemeral Linux Spot runners
 
+Current development images are **shell v9 / Actions v18**, pending the
+[long-running shutdown qualification](spot-worker-lifecycle.md). Earlier image
+revisions and live-trial reports below describe historical qualification; rebuild
+both matched images for the new dispatcher and drain older Docker allocations.
+
 The opt-in `x64-docker` profile implements Docker shell steps on native Linux
 x86-64. Existing ARM64 and x86-64 profiles retain their behavior and do not gain
 Docker access. Live Spot and AL2023 qualification is required before production
@@ -44,7 +49,7 @@ when changing the runner, Docker, bootstrap assets or isolation helper.
 
 The recipe installs assets and an image manifest; it does not create AWS resources
 or publish an AMI. Bake an account-owned, single-EBS-root AMI, tag it
-`sluicework:image-version=ubuntu24.04-docker29.10.1-v6`, and retain its exact ID and
+`sluicework:image-version=ubuntu24.04-docker29.10.1-v9`, and retain its exact ID and
 build record privately. The manifest records compiled helper/probe hashes. Add
 that image to the reviewed Spot template's optional `DockerImageId` parameter and
 private dispatcher configuration:
@@ -55,7 +60,7 @@ private dispatcher configuration:
     "id": "ami-00000000000000003",
     "ownerId": "123456789012",
     "rootDeviceName": "/dev/sda1",
-    "version": "ubuntu24.04-docker29.10.1-v6"
+    "version": "ubuntu24.04-docker29.10.1-v9"
   },
   "volumeGiB": 32
 }
@@ -383,3 +388,6 @@ Once shared Linux CI is green, qualify the rebuilt v6 **shell** image on live Sp
 first, including native artifact/handoff verification and cleanup. Only then run
 the stacked job/service/action-container trial. Report sanitized pass/fail and
 commit/profile versions; do not publish raw AMI diagnostics or infrastructure IDs.
+
+See [worker lifetime and shutdown diagnosis](spot-worker-lifecycle.md) for the
+new image revisions, private lifecycle delivery and pending long-running qualification.

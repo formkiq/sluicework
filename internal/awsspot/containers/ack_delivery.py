@@ -18,10 +18,12 @@ import stat
 import time
 
 from collect import canonical, priority, sanitize, unique_fields, number, choice
+from lifecycle import validate as lifecycle_valid
 
 ROOT = Path('/run/sluicework-spot/hook-outbox')
 MAX_FILE = 1024
-MAX_ENTRIES = 256
+MAX_ENTRIES = 320  # 256 hook/delivery records plus 64 reserved lifecycle events.
+MAX_SEAL = 32768
 
 
 def report_valid(v):
@@ -53,7 +55,7 @@ def report_valid(v):
 class Outbox:
     """Root-only fixed filenames; <=128 hooks +128 latest delivery reports."""
     def __init__(self, root=ROOT):
-        self.root, self.keys = Path(root), {}
+        self.root, self.keys, self.sealed = Path(root), {}, False
         self.root.mkdir(mode=0o700, exist_ok=True)
         info = self.root.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700: raise ValueError('Private outbox unavailable')
@@ -64,10 +66,16 @@ class Outbox:
         self._write('hook-'+identity, clean)
         if report is not None and report_valid(report) and report['recordId'] == identity:
             self._write('delivery-'+identity, report)
+    def put_lifecycle(self, record):
+        if lifecycle_valid(record):
+            self._write('lifecycle-'+hashlib.sha256(canonical(record)).hexdigest(), record)
     def _write(self, key, value):
+        if self.sealed: return
         try:
             data = canonical(value)
-            if len(data) > MAX_FILE or (key not in self.keys and len(self.keys) >= MAX_ENTRIES) or self.keys.get(key) == data: return
+            quota = 64 if key.startswith('lifecycle-') else 256
+            same_kind = sum(k.startswith('lifecycle-') == key.startswith('lifecycle-') for k in self.keys)
+            if len(data) > MAX_FILE or (key not in self.keys and same_kind >= quota) or self.keys.get(key) == data: return
             temp = self.root/(key+'.tmp')
             fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
             try:
@@ -80,6 +88,43 @@ class Outbox:
         except OSError:
             pass  # Disk failure never becomes a hook/listener failure.
 
+    def seal(self):
+        """Freeze the final snapshot before reserving time for its ACKs."""
+        self.sealed = True
+        keys = sorted(key.split('-',1)[0]+':'+hashlib.sha256(data).hexdigest() for key,data in self.keys.items())
+        data = canonical(dict(version=1, keys=keys))
+        if not keys or len(data) > MAX_SEAL: return False
+        temp = self.root/'sealed.tmp'
+        try:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd,'wb') as stream: stream.write(data)
+            os.replace(temp,self.root/'sealed.json')
+            return True
+        except OSError:
+            try: temp.unlink()
+            except OSError: pass
+            return False
+
+
+def sealed_keys(root=ROOT):
+    """A root-only bounded fence, not an upload acknowledgment."""
+    fd = None
+    try:
+        meta = Path(root).lstat()
+        if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or stat.S_IMODE(meta.st_mode) != 0o700: return None
+        fd = os.open(Path(root)/'sealed.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1 or info.st_size > MAX_SEAL: return None
+        value = json.loads(os.read(fd, MAX_SEAL+1),object_pairs_hook=unique_fields)
+        if not isinstance(value,dict) or set(value) != {'version','keys'} or type(value['version']) is not int or value['version'] != 1: return None
+        keys = value['keys']
+        if not isinstance(keys,list) or not 1 <= len(keys) <= MAX_ENTRIES or any(not isinstance(k,str) or not re.fullmatch(r'(hook|delivery|lifecycle):[a-f0-9]{64}',k) for k in keys): return None
+        if len(set(keys)) != len(keys): return None
+        return set(keys)
+    except (OSError,ValueError,TypeError,RecursionError): return None
+    finally:
+        if fd is not None: os.close(fd)
+
 
 def snapshots(root=ROOT):
     """Root-produced files still pass the complete allowlist on consumption."""
@@ -90,7 +135,7 @@ def snapshots(root=ROOT):
         with os.scandir(root) as files:
             for index, file in enumerate(files):
                 if index >= MAX_ENTRIES*2: break
-                if not re.fullmatch(r'(hook|delivery)-[a-f0-9]{64}\.json', file.name): continue
+                if not re.fullmatch(r'(hook|delivery|lifecycle)-[a-f0-9]{64}\.json', file.name): continue
                 fd = None
                 try:
                     fd = os.open(file.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -101,6 +146,8 @@ def snapshots(root=ROOT):
                     if kind == 'hook':
                         value = sanitize(value)
                         if value is None or hashlib.sha256(canonical(value)).hexdigest() != identity: continue
+                    elif kind == 'lifecycle':
+                        if not lifecycle_valid(value) or hashlib.sha256(canonical(value)).hexdigest() != identity: continue
                     elif not report_valid(value) or value['recordId'] != identity: continue
                     result.append((file.name, kind, value))
                 except (OSError, ValueError, TypeError, RecursionError): pass
@@ -133,16 +180,19 @@ class Buffer:
             rank = priority(value)
         elif kind == 'delivery' and report_valid(value):
             rank = 0 if value['phase'] == 'cleanup_job' else 1 if value['exitCode'] not in (None, 0) else 2
+        elif kind == 'lifecycle' and lifecycle_valid(value):
+            rank = 0 if value['event'] in ('signal','parent_exit','exited','poweroff') else 2
         else: return
         key = kind+':'+hashlib.sha256(canonical(value)).hexdigest()
         previous = self.sources.get(source)
         if previous == key or key in self.entries: return
         # Supersede unsent versions of one fixed delivery-report source.
         if previous is not None: self.entries.pop(previous, None)
-        if len(self.entries) >= MAX_ENTRIES: return
-        envelope = dict(version=1, allocationId=self.allocation, recordId=key.split(':')[1], kind=kind, **{'record' if kind == 'hook' else 'report': value})
+        quota = 64 if kind == 'lifecycle' else 256
+        if sum(k.startswith('lifecycle:') == (kind == 'lifecycle') for k in self.entries) >= quota: return
+        envelope = dict(version=1, allocationId=self.allocation, recordId=key.split(':')[1], kind=kind, **{'report' if kind == 'delivery' else 'record': value})
         message = canonical(envelope).decode()
-        if sum(len(v["message"].encode()) for v in self.entries.values())+len(message.encode()) > 256*1024: return
+        if sum(len(v["message"].encode()) for k,v in self.entries.items() if k.startswith('lifecycle:') == (kind == 'lifecycle'))+len(message.encode()) > quota*1024: return
         self.entries[key] = dict(message=message, rank=rank, attempts=0, accepted=False, next=0)
         self.sources[source] = key
     def pump(self, until):
@@ -208,24 +258,33 @@ def private_config(path):
     return g, expiration, config['expires']
 
 
-def main():
-    if os.getuid() != 0: return
-    private = private_config('/run/sluicework-spot/config.json')
-    if private is None: return
-    g, expiration, lifetime = private
-    buffer = Buffer(g['allocationId'], CloudWatch(g), expiration)
+def run(buffer, lifetime, root=ROOT):
+    """Exit successfully only after CloudWatch accepts the sealed snapshot."""
     stop = [None]
     def stopping(*_):
         if stop[0] is None: stop[0] = min(time.monotonic()+1, time.monotonic()+max(0,lifetime-time.time()))
     signal.signal(signal.SIGTERM, stopping)
     signal.signal(signal.SIGINT, stopping)
-    while time.time() < min(expiration, lifetime):
+    while time.time() < min(buffer.expires, lifetime):
         until = stop[0] if stop[0] is not None else time.monotonic()+0.5
         if time.monotonic() >= until: break
-        for args in snapshots(): buffer.add(*args)
+        for args in snapshots(root): buffer.add(*args)
         buffer.pump(until)
+        keys = sealed_keys(root)
+        if stop[0] is not None and keys is not None and all(k in buffer.entries and buffer.entries[k]['accepted'] for k in keys):
+            return 0
         time.sleep(min(0.1, max(0, until-time.monotonic())))
+    return 1
+
+
+def main():
+    if os.getuid() != 0: return 1
+    private = private_config('/run/sluicework-spot/config.json')
+    if private is None: return 1
+    g, expiration, lifetime = private
+    return run(Buffer(g['allocationId'], CloudWatch(g), expiration), lifetime)
 
 if __name__ == '__main__':
-    try: main()
-    except Exception: pass  # Never print grant-bearing objects or raw records.
+    try: result = main()
+    except Exception: result = 1  # Never print grant-bearing objects or raw records.
+    raise SystemExit(result)
