@@ -162,8 +162,10 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 	if p.seen == nil {
 		p.seen = map[string]bool{}
 	}
-	if err := p.heartbeat(ctx); err != nil {
-		return nil, err
+	if attempted, _ := ctx.Value(heartbeatAttemptedKey{}).(bool); !attempted {
+		if err := p.Heartbeat(ctx); err != nil {
+			return nil, err
+		}
 	}
 	round := p.discoveryRound
 	if !p.discoveryStarted {
@@ -990,46 +992,6 @@ func (p *Peer) Complete(ctx context.Context, r Request) error {
 }
 
 var _ GitHub = (*Peer)(nil)
-
-// Heartbeats use a fixed trusted commit so a new push does not race readiness.
-// Output is refreshed at most every five minutes, not on every scheduler tick.
-func (p *Peer) heartbeat(ctx context.Context) error {
-	now := p.now()
-	for _, repo := range p.Config.Repositories {
-		external := "sluicework-dispatcher:" + p.Config.BackendID
-		key := fmt.Sprintf("%s:%d:%s:%s", repo.Name, p.Config.AppID, repo.HeartbeatSHA, external)
-		if now.Before(p.heartbeatNext[key]) {
-			continue
-		}
-		old, exists, err := p.findCheck(ctx, repo.Name, repo.HeartbeatSHA, "Sluicework dispatcher", external)
-		if err != nil {
-			return err
-		}
-		var previous struct {
-			At time.Time `json:"at"`
-		}
-		if p.heartbeatNext == nil {
-			p.heartbeatNext = map[string]time.Time{}
-		}
-		if exists && json.Unmarshal([]byte(old.Output.Text), &previous) == nil && now.Sub(previous.At) >= -30*time.Second && now.Sub(previous.At) < 5*time.Minute {
-			p.heartbeatNext[key] = previous.At.Add(5 * time.Minute)
-			continue
-		}
-		encoded, _ := json.Marshal(map[string]any{"version": 3, "backendId": p.Config.BackendID, "at": now, "ready": true, "publicationContract": 1})
-		body := map[string]any{"name": "Sluicework dispatcher", "head_sha": repo.HeartbeatSHA, "external_id": external, "status": "completed", "conclusion": "neutral", "output": map[string]string{"title": "Priority dispatcher available", "summary": "Queue decisions run without keeping a GitHub-hosted runner waiting.", "text": string(encoded)}}
-		path := "/check-runs"
-		method := "POST"
-		if exists {
-			path = fmt.Sprintf("/check-runs/%d", old.ID)
-			method = "PATCH"
-		}
-		if err = p.api(ctx, repo.Name, method, path, body, nil); err != nil {
-			return err
-		}
-		p.heartbeatNext[key] = now.Add(5 * time.Minute)
-	}
-	return nil
-}
 
 var errRejected = errors.New("rejected queue request")
 

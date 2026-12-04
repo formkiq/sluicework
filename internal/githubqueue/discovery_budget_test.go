@@ -38,6 +38,9 @@ func TestDiscoveryRotatesRepositoriesAcrossWarmAndColdTicks(t *testing.T) {
 		old := m.call
 		starts := map[string]bool{}
 		m.call = func(method, path string, body any) (any, error) {
+			if method == "PATCH" && strings.HasSuffix(path, "/check-runs/9") {
+				return nil, nil
+			}
 			if strings.Contains(path, "/contents/.github/sluicework.json") {
 				starts[strings.Split(path, "/contents/")[0]] = true
 				return nil, context.DeadlineExceeded

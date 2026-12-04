@@ -53,7 +53,7 @@ func peerFixture(t *testing.T) (*Peer, *mockRepository, *RequestFile) {
 		case strings.Contains(path, "/actions/runs?per_page="):
 			return map[string]any{"total_count": 0, "workflow_runs": []any{}}, nil
 		case strings.Contains(path, "check_name=Sluicework+dispatcher"):
-			return map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 9, "name": "Sluicework dispatcher", "head_sha": sha, "external_id": "sluicework-dispatcher:test", "app": map[string]int{"id": 55}, "output": map[string]string{"text": fmt.Sprintf(`{"at":%q}`, now.Format(time.RFC3339))}}}}, nil
+			return map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 9, "name": "Sluicework dispatcher", "head_sha": sha, "external_id": "sluicework-dispatcher:test", "status": "completed", "conclusion": "neutral", "app": map[string]int{"id": 55}, "output": map[string]string{"text": fmt.Sprintf(`{"version":3,"backendId":"test","ready":true,"publicationContract":1,"at":%q}`, now.Format(time.RFC3339))}}}}, nil
 		case strings.Contains(path, "/contents/.github/sluicework.json"):
 			b, _ := json.Marshal(manifest)
 			return map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString(b)}, nil
