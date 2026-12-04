@@ -236,11 +236,12 @@ type Fleet interface {
 	Retire(context.Context, string) (bool, error)
 }
 type Engine struct {
-	Fleet  Fleet
-	Store  Store
-	GitHub GitHub
-	ID     string
-	Now    func() time.Time
+	providerNotBefore time.Time // Accessed only while holding the queue lease.
+	Fleet             Fleet
+	Store             Store
+	GitHub            GitHub
+	ID                string
+	Now               func() time.Time
 }
 
 func (e *Engine) now() time.Time {
@@ -264,13 +265,47 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		defer done()
 		_ = e.Store.Release(releaseCtx, owner)
 	}()
+	defer func() {
+		if until := githubapp.RetryAt(tickErr); until.After(e.providerNotBefore) {
+			e.providerNotBefore = until
+		}
+	}()
+	if now.Before(e.providerNotBefore) {
+		return providerPause{until: e.providerNotBefore}
+	}
+	var readinessErr error
+	if publisher, ok := e.GitHub.(interface{ Heartbeat(context.Context) error }); ok {
+		budget := dispatcherHeartbeatBudget
+		if end, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(end)/8)
+		}
+		readinessCtx, done := context.WithTimeout(ctx, budget)
+		readinessErr = publisher.Heartbeat(readinessCtx)
+		done()
+		if !githubapp.RetryAt(readinessErr).IsZero() {
+			return readinessErr
+		}
+		ctx = context.WithValue(ctx, heartbeatAttemptedKey{}, true)
+	}
+	// Heartbeat failures are visible in protected runtime logs without starving
+	// authenticated worker completion or spending the budget on a second attempt.
+	defer func() { tickErr = errors.Join(readinessErr, tickErr) }()
 	var fleetErr error
 	if e.Fleet != nil {
 		// Cleanup is independent of GitHub discovery or policy availability.
 		fleetErr = e.Fleet.Reconcile(ctx)
+		if !githubapp.RetryAt(fleetErr).IsZero() {
+			return fleetErr
+		}
 		fleetErr = errors.Join(fleetErr, e.Fleet.Refresh(ctx))
+		if !githubapp.RetryAt(fleetErr).IsZero() {
+			return fleetErr
+		}
 		if h, ok := e.Fleet.(interface{ Heartbeat(context.Context) error }); ok {
 			fleetErr = errors.Join(fleetErr, h.Heartbeat(ctx))
+			if !githubapp.RetryAt(fleetErr).IsZero() {
+				return fleetErr
+			}
 		}
 	}
 	requests, err := e.Store.Active(ctx)

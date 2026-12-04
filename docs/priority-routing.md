@@ -404,7 +404,7 @@ The workstation Lambda processes one clock minute per warm runtime and ignores s
 
 A primary rate-limit response pauses GitHub polling until the provider's reset time. Secondary limits honor `Retry-After`, with a one-minute fallback. Permission and organization IP-policy denials remain errors. This backoff returns successfully to Lambda so asynchronous error retries cannot multiply GitHub calls while quota is exhausted.
 
-Registered coordinator and worker workflow IDs are cached for five minutes, scoped to each repository and filename. Authenticated heartbeat lookups are cached only until their existing five-minute refresh deadline. Repository manifests and protected placement policy are still checked on the next poll. Admin build-history synchronization runs once per minute; runner heartbeat and admission checks retain their existing cadence.
+Registered coordinator and worker workflow IDs are cached for five minutes, scoped to each repository and filename. Dispatcher heartbeats refresh every two minutes; cached deadlines and existing-record reuse use that same interval. Consumers retain their six-minute expiry. Heartbeats run after acquiring the queue lease, before other scheduler work, with an independent bounded budget. See [dispatcher readiness](dispatcher-readiness.md) for diagnostics, timing evidence and recovery. Repository manifests and protected placement policy are still checked on the next poll. Admin build-history synchronization runs once per minute; runner heartbeat and admission checks retain their existing cadence.
 
 ## Native ARM64 and x86-64 Spot execution
 

@@ -38,7 +38,7 @@ test('publication enqueue binds identity and small context without dispatching o
   const api=async(method,path,body)=>{
    calls.push([method,path])
    if(path.startsWith('/contents/'))return{content:Buffer.from(JSON.stringify(manifest)).toString('base64')}
-   if(path.includes('check_name=Sluicework%20dispatcher'))return{total_count:1,check_runs:[{app:{id:55},external_id:'sluicework-dispatcher:test',head_sha:H,output:{text:JSON.stringify({version:3,backendId:'test',ready:true,at:new Date().toISOString(),publicationContract:1})}}]}
+   if(path.includes('check_name=Sluicework%20dispatcher'))return{total_count:1,check_runs:[{app:{id:55},external_id:'sluicework-dispatcher:test',status:'completed',conclusion:'neutral',head_sha:H,output:{text:JSON.stringify({version:3,backendId:'test',ready:true,at:new Date().toISOString(),publicationContract:1})}}]}
    if(path==='/git/ref/heads/main')return{object:{sha:S}}
    if(method==='POST'&&path==='/check-runs')return{id:8,...body}
    throw Error('Unexpected API '+path)
