@@ -130,12 +130,12 @@ func cloneState(s State) State {
 
 // Validate rejects mutated persisted bootstrap inputs before an EC2 call.
 func (s LaunchSpec) Validate() error {
-	if s.NativeLifecycleVersion != "" && ((s.NativeLifecycleVersion != NativeLifecycleVersion && s.NativeLifecycleVersion != NativeLifecycleV1) || s.Profile.Capability != "") {
+	if s.NativeLifecycleVersion != "" && (!validNativeLifecycleVersion(s.NativeLifecycleVersion) || s.Profile.Capability != "") {
 		return errors.New("invalid native supervisor revision")
 	}
 	if s.HookDelivery != nil {
 		parts := strings.Split(s.HookDelivery.LogGroupARN, ":")
-		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || (s.Profile.Capability != DockerCapability && (s.Profile.ID != "x64-standard" || (s.NativeLifecycleVersion != NativeLifecycleVersion && s.NativeLifecycleVersion != NativeLifecycleV1))) || s.Job.Policy.RuntimeMinutes > 55 {
+		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || (s.Profile.Capability != DockerCapability && (s.Profile.ID != "x64-standard" || !validNativeLifecycleVersion(s.NativeLifecycleVersion))) || s.Job.Policy.RuntimeMinutes > 55 {
 			return errors.New("invalid acknowledged hook delivery allocation")
 		}
 	}

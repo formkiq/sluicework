@@ -9,6 +9,26 @@ import time
 from lifecycle import Lifecycle
 from flush import flush_diagnostics
 
+UPDATE_MARKER = Path('/opt/sluicework-runner/update.finished')
+
+
+def recover_listener(result, stop, until):
+    # Match the reviewed GitHub helper: retry after five seconds; update exits
+    # wait for update.finished or 31 seconds. The VM expiry always wins.
+    end = time.monotonic()+(5 if result == 2 else 31)
+    while stop['reason'] is None:
+        now = time.monotonic()
+        if now >= until: return False
+        if result in (3, 4):
+            try:
+                if UPDATE_MARKER.is_file():
+                    UPDATE_MARKER.unlink()
+                    return True
+            except OSError: pass
+        if now >= end: return True
+        time.sleep(min(0.1, end-now, until-now))
+    return False
+
 
 def main():
     child = uploader = outbox = None
@@ -17,8 +37,21 @@ def main():
     trace = Lifecycle()
 
     def note(*args, **kwargs):
-        try: trace.record(*args, **kwargs)
+        try:
+            # Recovery may repeat until expiry. Keep room in the existing
+            # bounded journal for the terminal exit, stop and poweroff records.
+            if args[0] == 'listener' and stop['reason'] is None and trace.sequence >= 60: return
+            trace.record(*args, **kwargs)
         except Exception: pass
+
+    def launch():
+        if stop['reason'] is not None: return None
+        child = subprocess.Popen(['/usr/bin/setpriv', '--no-new-privs', '--reuid=runner', '--regid=runner', '--init-groups', '--',
+            '/usr/bin/env', '-i', *[key+'='+value for key, value in env.items()],
+            '/opt/sluicework-runner/bin/Runner.Listener', 'run', '--jitconfig', config['jit']],
+            cwd='/opt/sluicework-runner', start_new_session=True, close_fds=True)
+        note('listener', 'started')
+        return child
 
     def stopping(sig, _):
         if stop['reason'] is None:
@@ -52,12 +85,9 @@ def main():
             # setpriv and env exec in place: this parent waits on the actual
             # listener, not runuser or run.sh (both fold signal/exit status).
             # No PAM session is required for this systemd-owned one-job VM.
-            child = subprocess.Popen(['/usr/bin/setpriv', '--no-new-privs', '--reuid=runner', '--regid=runner', '--init-groups', '--',
-                '/usr/bin/env', '-i', *[key+'='+value for key, value in env.items()],
-                '/opt/sluicework-runner/bin/Runner.Listener', 'run', '--jitconfig', config['jit']],
-                cwd='/opt/sluicework-runner', start_new_session=True, close_fds=True)
-            note('listener', 'started')
+            child = launch()
         signalled = False
+        lead = 2 if config.get('hookGrant') is not None else 0
         while child is not None:
             # Record a stop observed by this supervisor before touching the
             # child. It proves neither who sent the signal nor GitHub cancel.
@@ -71,6 +101,21 @@ def main():
                 if stop['signal'] is not None and not signalled:
                     note('supervisor', 'signal', stop['reason'], sig=stop['signal'])
                     signalled = True
+                if stop['reason'] is None and result in (2, 3, 4):
+                    note('listener', 'exited', code=result)
+                    if recover_listener(result, stop, deadline-lead) and stop['reason'] is None and time.monotonic() < deadline-lead:
+                        child = launch()
+                        signalled = False
+                        continue
+                    if stop['reason'] is None:
+                        stop.update(reason='lifetime_expiring' if lead else 'lifetime_expired', at=time.monotonic())
+                    if stop['signal'] is not None and not signalled:
+                        note('supervisor', 'signal', stop['reason'], sig=stop['signal'])
+                    # The listener exited, but an update helper may still be
+                    # in its process group. Cancellation/expiry stops it too.
+                    try: os.killpg(child.pid, signal.SIGTERM)
+                    except OSError: pass
+                    break
                 reason = 'listener_completed' if result == 0 else 'unexpected_exit'
                 if stop['reason'] is None:
                     stop.update(reason=reason, at=time.monotonic())
@@ -80,7 +125,6 @@ def main():
                 break
             # Only opt-in delivery reserves a flush interval inside the same
             # original expiry. VM-local mode keeps the full execution window.
-            lead = 2 if config.get('hookGrant') is not None else 0
             if stop['reason'] is None and time.monotonic() >= deadline-lead:
                 stop.update(reason='lifetime_expiring' if lead else 'lifetime_expired', at=time.monotonic())
             kill_at = min(deadline-(1 if config.get('hookGrant') is not None else 0), (stop['at'] or 0)+5)

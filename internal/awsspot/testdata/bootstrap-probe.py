@@ -119,6 +119,24 @@ try:
         assert (exited[0]['exitCode'], exited[0]['signal']) == ((143, None) if mode == 'exit143' else (None, signal.SIGTERM)), (mode, exited)
         assert records[-1]['event'] == 'poweroff' and records[-1]['reason'] == 'unexpected_exit'
     print('PASS actual listener SIGTERM and explicit exit 143 remain distinct through Ubuntu launcher')
+    # Exercise same-VM recovery through the actual Ubuntu privilege boundary.
+    # The marker is produced by the unprivileged synthetic listener on updates.
+    attempts = Path('/opt/sluicework-runner/fixture-attempts')
+    for code in (2,3,4):
+        mode_path.write_text('restart-'+str(code))
+        attempts.unlink(missing_ok=True)
+        journal.unlink()
+        run('/usr/local/libexec/sluicework-spot-run', env=env, timeout=20)
+        records = [json.loads(line) for line in journal.read_text().splitlines()]
+        exits = [record for record in records if record['component']=='listener' and record['event']=='exited']
+        assert [record['exitCode'] for record in exits] == [code,0], records
+        assert attempts.read_text() == '2'
+        assert records[-1]['event']=='poweroff' and records[-1]['reason']=='listener_completed'
+        assert not Path('/opt/sluicework-runner/update.finished').exists()
+        if code == 2:
+            starts = [record for record in records if record['component']=='listener' and record['event']=='started']
+            assert starts[1]['elapsedMs']-exits[0]['elapsedMs'] >= 4900
+    print('PASS retryable and update exits recover on the same VM with raw exit evidence')
 finally:
     for server in servers:
         server.shutdown()

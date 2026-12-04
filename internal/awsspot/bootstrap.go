@@ -39,6 +39,9 @@ var nativeSupervisor string
 //go:embed native-supervise-v1.py
 var nativeSupervisorV1 string
 
+//go:embed native-supervise-v2.py
+var nativeSupervisorV2 string
+
 func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 	if e := s.Validate(); e != nil {
 		return "", e
@@ -137,6 +140,8 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 	assets := map[string]string{"supervise.py": nativeSupervisor}
 	if version == spot.NativeLifecycleV1 {
 		assets["supervise.py"] = nativeSupervisorV1
+	} else if version == spot.NativeLifecycleV2 {
+		assets["supervise.py"] = nativeSupervisorV2
 	} else if version != spot.NativeLifecycleVersion {
 		return nil, errors.New("unreviewed native supervisor revision")
 	}

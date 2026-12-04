@@ -11,8 +11,10 @@ import (
 )
 
 const DefaultMaxConcurrent = 3
-const NativeLifecycleVersion = "native-lifecycle-v2"
+const NativeLifecycleVersion = "native-lifecycle-v3"
 const NativeLifecycleV1 = "native-lifecycle-v1"
+const NativeLifecycleV2 = "native-lifecycle-v2"
+
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
 const DockerImageVersion = "ubuntu24.04-docker29.10.1-v9"
@@ -49,6 +51,9 @@ func Profiles() []Profile {
 	}
 }
 func ValidPlatform(platform string) bool { return platform == "linux-arm64" || platform == "linux-x64" }
+func validNativeLifecycleVersion(version string) bool {
+	return version == NativeLifecycleVersion || version == NativeLifecycleV1 || version == NativeLifecycleV2
+}
 func (p Profile) ExecutionPlatform() string {
 	if p.Platform == "" {
 		return "linux-arm64"

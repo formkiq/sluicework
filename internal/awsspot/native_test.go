@@ -135,31 +135,35 @@ func TestLegacyNativeBootstrapRemainsByteIdenticalAcrossUpgrade(t *testing.T) {
 	}
 }
 
-func TestNativeV1StatusWrapperStaysFrozenForAcceptedAllocations(t *testing.T) {
-	// Already accepted v1 allocations can have an uncertain EC2 launch. Their
-	// client token must reconcile with the original byte-identical user data.
-	if fmt.Sprintf("%x", sha256.Sum256([]byte(nativeSupervisorV1))) != "49e8c86f5a36aa07972695492d07ecf133aed35aa5a88c71d58a32bbb11296f4" {
-		t.Fatal("accepted v1 supervisor changed")
-	}
-	for _, delivery := range []bool{false, true} {
-		s := nativeX64Spec()
-		s.NativeLifecycleVersion = spot.NativeLifecycleV1
-		if delivery {
-			s.HookDelivery = hookGrantSpec().HookDelivery
-			s.Job.Policy.RuntimeMinutes = 55
+func TestPreviousNativeStatusWrappersStayFrozenForAcceptedAllocations(t *testing.T) {
+	// An uncertain EC2 launch must retain its byte-identical accepted user data.
+	for _, previous := range []struct{ version, script, digest string }{
+		{spot.NativeLifecycleV1, nativeSupervisorV1, "49e8c86f5a36aa07972695492d07ecf133aed35aa5a88c71d58a32bbb11296f4"},
+		{spot.NativeLifecycleV2, nativeSupervisorV2, "9d9e9ade0cdc5f5ae9ccc99040c80bd7fa7106ca79fd2db5f66328313b976a3e"},
+	} {
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(previous.script))) != previous.digest {
+			t.Fatal("accepted supervisor changed", previous.version)
 		}
-		old, err := RenderBootstrap(s)
-		if err != nil {
-			t.Fatal("cannot reconcile accepted native v1", err)
-		}
-		assets, err := nativeRuntimeAssetsVersion(spot.NativeLifecycleV1, delivery)
-		if err != nil || assets["supervise.py"] != nativeSupervisorV1 {
-			t.Fatal("v1 allocation received v2 status semantics", err)
-		}
-		s.NativeLifecycleVersion = spot.NativeLifecycleVersion
-		fresh, err := RenderBootstrap(s)
-		if err != nil || fresh == old {
-			t.Fatal("new allocation did not bind direct-listener supervision", err)
+		for _, delivery := range []bool{false, true} {
+			s := nativeX64Spec()
+			s.NativeLifecycleVersion = previous.version
+			if delivery {
+				s.HookDelivery = hookGrantSpec().HookDelivery
+				s.Job.Policy.RuntimeMinutes = 55
+			}
+			old, err := RenderBootstrap(s)
+			if err != nil {
+				t.Fatal("cannot reconcile accepted native revision", err)
+			}
+			assets, err := nativeRuntimeAssetsVersion(previous.version, delivery)
+			if err != nil || assets["supervise.py"] != previous.script {
+				t.Fatal("allocation received different status semantics", err)
+			}
+			s.NativeLifecycleVersion = spot.NativeLifecycleVersion
+			fresh, err := RenderBootstrap(s)
+			if err != nil || fresh == old {
+				t.Fatal("new allocation did not bind listener recovery", err)
+			}
 		}
 	}
 }

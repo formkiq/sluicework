@@ -19,7 +19,8 @@ it could not see. Missing evidence remains unknown.
 | Observation | Recorded meaning |
 | --- | --- |
 | Listener returns 0 | `listener_completed`; listener completion does not prove workflow success |
-| Listener returns a nonzero status | `unexpected_exit`, with the actual exit code |
+| Listener returns 2, 3 or 4 | Actual exit code recorded; same-VM recovery while cancellation/expiry permit |
+| Listener returns another nonzero status | `unexpected_exit`, with the actual exit code |
 | Listener is directly observed to exit from a signal | `unexpected_exit`, numeric signal, sender `unknown` |
 | Supervisor receives TERM/INT/HUP | `supervisor_signal`; no claim about who sent it or GitHub cancellation |
 | Original runtime expires | `lifetime_expired`, or `lifetime_expiring` when reserving an opt-in upload interval |
@@ -28,10 +29,19 @@ it could not see. Missing evidence remains unknown.
 In particular, exit code 143 stays an exit code. It is not rewritten into proof
 of an external SIGTERM or AWS reclaim. An unexpected supervisor error with no
 child result records `unexpected_exit` with no invented code or signal.
-The v2 root supervisor starts `bin/Runner.Listener run --jitconfig ...` through
+The v3 root supervisor starts `bin/Runner.Listener run --jitconfig ...` through
 `setpriv` and a cleared environment. Both exec in place, so the supervisor waits
-on the actual listener. There is no `runuser` or shell status conversion and no
-automatic listener restart. UID/GID dropping, reviewed supplementary groups,
+on the actual listener. There is no `runuser` or shell status conversion.
+Exit 2 waits five seconds before relaunching. Update exits 3 and 4 wait for
+`update.finished` or at most 31 seconds, matching the reviewed GitHub
+wrapper. The same allocation and one-job grant are reused; no new VM, runner
+registration or dispatcher attempt is created. Recovery never extends the
+original lifetime and stops promptly on supervisor cancellation or expiry,
+including during the update wait. It applies to AMD64 and ARM64 native runners
+with or without export. Successful, signaled and other non-retryable exits do
+not restart. Exit/start observations use the existing bounded journal, with
+space reserved for terminal stop/poweroff evidence during repeated recovery.
+UID/GID dropping, reviewed supplementary groups,
 `no_new_privs`, the job-start gate and one-job registration remain enforced.
 The systemd-owned VM needs no interactive PAM session. Signal sender remains
 unknown even when the kernel wait status proves termination by a signal.
@@ -77,10 +87,11 @@ diagnostics; a trial must verify acknowledged delivery was actually prepared.
 
 ## Packaging and upgrade behavior
 
-The new `native-lifecycle-v2` supervisor revision is frozen in each native
-allocation before launch. Already accepted `native-lifecycle-v1` allocations
-keep their original wrapper and byte-identical launch payload for recovery;
-their wrapper status cannot prove the listener's original signal or exit code.
+The new `native-lifecycle-v3` supervisor revision is frozen in each native
+allocation before launch. Already accepted v1 and v2 allocations keep their
+original supervisor and byte-identical launch payload for recovery. The v1
+wrapper status cannot prove the listener's original signal or exit code; v2
+lacks same-VM listener recovery. Fresh allocations receive the v3 fix.
 Pre-upgrade allocations with no revision retain byte-identical legacy bootstrap
 code, including during uncertain EC2 launch recovery. New native allocations
 receive reviewed scripts through gzip-compressed private user data; no mutable

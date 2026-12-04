@@ -27,4 +27,12 @@ if mode.exists():
     selected = mode.read_text()
     if selected == 'exit143': sys.exit(143)
     if selected == 'sigterm': os.kill(os.getpid(), signal.SIGTERM)
+    if selected.startswith('restart-'):
+        attempts = pathlib.Path('/opt/sluicework-runner/fixture-attempts')
+        count = int(attempts.read_text()) if attempts.exists() else 0
+        attempts.write_text(str(count+1))
+        if count == 0:
+            status = int(selected.split('-')[1])
+            if status in (3,4): pathlib.Path('/opt/sluicework-runner/update.finished').touch()
+            sys.exit(status)
 PY
