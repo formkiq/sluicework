@@ -64,3 +64,15 @@ func TestGitHubActivityReadsOnlyConfiguredRepositoryCache(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRepositoryStatusRequiresConsoleSession(t *testing.T) {
+	c := setup(t)
+	c.do("GET", "/github/status", nil, identity{}, 401, nil)
+	c.do("GET", "/github/status", nil, c.enroll("worker"), 401, nil)
+	for _, id := range []identity{c.admin, c.operator} {
+		body := c.do("GET", "/github/status", nil, id, 200, nil)
+		if !strings.Contains(string(body), `"repositories":[]`) || !strings.Contains(string(body), `"configured":false`) {
+			t.Fatalf("unconfigured status is not explicit: %s", body)
+		}
+	}
+}

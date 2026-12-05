@@ -106,6 +106,13 @@ missing artifact is observed after the deadline, it is negatively cached for the
 current peer lifetime. Duplicate request artifacts and invalid metadata remain
 rejected; all existing source, required-check and artifact authentication applies.
 
+## Repository status
+
+The admin includes a repository status page with queue precedence, recorded
+waiting reasons and CI/deployment evidence. An optional GitHub-authenticated
+serverless console reads the durable queue independently of the scheduler.
+See [status console setup and visibility limits](repository-status.md).
+
 ## Admin controls
 
 After installing a version 3 workflow integration, open **Actions runners →
