@@ -640,13 +640,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		return fleetErr
 	}
 	sort.SliceStable(requests, func(i, j int) bool {
-		if requests[i].Policy.Priority != requests[j].Policy.Priority {
-			return requests[i].Policy.Priority == High
-		}
-		if !requests[i].Created.Equal(requests[j].Created) {
-			return requests[i].Created.Before(requests[j].Created)
-		}
-		return requests[i].ID < requests[j].ID
+		return RequestBefore(requests[i], requests[j])
 	})
 	// At most one unassigned dispatch per physical target. Running jobs continue;
 	// priority only affects work that has not started.

@@ -39,6 +39,8 @@ type Config struct {
 type Client struct {
 	accountMu        sync.Mutex
 	account          *Account
+	statusTokenMu    sync.Mutex
+	statusTokens     map[string]cachedManagementToken
 	managementMu     sync.Mutex
 	managementTokens map[string]cachedManagementToken
 	config           Config
