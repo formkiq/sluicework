@@ -362,10 +362,20 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	var found *artifact
 	duplicate := false
+	contexts := 0
 	for i := range list.Artifacts {
 		a := &list.Artifacts[i]
 		if a.Name != fmt.Sprintf("sluicework-request-%d", run.Attempt) {
-			return nil, nil
+			// Publication coordinators also upload one bounded, source-bound context.
+			// Its contents remain authenticated by the selected isolated publisher.
+			if coordinator.Publication == nil || a.Name != fmt.Sprintf("sluicework-publication-context-%d", run.Attempt) ||
+				a.Expired || a.ID <= 0 || a.Run.ID != run.ID || a.Run.SHA != run.SHA ||
+				a.Size <= 0 || a.Size > 32768 || a.Created.IsZero() ||
+				!(strings.HasPrefix(a.Digest, "sha256:") && len(a.Digest) == 71 && digestPattern.MatchString(a.Digest[7:])) {
+				return nil, nil
+			}
+			contexts++
+			continue
 		}
 		if found != nil {
 			duplicate = true
@@ -373,7 +383,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		}
 		found = a
 	}
-	if duplicate {
+	if duplicate || contexts > 1 {
 		p.seen[key] = true
 		return nil, nil
 	}
@@ -384,6 +394,9 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		if !p.retryMissingRequestArtifact(run) {
 			p.seen[key] = true
 		}
+		return nil, nil
+	}
+	if coordinator.Publication != nil && contexts != 1 {
 		return nil, nil
 	}
 	if found.Expired || found.ID <= 0 || found.Run.ID != run.ID || found.Run.SHA != run.SHA || found.Size <= 0 || found.Size > 32768 || found.Created.IsZero() {

@@ -60,6 +60,8 @@ type Config struct {
 	Since           time.Time            `json:"since"`
 }
 
+var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
 var shaPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
 var branchPattern = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
