@@ -202,11 +202,16 @@ After applying the shipped native-only rule, the receiving organization should
 run one short App-dispatched `x64-standard` build on fresh Spot capacity:
 
 1. Prepare the isolated fleet stack update using the native-only overrides
-   above, leaving both Docker image parameters empty. Use unexecuted change
-   sets to verify CloudFormation rejects a blank destination, then a destination
-   with both supported images blank. Execute the valid native-only update,
-   confirm the writer-role output and configure its protected dispatcher
-   destination.
+   above, leaving both Docker image parameters empty. Verify the two rejection
+   cases through CloudFormation stack validation using isolated, resource-free
+   probe templates with the shipped parameter definitions and rules: first a
+   blank destination, then a destination with both supported images blank.
+   Keep fleet IAM, network and EC2 resources out of these probes, and record
+   CloudFormation's rule-validation error for each invalid parameter set.
+   The receiving organization observed `CREATE_COMPLETE` for both invalid
+   change-set previews; preview creation does not establish rule rejection.
+   After the probes, execute the valid native-only fleet update, confirm the
+   writer-role output and configure its protected dispatcher destination.
 2. Keep a 55-minute maximum allocation lifetime; the smoke build itself can be
    short. Verify the selected worker's EC2 Spot placement, compile/test a small
    native artifact and verify its authenticated handoff in the existing
