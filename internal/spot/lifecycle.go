@@ -13,7 +13,7 @@ type PrivateLifecycle struct {
 }
 
 func (c *Controller) lifecycle(a Allocation, event, reason string) {
-	if c.PrivateLifecycleLog == nil || a.Spec.Profile.Capability != DockerCapability || (a.Spec.Profile.ID != "x64-docker" && a.Spec.Profile.ID != ContainerProfile) {
+	if c.PrivateLifecycleLog == nil || (a.Spec.Profile.ID != "x64-standard" && a.Spec.Profile.ID != "x64-docker" && a.Spec.Profile.ID != ContainerProfile) {
 		return
 	}
 	switch reason {

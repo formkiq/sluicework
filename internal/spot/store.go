@@ -41,6 +41,7 @@ type Package struct {
 // especially ClientToken and SubnetID: EC2 idempotency is scoped to its AZ.
 // JIT is a one-job secret and must never be included in receipts or admin output.
 type LaunchSpec struct {
+	NativeLifecycleVersion string              `json:"nativeLifecycleVersion,omitempty"`
 	HookDelivery           *HookDeliveryConfig `json:"hookDelivery,omitempty"`
 	HookGrant              *HookGrant          `json:"hookGrant,omitempty"`
 	HookDiagnosticsConsole bool                `json:"hookDiagnosticsConsole,omitempty"`
@@ -129,9 +130,12 @@ func cloneState(s State) State {
 
 // Validate rejects mutated persisted bootstrap inputs before an EC2 call.
 func (s LaunchSpec) Validate() error {
+	if s.NativeLifecycleVersion != "" && (!validNativeLifecycleVersion(s.NativeLifecycleVersion) || s.Profile.Capability != "") {
+		return errors.New("invalid native supervisor revision")
+	}
 	if s.HookDelivery != nil {
 		parts := strings.Split(s.HookDelivery.LogGroupARN, ":")
-		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || s.Profile.Capability != DockerCapability || s.Job.Policy.RuntimeMinutes > 55 {
+		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || (s.Profile.Capability != DockerCapability && (s.Profile.ID != "x64-standard" || !validNativeLifecycleVersion(s.NativeLifecycleVersion))) || s.Job.Policy.RuntimeMinutes > 55 {
 			return errors.New("invalid acknowledged hook delivery allocation")
 		}
 	}

@@ -11,6 +11,10 @@ import (
 )
 
 const DefaultMaxConcurrent = 3
+const NativeLifecycleVersion = "native-lifecycle-v3"
+const NativeLifecycleV1 = "native-lifecycle-v1"
+const NativeLifecycleV2 = "native-lifecycle-v2"
+
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
 const DockerImageVersion = "ubuntu24.04-docker29.10.1-v9"
@@ -47,6 +51,9 @@ func Profiles() []Profile {
 	}
 }
 func ValidPlatform(platform string) bool { return platform == "linux-arm64" || platform == "linux-x64" }
+func validNativeLifecycleVersion(version string) bool {
+	return version == NativeLifecycleVersion || version == NativeLifecycleV1 || version == NativeLifecycleV2
+}
 func (p Profile) ExecutionPlatform() string {
 	if p.Platform == "" {
 		return "linux-arm64"
@@ -76,22 +83,23 @@ type Image struct {
 }
 
 type Infrastructure struct {
-	HookDiagnosticsDelivery *HookDeliveryConfig `json:"hookDiagnosticsDelivery,omitempty"`
-	WorkerLifecycleDelivery bool                `json:"workerLifecycleDelivery,omitempty"`
-	HookDiagnosticsConsole  bool                `json:"hookDiagnosticsConsole,omitempty"`
-	ContainerImage          *Image              `json:"containerImage,omitempty"`
-	DockerImage             *Image              `json:"dockerImage,omitempty"`
-	Images                  map[string]Image    `json:"images,omitempty"`
-	RegistrationScope       string              `json:"registrationScope,omitempty"`
-	AccountID               string              `json:"accountId"`
-	RootDeviceName          string              `json:"rootDeviceName"`
-	Region                  string              `json:"region"`
-	ImageID                 string              `json:"imageId"`
-	SubnetIDs               []string            `json:"subnetIds"`
-	SecurityGroupID         string              `json:"securityGroupId"`
-	RunnerGroupID           int64               `json:"runnerGroupId"`
-	ControlRepository       string              `json:"controlRepository"`
-	VolumeGiB               int                 `json:"volumeGiB"`
+	StandardLifecycleDelivery bool                `json:"standardLifecycleDelivery,omitempty"`
+	HookDiagnosticsDelivery   *HookDeliveryConfig `json:"hookDiagnosticsDelivery,omitempty"`
+	WorkerLifecycleDelivery   bool                `json:"workerLifecycleDelivery,omitempty"`
+	HookDiagnosticsConsole    bool                `json:"hookDiagnosticsConsole,omitempty"`
+	ContainerImage            *Image              `json:"containerImage,omitempty"`
+	DockerImage               *Image              `json:"dockerImage,omitempty"`
+	Images                    map[string]Image    `json:"images,omitempty"`
+	RegistrationScope         string              `json:"registrationScope,omitempty"`
+	AccountID                 string              `json:"accountId"`
+	RootDeviceName            string              `json:"rootDeviceName"`
+	Region                    string              `json:"region"`
+	ImageID                   string              `json:"imageId"`
+	SubnetIDs                 []string            `json:"subnetIds"`
+	SecurityGroupID           string              `json:"securityGroupId"`
+	RunnerGroupID             int64               `json:"runnerGroupId"`
+	ControlRepository         string              `json:"controlRepository"`
+	VolumeGiB                 int                 `json:"volumeGiB"`
 }
 
 func (c Infrastructure) ImageFor(platform string) (Image, error) {
@@ -127,7 +135,7 @@ func (c Infrastructure) Validate(approved []string) error {
 			return err
 		}
 	}
-	if c.WorkerLifecycleDelivery && c.HookDiagnosticsDelivery == nil {
+	if (c.WorkerLifecycleDelivery || c.StandardLifecycleDelivery) && c.HookDiagnosticsDelivery == nil {
 		return errors.New("worker lifecycle export requires private hook delivery configuration")
 	}
 	if (c.RegistrationScope != "" && c.RegistrationScope != "organization" && c.RegistrationScope != "repository") || (c.RegistrationScope == "repository" && c.RunnerGroupID != 0) {
