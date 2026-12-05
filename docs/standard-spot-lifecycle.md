@@ -59,6 +59,54 @@ destination. The existing Docker `workerLifecycleDelivery` flag does not opt
 standard runners in. This new flag applies only to `x64-standard`; ARM and
 Docker profiles retain their existing export settings.
 
+### Native-only fleet example
+
+The fleet template's `HookDiagnosticsDelivery` parameter supports native AMD64
+without a Docker or Actions container image. Set these CloudFormation parameter
+overrides in the private fleet deployment. Values below are synthetic: use the
+approved regional Ubuntu AMD64 AMI and the exact existing private log group ARN,
+without a trailing `:*`. Preserve the stack's other required parameters,
+including its existing ARM image parameter and explicit network selection.
+
+```json
+[
+  {"ParameterKey": "X64ImageId", "ParameterValue": "ami-00000000000000002"},
+  {"ParameterKey": "DockerImageId", "ParameterValue": ""},
+  {"ParameterKey": "ContainerImageId", "ParameterValue": ""},
+  {"ParameterKey": "HookDiagnosticsDelivery", "ParameterValue": "true"},
+  {"ParameterKey": "HookDiagnosticsLogGroupArn", "ParameterValue": "arn:aws:logs:us-east-1:123456789012:log-group:/example/private"}
+]
+```
+
+Delivery requires that destination and at least one of `X64ImageId` or
+`ContainerImageId`. A shell Docker image alone does not satisfy this rule.
+Keeping delivery disabled preserves the existing optional-image behavior.
+
+Add these fields to the protected dispatcher's existing `spot` object; this is
+a configuration fragment, not a replacement for its image, network or fleet
+settings. Use the fleet's `HookDeliveryRoleArn` output and the same log group ARN:
+
+```json
+{
+  "spot": {
+    "standardLifecycleDelivery": true,
+    "hookDiagnosticsDelivery": {
+      "roleArn": "arn:aws:iam::123456789012:role/example-hook-writer",
+      "logGroupArn": "arn:aws:logs:us-east-1:123456789012:log-group:/example/private"
+    }
+  }
+}
+```
+
+Keep the dispatcher's native `linux-x64` image mapped to that same AMI. Select
+`x64-standard` for the isolated trial route with `runtimeMinutes` at most 55;
+retain its existing source/workflow binding, queue policy and fleet cap. Template
+acceptance does not bypass image-owner/architecture checks, profile validation
+or the allocation-scoped session policy. The existing log group keeps its
+retention and access controls.
+
+### Delivery boundary
+
 Delivery uses the existing private log group, retention and allocation-scoped
 `logs:PutLogEvents` grant. No instance role or new provider permission is added.
 The root-only uploader reuses the reviewed signing, validation, buffering,
@@ -138,3 +186,39 @@ live Spot qualification.
 Keep all account, resource, repository, run, artifact and raw log details in the
 receiving organization's private trial report. Share only sanitized qualification
 results upstream. Keep production export disabled until that trial passes.
+
+### Reported v3 trial and native-only template smoke
+
+The receiving organization reported qualification at `d56dac8` using a temporary
+fleet-template adjustment: two AMD64 Spot builds each completed 40.2 minutes of
+compilation and tests. Both artifacts were authenticated by exact run ID,
+digest-verified and executed. The first retained listener exit and poweroff
+records. The second completed with writes denied to its allocation stream.
+Cancellation and expiry also retained evidence, and all four workers, root
+volumes, registrations and fleet slots were released. This does not identify
+the historical shutdown trigger.
+
+After applying the shipped native-only rule, the receiving organization should
+run one short App-dispatched `x64-standard` build on fresh Spot capacity:
+
+1. Prepare the isolated fleet stack update using the native-only overrides
+   above, leaving both Docker image parameters empty. Use unexecuted change
+   sets to verify CloudFormation rejects a blank destination, then a destination
+   with both supported images blank. Execute the valid native-only update,
+   confirm the writer-role output and configure its protected dispatcher
+   destination.
+2. Keep a 55-minute maximum allocation lifetime; the smoke build itself can be
+   short. Verify the selected worker's EC2 Spot placement, compile/test a small
+   native artifact and verify its authenticated handoff in the existing
+   completion workflow.
+3. After instance termination, retrieve that allocation's complete validated
+   `listener`/`exited` and `supervisor`/`poweroff` lifecycle records from the
+   existing private log group. Successful API calls before shutdown alone do
+   not establish post-termination retention.
+4. Confirm removal of the instance, root volume, ephemeral runner registration
+   and fleet slot, then restore the isolated trial settings. Keep identifiers
+   and raw logs in the private trial report.
+
+The long-running trial qualifies the supervisor at the reported revision. The
+short smoke separately verifies deployment through the updated, unmodified
+native-only CloudFormation template before this PR leaves draft.
