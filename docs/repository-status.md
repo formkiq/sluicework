@@ -88,7 +88,10 @@ The durable reader caps a snapshot at 1,000 requests and reports incomplete
 reads. The index is eventually consistent, so even a complete read is a snapshot,
 not a dispatch guarantee. Repository status never changes routing or job state.
 
-The HTTP API is throttled and the web Lambda has one reserved execution slot.
+The HTTP API is throttled and the web Lambda has ten reserved execution slots,
+matching the API's admitted burst. Browser assets load in parallel, so one slot
+can reject a required script or stylesheet while another request is running.
+The web reservation is independent of the scheduler's reserved execution slot.
 It adds request, Lambda, DynamoDB, log and secret-read usage when enabled; it
 creates no EC2 capacity. Deploy and verify it in a test environment first. Check
 unauthenticated/denied access, queue precedence, a reserved publication target,
