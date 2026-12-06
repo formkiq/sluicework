@@ -490,6 +490,7 @@
       "Type": "AWS::ApiGatewayV2::Api",
       "Condition": "StatusEnabled",
       "Properties": {
+        "Name": "Sluicework repository status",
         "ProtocolType": "HTTP",
         "Description": "Read-only repository status; application-enforced GitHub sign-in"
       }
