@@ -50,3 +50,17 @@ class StatusConsoleTemplate(unittest.TestCase):
         for name, resource in resources.items():
             if name.startswith('Status'):
                 self.assertEqual(resource['Condition'], 'StatusEnabled')
+
+    def test_apis_without_openapi_require_a_name_and_protocol(self):
+        for name, resource in self.template['Resources'].items():
+            if resource['Type'] != 'AWS::ApiGatewayV2::Api':
+                continue
+            properties = resource['Properties']
+            if 'Body' in properties or 'BodyS3Location' in properties:
+                continue
+            with self.subTest(resource=name):
+                api_name = properties.get('Name')
+                self.assertIsInstance(api_name, str)
+                self.assertTrue(api_name.strip())
+                self.assertIn(properties.get('ProtocolType'), ('HTTP', 'WEBSOCKET'))
+
