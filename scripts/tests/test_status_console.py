@@ -63,4 +63,3 @@ class StatusConsoleTemplate(unittest.TestCase):
                 self.assertIsInstance(api_name, str)
                 self.assertTrue(api_name.strip())
                 self.assertIn(properties.get('ProtocolType'), ('HTTP', 'WEBSOCKET'))
-
