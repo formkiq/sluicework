@@ -51,6 +51,12 @@ class StatusConsoleTemplate(unittest.TestCase):
             if name.startswith('Status'):
                 self.assertEqual(resource['Condition'], 'StatusEnabled')
 
+    def test_browser_asset_burst_has_independent_execution_capacity(self):
+        resources = self.template['Resources']
+        browser_burst = resources['StatusStage']['Properties']['DefaultRouteSettings']['ThrottlingBurstLimit']
+        self.assertGreaterEqual(resources['StatusFunction']['Properties']['ReservedConcurrentExecutions'], browser_burst)
+        self.assertEqual(resources['Dispatcher']['Properties']['ReservedConcurrentExecutions'], 1)
+
     def test_apis_without_openapi_require_a_name_and_protocol(self):
         for name, resource in self.template['Resources'].items():
             if resource['Type'] != 'AWS::ApiGatewayV2::Api':

@@ -603,7 +603,7 @@
         ],
         "MemorySize": 256,
         "Timeout": 28,
-        "ReservedConcurrentExecutions": 1,
+        "ReservedConcurrentExecutions": 10,
         "Role": {
           "Fn::GetAtt": [
             "StatusRole",
