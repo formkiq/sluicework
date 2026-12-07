@@ -405,6 +405,12 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	data, err := p.Clients[repo.Name].QueueArtifact(ctx, found.ID, found.Digest)
 	if err != nil {
+		// A spent lane budget must reach Discover before it marks this run
+		// processed, so the full-budget backfill can authenticate it again.
+		// Provider backoff must also stop subsequent requests as usual.
+		if ctx.Err() != nil || !githubapp.RetryAt(err).IsZero() {
+			return nil, err
+		}
 		return nil, nil
 	} // retry downloads next tick without blocking other requests
 	var file RequestFile
