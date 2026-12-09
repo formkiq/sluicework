@@ -1,0 +1,39 @@
+# Copy to .github/workflows/sluicework-publication-status.yml. Vendor the
+# priority adapters under scripts/sluicework/priority; pin checkout/setup-node
+# to your organization's reviewed revisions before enabling this workflow.
+name: Publication status update
+on:
+  workflow_dispatch:
+    inputs:
+      request_id: {required: true, type: string}
+      parent_run_id: {required: true, type: string}
+      parent_attempt: {required: true, type: string}
+      source_sha: {required: true, type: string}
+      status_fingerprint: {required: true, type: string}
+permissions:
+  contents: read
+  checks: write
+concurrency:
+  group: publication-status-${{ inputs.request_id }}
+  cancel-in-progress: false
+jobs:
+  report:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22'
+      - name: Report authenticated publication status
+        run: node scripts/sluicework/priority/publication-status-cli.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUEST_ID: ${{ inputs.request_id }}
+          PARENT_RUN_ID: ${{ inputs.parent_run_id }}
+          PARENT_ATTEMPT: ${{ inputs.parent_attempt }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          STATUS_FINGERPRINT: ${{ inputs.status_fingerprint }}

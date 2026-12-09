@@ -50,6 +50,7 @@ func TestStatusExplainsPRGateUnknownDispatchAndPublicationReservation(t *testing
 	publisher.Attempt = &Attempt{RunID: 10, Target: publisher.Policy.Cloud, Tier: 3}
 	waiting := publisher
 	waiting.ID = "next"
+	waiting.SourceSHA = strings.Repeat("b", 40)
 	waiting.Created = now.Add(time.Minute)
 	waiting.Attempt = nil
 	waiting.State = "queued"
