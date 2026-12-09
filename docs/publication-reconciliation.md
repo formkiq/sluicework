@@ -139,6 +139,11 @@ the protected default branch, authenticates the current App receipt and original
 check, and uses its own repository `GITHUB_TOKEN` solely for check reporting.
 Obsolete callbacks are no-ops; normal terminal verification stays with completion.
 An externally fenced abandonment closes the original check as cancelled.
+An App-attested failed request with no selected attempt closes as failure through
+the same callback. This covers rejection of stale requests after an old workflow
+is retired, without requiring expired worker artifacts or reporting success.
+Selected-worker results still use normal authenticated completion and artifact
+verification. Integrations without the callback retain their completion route.
 
 Existing integrations continue to show blocker details on the App-owned queue
 check until they opt into this callback. They do not need new credentials or a

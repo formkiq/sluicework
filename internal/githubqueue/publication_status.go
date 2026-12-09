@@ -17,6 +17,10 @@ type PublicationReservation struct {
 	Since    time.Time `json:"since"`
 }
 
+func publicationRejected(r Request) bool {
+	return r.Publication != nil && r.State == "failed" && r.Conclusion == "failure" && r.Attempt == nil
+}
+
 func publicationReservations(r Request, rows []Request) []PublicationReservation {
 	result := []PublicationReservation{}
 	if r.Publication == nil || r.Terminal() || r.Attempt != nil || (r.Spot != nil && !r.Spot.Released) {
@@ -86,6 +90,10 @@ func publicationStatus(r Request, now time.Time) (string, string) {
 	if r.Terminal() {
 		title = "Publication finished"
 		summary = "The selected worker result is final; authenticated completion reports the publication result."
+		if publicationRejected(r) {
+			title = "Publication request rejected"
+			summary = "The dispatcher rejected this request without retaining a selected publishing worker. Start a fresh source-bound build; this outcome does not report publication success."
+		}
 		if r.PublicationReconciled {
 			title = "Publication reconciled and abandoned"
 			summary = "An authorized operator permanently fenced the old publication path and reviewed its effects. The original request was abandoned without a retry."

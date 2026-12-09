@@ -39,3 +39,11 @@ test('only an App-attested audited abandonment may close the check without worke
  const f=fixture();f.request.state='failed';f.request.conclusion='cancelled';assert.equal(await f.run(),false)
  f.request.publicationReconciled=true;assert.equal(await f.run(),true);assert.equal(f.updates[0].body.conclusion,'cancelled')
 })
+test('rejected publication with no selected attempt closes as failure without a worker artifact',async()=>{
+ const f=fixture();f.request.state='failed';f.request.conclusion='failure'
+ assert.equal(await f.run(),true);assert.equal(f.updates[0].body.status,'completed');assert.equal(f.updates[0].body.conclusion,'failure')
+ const selected=fixture();selected.request.state='failed';selected.request.conclusion='failure';selected.request.attempt={requestId:'selected',runId:42}
+ assert.equal(await selected.run(),false);assert.equal(selected.updates.length,0)
+ const success=fixture();success.request.state='completed';success.request.conclusion='success'
+ assert.equal(await success.run(),false);assert.equal(success.updates.length,0)
+})
