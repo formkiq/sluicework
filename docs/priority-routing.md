@@ -61,6 +61,13 @@ The dispatcher needs Actions write, Checks write and Pull requests read in
 addition to existing content/runner visibility. Prepare the infrastructure and
 repository workflows before activating these grants and the queue policies.
 
+## Preflight failures and publication recovery
+
+Proved preflight failures retry with backoff before any dispatch POST; possible
+POSTs retain their reservation. Blocked publications expose the target owner and
+operator action. See [supported, audited publication reconciliation](publication-reconciliation.md)
+for exact-version recovery and optional event-driven original-check reporting.
+
 ## Dispatch recovery
 
 Worker dispatches request `return_run_details: true` and persist GitHub's returned

@@ -158,17 +158,14 @@ func TestDispatchRefusesChangedSourceBeforeAnyPOST(t *testing.T) {
 
 func TestDispatchSuppliesRequiredLabelForHostedFallback(t *testing.T) {
 	for _, target := range []Target{{Platform: "linux-arm64", Host: "cloud"}, {Platform: "linux-x64", Label: "linux-runner-01", Host: "local"}} {
-		p, m, _ := peerFixture(t)
-		sha := strings.Repeat("a", 40)
+		p, m, r := authenticatedDispatchFixture(t)
+		old := m.call
 		posts := 0
 		m.call = func(method, path string, body any) (any, error) {
-			if strings.HasSuffix(path, "/actions/runs/1") {
-				return map[string]any{"run_attempt": 1, "status": "completed", "conclusion": "success"}, nil
+			if method != "POST" {
+				return old(method, path, body)
 			}
-			if strings.Contains(path, "/git/ref/heads/") {
-				return map[string]any{"object": map[string]string{"sha": sha}}, nil
-			}
-			if method != "POST" || !strings.HasSuffix(path, "/sluicework-build.yml/dispatches") {
+			if !strings.HasSuffix(path, "/sluicework-build.yml/dispatches") {
 				t.Fatal(method, path)
 			}
 			posts++
@@ -182,7 +179,7 @@ func TestDispatchSuppliesRequiredLabelForHostedFallback(t *testing.T) {
 			}
 			return nil, nil
 		}
-		r := Request{Repository: "o/r", ParentID: 1, ParentAttempt: 1, Ref: "main", WorkflowSHA: sha, Attempt: &Attempt{RequestID: "one", Target: target}}
+		r.Attempt.Target = target
 		if _, err := p.Dispatch(context.Background(), r); err != nil || posts != 1 {
 			t.Fatal(posts, err)
 		}

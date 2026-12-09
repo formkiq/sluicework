@@ -40,6 +40,11 @@ func DescribeQueue(cfg Config, rows []Request, now time.Time) repostatus.Queue {
 	rank := 0
 	for i := range q.Items {
 		item := &q.Items[i]
+		for _, holder := range publicationReservations(selected[i], selected) {
+			item.Blockers = append(item.Blockers, repostatus.Blocker{ID: holder.ID, Repository: item.Repository, URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", item.Repository, holder.ParentID)})
+			item.ReasonCode = "publication_reserved"
+			item.Reason = "Another selected publication holds this deployment target. It must finish or be reconciled before publication can start."
+		}
 		if item.State != "running" && item.State != "completed" && item.State != "failed" {
 			rank++
 			item.Order = rank
@@ -49,11 +54,7 @@ func DescribeQueue(cfg Config, rows []Request, now time.Time) repostatus.Queue {
 				continue
 			}
 			other := q.Items[j]
-			if selected[i].Attempt == nil && selected[i].Spot == nil && item.DeploymentTarget != "" && other.Repository == item.Repository && other.DeploymentTarget == item.DeploymentTarget && !selected[j].Terminal() && (selected[j].Attempt != nil || selected[j].Spot != nil) {
-				item.Blockers = append(item.Blockers, repostatus.Blocker{ID: other.ID, Repository: other.Repository, PR: other.PR, URL: other.URL})
-				item.ReasonCode = "publication_reserved"
-				item.Reason = "Another selected publication holds this deployment target. It must finish or be reconciled before publication can start."
-			}
+
 			if j < i && item.Lane == other.Lane && other.State != "running" && !selected[j].Terminal() && !selected[j].Superseded {
 				item.Ahead++
 			}
@@ -131,6 +132,10 @@ func describeRequest(r Request, now time.Time) repostatus.QueueItem {
 		}
 	}
 	switch {
+	case r.Attempt == nil && r.Preflight != nil:
+		i.Deadline = &r.Preflight.NotBefore
+		i.ReasonCode = "preflight_retry"
+		i.Reason = "No dispatch POST was attempted. Waiting for preflight backoff before revalidating the source, parent, workflow and artifact."
 	case r.Superseded:
 		i.ReasonCode = "superseded"
 		i.Reason = "A newer source or parent attempt superseded this request. Existing work is being reconciled."
@@ -144,6 +149,9 @@ func describeRequest(r Request, now time.Time) repostatus.QueueItem {
 		i.Deadline = &r.Attempt.SpotFailure.Deadline
 		i.ReasonCode = "spot_reconciliation"
 		i.Reason = "Reconciling the original worker failure with EC2 interruption evidence before deciding fallback."
+	case pendingResolution(r):
+		i.ReasonCode = "reconciliation"
+		i.Reason = "Operator reconciliation has fenced this attempt. Evidence and resource cleanup must complete before the target is released."
 	case r.State == "blocked":
 		i.ReasonCode = "reconciliation"
 		i.Reason = "The selected worker outcome needs operator reconciliation. Its reservation is retained to prevent duplicate execution."

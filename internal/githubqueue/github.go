@@ -123,7 +123,9 @@ type checkRun struct {
 		Slug string `json:"slug"`
 	} `json:"app"`
 	Output struct {
-		Text string `json:"text"`
+		Text    string `json:"text"`
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
 	} `json:"output"`
 }
 type artifact struct {
@@ -489,7 +491,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	selectedPolicy := policy
 	selectedPolicy.Execution = execution
-	return &Request{PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
+	return &Request{PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, ArtifactDigest: found.Digest, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
 }
 
 func validPlacement(s string) bool {
@@ -825,6 +827,18 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 	return count, nil
 }
 func (p *Peer) Dispatch(ctx context.Context, r Request) (int64, error) {
+	return p.DispatchPrepared(ctx, r, func() error { return nil })
+}
+
+// The engine persists the POST boundary through beforePost. A crash anywhere
+// after that write remains uncertain, even if the network was never reached.
+func (p *Peer) DispatchPrepared(ctx context.Context, r Request, beforePost func() error) (id int64, failure error) {
+	posting := false
+	defer func() {
+		if failure != nil && !posting {
+			failure = &NotAttemptedError{Err: failure}
+		}
+	}()
 	if !p.publicationStillApproved(r) {
 		return 0, ErrSuperseded
 	}
@@ -843,6 +857,16 @@ func (p *Peer) Dispatch(ctx context.Context, r Request) (int64, error) {
 	if current.Object.SHA != r.WorkflowSHA {
 		return 0, ErrSuperseded
 	}
+	if err := p.revalidateDispatch(ctx, r, parent); err != nil {
+		return 0, err
+	}
+	if beforePost == nil {
+		return 0, errors.New("missing durable dispatch barrier")
+	}
+	if err := beforePost(); err != nil {
+		return 0, err
+	}
+	posting = true
 	label := r.Attempt.Target.Label
 	if r.Attempt.Target.Host == "cloud" && label == "" {
 		// The shared workflow requires this input even when hosted placement ignores it.
@@ -936,6 +960,16 @@ func queueWindowSummary(r Request) string {
 
 func (p *Peer) Publish(ctx context.Context, r Request) error {
 	snapshot := r
+	snapshot.Resolutions = nil
+	if r.Publication != nil {
+		notice := PublicationNotice{}
+		if r.Notice != nil {
+			notice = *r.Notice
+		}
+		notice.Current = noticeHash(r)
+		notice.Title, notice.Summary = publicationStatus(r, p.now())
+		snapshot.Notice = &notice
+	}
 	snapshot.Version = 0
 	snapshot.CallbackSent = false
 	text, err := json.Marshal(Receipt{Version: 3, BackendID: p.Config.BackendID, Request: snapshot})
@@ -979,7 +1013,12 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 	if r.Attempt != nil && r.Attempt.RunID > 0 {
 		link = fmt.Sprintf("https://github.com/%s/actions/runs/%d", r.Repository, r.Attempt.RunID)
 	}
-	body := map[string]any{"name": "Sluicework queue", "head_sha": r.CheckSHA, "external_id": r.ExternalID(), "status": status, "details_url": link, "output": map[string]string{"title": "Repository priority queue", "summary": fmt.Sprintf("%s priority · %s · %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, queueWindowSummary(r)), "text": string(text)}}
+	title, summary := "Repository priority queue", fmt.Sprintf("%s priority · %s · %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, queueWindowSummary(r))
+	if r.Publication != nil {
+		title, summary = publicationStatus(r, p.now())
+	}
+	snapshotSummary := map[string]string{"title": title, "summary": summary, "text": string(text)}
+	body := map[string]any{"name": "Sluicework queue", "head_sha": r.CheckSHA, "external_id": r.ExternalID(), "status": status, "details_url": link, "output": snapshotSummary}
 	if r.Terminal() {
 		body["conclusion"] = "neutral"
 	}
@@ -999,6 +1038,9 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 	return nil
 }
 func (p *Peer) Complete(ctx context.Context, r Request) error {
+	if externallyResolved(r) {
+		return p.NotifyPublication(ctx, r, noticeHash(r))
+	}
 	var repo *Repository
 	for i := range p.Config.Repositories {
 		if p.Config.Repositories[i].Name == r.Repository {
