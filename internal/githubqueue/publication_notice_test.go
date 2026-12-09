@@ -66,3 +66,44 @@ func TestFailedStatusCallbackDoesNotBlockPublicationPlacement(t *testing.T) {
 		t.Fatal("optional status callback blocked dispatch")
 	}
 }
+
+func TestRejectedPublicationUsesStatusCallbackWithoutWorkerArtifacts(t *testing.T) {
+	for _, mode := range []string{"rejected", "selected-worker", "successful-worker", "no-callback"} {
+		t.Run(mode, func(t *testing.T) {
+			p, m, f := peerFixture(t)
+			c := &p.Config.Repositories[0].Coordinators[0]
+			c.Publication = &PublicationRule{Targets: map[string]string{"direct": "website"}}
+			c.StatusWorkflow = "publication-status.yml"
+			c.WorkerWorkflow = "successor-publish.yml"
+			r := Request{ID: f.ID, Repository: "o/r", RepositoryID: 7, ParentID: 1, ParentAttempt: 1, ParentWorkflow: c.File, Kind: c.Kind, CheckSHA: f.CheckSHA, State: "failed", Conclusion: "failure", Publication: &Publication{Target: "website"}, WorkerWorkflow: "retired-publish.yml"}
+			if mode == "selected-worker" {
+				r.Attempt = &Attempt{RequestID: "selected", RunID: 42}
+			}
+			if mode == "successful-worker" {
+				r.State, r.Conclusion = "completed", "success"
+				r.Attempt = &Attempt{RequestID: "selected", RunID: 42}
+			}
+			if mode == "no-callback" {
+				c.StatusWorkflow = ""
+			}
+			path := ""
+			m.call = func(method, target string, _ any) (any, error) {
+				if method != "POST" {
+					t.Fatal(method)
+				}
+				path = target
+				return nil, nil
+			}
+			if err := p.Complete(context.Background(), r); err != nil {
+				t.Fatal(err)
+			}
+			want := "/actions/workflows/sluicework-complete.yml/dispatches"
+			if mode == "rejected" {
+				want = "/actions/workflows/publication-status.yml/dispatches"
+			}
+			if !strings.HasSuffix(path, want) {
+				t.Fatalf("%s: got %s; want %s", mode, path, want)
+			}
+		})
+	}
+}

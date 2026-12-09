@@ -1038,7 +1038,7 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 	return nil
 }
 func (p *Peer) Complete(ctx context.Context, r Request) error {
-	if externallyResolved(r) {
+	if externallyResolved(r) || (publicationRejected(r) && p.PublicationStatusWorkflow(r) != "") {
 		return p.NotifyPublication(ctx, r, noticeHash(r))
 	}
 	var repo *Repository

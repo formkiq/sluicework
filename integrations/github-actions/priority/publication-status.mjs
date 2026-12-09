@@ -40,9 +40,10 @@ export async function reportPublicationStatus({ api, manifest, policy, env }) {
   const current = await receipt()
   if (current.publicationNotice?.current !== env.STATUS_FINGERPRINT || current.checkId !== r.checkId) return false
   const abandoned = current.publicationReconciled === true && current.state === 'failed' && current.conclusion === 'cancelled'
-  if (['completed', 'failed'].includes(current.state) && !abandoned) return false // completion owns terminal worker results
+  const rejected = current.state === 'failed' && current.conclusion === 'failure' && !current.attempt
+  if (['completed', 'failed'].includes(current.state) && !abandoned && !rejected) return false // completion owns terminal worker results
   await api('PATCH', `/check-runs/${r.checkId}`, {
-    status: abandoned ? 'completed' : 'in_progress', ...(abandoned ? { conclusion: 'cancelled' } : {}),
+    status: abandoned || rejected ? 'completed' : 'in_progress', ...(abandoned || rejected ? { conclusion: rejected ? 'failure' : 'cancelled' } : {}),
     output: { title: notice.title, summary: notice.summary },
   })
   return true
