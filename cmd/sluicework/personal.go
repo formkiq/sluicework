@@ -21,8 +21,11 @@ import (
 )
 
 func personalCommand(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
+	if len(args) > 0 && args[0] == "workspace" {
+		return personalWorkspaceCommand(ctx, args[1:], in, out)
+	}
 	if len(args) == 0 {
-		return errors.New("personal-agent {enroll|start|install-service|login|models|status|preview|approve|pause|resume|revoke|results|sign-out|stop}")
+		return errors.New("personal-agent {enroll|start|install-service|login|models|status|preview|approve|pause|resume|revoke|results|sign-out|stop|workspace}")
 	}
 	operation := args[0]
 	f := flag.NewFlagSet("personal-agent "+operation, flag.ContinueOnError)
