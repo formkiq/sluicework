@@ -359,27 +359,7 @@ func TestFreshRepositoryExecutionKeepsReportAndRemovesDisposableCheckout(t *test
 	w := testWorkspace(t)
 	task := approveFixture(t, w)
 	_ = w.Pause(false)
-	bin := t.TempDir()
-	git := `#!/bin/sh
-for last do :; done
-mkdir -p "$last"
-`
-	codex := `#!/bin/sh
-if [ "$1" = "--version" ]; then echo 'codex-cli 0.175.0'; exit 0; fi
-last=''
-for arg do
-  if [ "$last" = "--output-last-message" ]; then output="$arg"; fi
-  last="$arg"
-done
-cat > "$output.input"
-printf '%s\n' 'Checked existing fixture listings; no PR warranted.' > "$output"
-`
-	for name, source := range map[string]string{"git": git, "codex": codex} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(source), 0700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	bin, _ := publicationFixture(t, w)
 	slot := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
 	var runDir string
 	err := w.Tick(context.Background(), slot, func(ctx context.Context, a Approved, intended time.Time, dir string) error {
@@ -396,9 +376,13 @@ printf '%s\n' 'Checked existing fixture listings; no PR warranted.' > "$output"
 	if err != nil || !strings.Contains(string(report), "no PR warranted") {
 		t.Fatal(string(report), err)
 	}
-	input, _ := os.ReadFile(filepath.Join(runDir, "report.md.input"))
+	input, _ := os.ReadFile(filepath.Join(runDir, "result.input"))
 	if !strings.Contains(string(input), "scheduled_for: "+slot.Format(time.RFC3339)) || !strings.Contains(string(input), task.Repository) {
 		t.Fatal("missing intended occurrence or repository")
+	}
+	args, _ := os.ReadFile(filepath.Join(runDir, "result.args"))
+	if !strings.Contains(string(args), `approval_policy=\"never\"`) || !strings.Contains(string(args), "--output-schema") || strings.Contains(string(args), "danger-full-access") {
+		t.Fatal("task lost explicit approval/output boundaries", string(args))
 	}
 	meta, _ := os.ReadFile(filepath.Join(runDir, "run.json"))
 	if !strings.Contains(string(meta), `"state": "succeeded"`) {

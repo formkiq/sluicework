@@ -18,7 +18,7 @@ import (
 
 func personalWorkspaceCommand(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("personal-agent workspace {login|sign-out|accounts|select|chat|prepare|preview|approve|tasks|revoke|acknowledge|pause|resume|status|tick|install-service}")
+		return errors.New("personal-agent workspace {login|sign-out|accounts|select|chat|prepare|preview|approve|tasks|revoke|acknowledge|retry-publication|pause|resume|status|tick|install-service}")
 	}
 	op := args[0]
 	f := flag.NewFlagSet("personal-agent workspace "+op, flag.ContinueOnError)
@@ -31,7 +31,8 @@ func personalWorkspaceCommand(ctx context.Context, args []string, in io.Reader, 
 	account := f.String("account", "", "explicit ChatGPT account label")
 	file := f.String("file", "", "private task proposal JSON (mode 600)")
 	taskID := f.String("task", "", "task ID")
-	runID := f.String("run", "", "exact uncertain occurrence to acknowledge after local review")
+	runID := f.String("run", "", "exact occurrence to review")
+	apply := f.Bool("apply", false, "publish an exact retained patch after interactive local confirmation")
 	model := f.String("model", "", "model for an ad-hoc conversation")
 	cwd := f.String("cwd", "", "ad-hoc chat working directory; default private scratch directory")
 	codex := f.String("codex", "codex", "reviewed official Codex CLI executable")
@@ -91,7 +92,7 @@ func personalWorkspaceCommand(ctx context.Context, args []string, in io.Reader, 
 		if err := print(t); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "This exact prompt and occurrence will use the named ChatGPT account. One run at a time, fresh conversation and disposable current-main checkout, workspace-write sandbox and network access. Public research and optional PR creation are shown above. No automatic retries, merge or deployment. Reports remain private. Same-OS-user processes share this account's authority. Read-only chat is separate. Any unpushed edits in the disposable checkout are removed after execution; preserve substantive work in the approved PR/report.")
+		fmt.Fprintln(out, "This exact prompt and occurrence will use the named ChatGPT account. One run at a time, fresh conversation and current-main checkout, workspace-write sandbox and network access. Reports and unpublished work remain private. Warranted PRs require a separate local publication preview and confirmation. No automatic retries, merge or deployment. Same-OS-user processes share this account's authority. Read-only chat is separate.")
 		if op == "preview" {
 			return nil
 		}
@@ -108,6 +109,27 @@ func personalWorkspaceCommand(ctx context.Context, args []string, in io.Reader, 
 			return errors.New("provide --task")
 		}
 		return w.Revoke(*taskID)
+	case "retry-publication":
+		p, hash, patch, err := w.PreviewPublication(*runID)
+		if err != nil {
+			return err
+		}
+		if err := print(map[string]any{"publication": p, "previewHash": hash, "patch": patch, "draft": true}); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Review the exact diff, validation and public PR text for private information. This only publishes retained edits; it does not rerun research, tests, merge or deploy. A changed main or uncertain PR request stops publication. The original scheduler pause state is preserved.")
+		if !*apply {
+			return nil
+		}
+		if err := confirmLocal(in, out, "Type publish to push this exact patch and open or recover its draft PR: ", "publish"); err != nil {
+			return err
+		}
+		url, err := w.RetryPublication(ctx, *runID, hash)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, url)
+		return nil
 	case "acknowledge":
 		r, hash, err := w.RunReceipt(*runID)
 		if err != nil {
@@ -140,7 +162,11 @@ func personalWorkspaceCommand(ctx context.Context, args []string, in io.Reader, 
 		if err != nil {
 			return err
 		}
-		return print(map[string]any{"paused": s.Paused, "activeAccount": s.ActiveAccount, "tasks": items, "uncertainOccurrences": uncertain, "reportsDirectory": filepath.Join(w.Dir, "runs"), "requiresAwakeMac": true})
+		runs, err := w.RecentRuns()
+		if err != nil {
+			return err
+		}
+		return print(map[string]any{"paused": s.Paused, "activeAccount": s.ActiveAccount, "tasks": items, "uncertainOccurrences": uncertain, "recentRuns": runs, "reportsDirectory": filepath.Join(w.Dir, "runs"), "requiresAwakeMac": true})
 	case "tick":
 		return w.Tick(ctx, time.Now(), func(ctx context.Context, a personalworkspace.Approved, slot time.Time, runDir string) error {
 			return w.Run(ctx, a, slot, runDir, *codex)

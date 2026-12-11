@@ -10,7 +10,7 @@ are in `infrastructure/priority-queue/`. Operational guides are in `docs/`.
 
 ## Build and development
 
-Use Go 1.26.11 or a newer fully patched Go release and Node.js 22+ with npm.
+Use Go 1.26.12 or a newer fully patched Go release and Node.js 22+ with npm.
 Default release builds and CI use the reviewed version in `go.mod`; retain Go
 1.26 for macOS 12 binaries. Build console assets before compiling Go:
 
