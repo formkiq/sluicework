@@ -26,7 +26,7 @@ var legacyBootstrap string
 //go:embed docker/prepare.py docker/probe.py docker/daemon.sh docker/deny-containers.js docker/worker-launch.c docker/probe.c docker/bootstrap.py docker/listen.py docker/supervise.py docker/lifecycle.py
 var dockerAssets embed.FS
 
-//go:embed containers/engine.mjs containers/policy.mjs containers/preflight.mjs containers/deny-containers.js containers/probe.py containers/diagnostics.mjs containers/collect.py containers/ack_delivery.py containers/listen.py
+//go:embed containers/engine.mjs containers/policy.mjs containers/preflight.mjs containers/deny-containers.js containers/probe.py containers/diagnostics.mjs containers/collect.py containers/ack_delivery.py containers/ack_delivery_legacy.py containers/listen.py
 var containerAssets embed.FS
 
 //go:embed job-start.py
@@ -92,7 +92,11 @@ func trialNativeRuntimeAssets(delivery bool) (string, error) {
 	}
 	if delivery {
 		for _, name := range []string{"collect.py", "ack_delivery.py"} {
-			data, err := containerAssets.ReadFile("containers/" + name)
+			source := name
+			if name == "ack_delivery.py" {
+				source = "ack_delivery_legacy.py"
+			}
+			data, err := containerAssets.ReadFile("containers/" + source)
 			if err != nil {
 				return "", err
 			}
@@ -121,6 +125,7 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		return "", e
 	}
 	payload := struct {
+		HookContext            map[string]any    `json:"hookContext,omitempty"`
 		HookGrant              *spot.HookGrant   `json:"hookGrant,omitempty"`
 		HookDiagnosticsConsole bool              `json:"hookDiagnosticsConsole,omitempty"`
 		Capability             string            `json:"capability,omitempty"`
@@ -134,6 +139,9 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		CPUs                   int               `json:"cpus"`
 		Expires                int64             `json:"expires"`
 	}{HookGrant: s.HookGrant, HookDiagnosticsConsole: s.HookDiagnosticsConsole, Capability: s.Profile.Capability, ImageVersion: s.ImageVersion, Platform: s.Job.ExecutionPlatform(), Job: s.Job, Label: s.Label, Package: s.Package, JIT: s.JIT, CPUs: s.Profile.CPUs, Expires: s.Expires.Unix()}
+	if s.HookDelivery != nil && s.HookDelivery.CredentialMode == spot.ScopedSessionDelivery {
+		payload.HookContext = spot.HookContext(s)
+	}
 	if s.Profile.Capability != "" {
 		assets, err := runtimeAssets(s.Profile)
 		if err != nil {
@@ -148,7 +156,7 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		payload.DockerAssets["job-start.py"] = hex.EncodeToString(digest[:])
 	}
 	b, e := json.Marshal(payload)
-	if e != nil || len(b) > 16384 {
+	if e != nil || payload.HookContext == nil && len(b) > 16384 || payload.HookContext != nil && len(b) > 32768 {
 		return "", errors.New("cannot encode one-job runner configuration")
 	}
 	if s.Profile.Capability == spot.DockerCapability {
@@ -167,7 +175,11 @@ if not s.S_ISREG(m.st_mode) or m.st_uid or m.st_mode&0o022 or h.sha256(f.read_by
 runpy.run_path(str(f),run_name='__main__')
 PY
 `
-		if len(script) > 16384 {
+		if payload.HookContext != nil {
+			if _, err := bootstrapUserData(script); err != nil {
+				return "", err
+			}
+		} else if len(script) > 16384 {
 			return "", errors.New("one-job Docker configuration exceeds bootstrap limits")
 		}
 		return script, nil
@@ -229,7 +241,7 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 		assets["supervise.py"] = nativeSupervisorV1
 	} else if version == spot.NativeLifecycleV2 {
 		assets["supervise.py"] = nativeSupervisorV2
-	} else if version == spot.NativeWorkerLifecycleVersion {
+	} else if version == spot.NativeWorkerLifecycleVersion || version == spot.NativeScopedLifecycleVersion {
 		assets["supervise.py"] = nativeWorkerSupervisor
 	} else if version != spot.NativeLifecycleVersion {
 		return nil, errors.New("unreviewed native supervisor revision")
@@ -238,7 +250,7 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 	if e != nil {
 		return nil, e
 	}
-	if version != spot.NativeWorkerLifecycleVersion {
+	if version != spot.NativeWorkerLifecycleVersion && version != spot.NativeScopedLifecycleVersion {
 		lifecycle = []byte(previousNativeLifecycle)
 	}
 	// Native supervision has no privileged launcher sending IPC observations.
@@ -265,8 +277,14 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 		if e != nil {
 			return nil, e
 		}
-		if version != spot.NativeWorkerLifecycleVersion {
+		if version != spot.NativeWorkerLifecycleVersion && version != spot.NativeScopedLifecycleVersion {
 			data = []byte(previousNativeAck)
+		}
+		if version == spot.NativeWorkerLifecycleVersion {
+			data, e = containerAssets.ReadFile("containers/ack_delivery_legacy.py")
+			if e != nil {
+				return nil, e
+			}
 		}
 		// Hook report ingestion is unsupported on the native route. Preserve
 		// the complete shared transport/outbox/ACK loop; remove only this unused
@@ -360,6 +378,13 @@ func runtimeAssets(profile spot.Profile) (map[string][]byte, error) {
 			}
 			result[name] = data
 		}
+	}
+	if profile.ImageVersion == spot.LegacyDockerImageVersion || profile.ImageVersion == spot.LegacyContainerImageVersion {
+		data, err := containerAssets.ReadFile("containers/ack_delivery_legacy.py")
+		if err != nil {
+			return nil, err
+		}
+		result["ack_delivery.py"] = data
 	}
 	if profile.ImageVersion == spot.PreviousDockerImageVersion || profile.ImageVersion == spot.PreviousContainerImageVersion {
 		result["lifecycle.py"] = []byte(previousNativeLifecycle)

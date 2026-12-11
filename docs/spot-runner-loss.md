@@ -106,8 +106,10 @@ command output enter it. Final records use the bounded acknowledged flush;
 delivery failure cannot extend VM lifetime, change a job result or hold a slot.
 An unknown kernel OOM count is recorded as unknown, not false.
 
-Acknowledged delivery currently requires runtime **at most 55 minutes** because
-grants are not refreshed. Native assets are shipped in deterministic, bounded
+Legacy acknowledged delivery retains its **55 minute** limit. The explicit
+[full-lifetime mode](lifecycle-delivery-long-running-workers.md) supports the
+unchanged 15–180 minute execution range with a separately bounded session. Native
+assets are shipped in deterministic, bounded
 cloud-init gzip user data; EC2's 16 KiB raw-payload cap remains enforced. The
 shared Docker diagnostics change requires freshly baked **shell v10 / Actions
 v19** images and a matching dispatcher; the native memory profile reuses the
@@ -155,3 +157,10 @@ handoff, retained diagnostics and complete cleanup. The integration with current
 main is revalidated with synthetic scheduler/runtime suites and hosted Linux CI.
 This confirmation does not qualify the separate long-running credential change or
 automatically deploy a dispatcher, image or infrastructure update.
+
+## Long-running diagnostics follow-up
+
+The opt-in [full-lifetime delivery mode](lifecycle-delivery-long-running-workers.md)
+removes the credential-duration restriction for 15–180 minute allocations.
+Native lifecycle v5 uses the same evidence supervisor with the new bound uploader.
+Its qualification gate remains separate from the operator-confirmed PR #21 trial.

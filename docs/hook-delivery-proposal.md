@@ -29,11 +29,12 @@ In protected infrastructure configuration, set `hookDiagnosticsDelivery` to an
 object containing `roleArn` (the writer role output) and `logGroupArn` (that same
 private group). Omitting the object disables delivery. The group and role must
 belong to the configured fleet account/region; workflow inputs cannot enable it.
-Set the Actions allocation runtime to at most **55 minutes** for this initial
-implementation. Chained STS sessions have a one-hour maximum; no refresh protocol
-is implemented. Longer opted-in allocations are rejected before registration,
-rather than silently promising final-record retention with an expired grant.
-Existing non-opted-in profiles and their runtime limits are unchanged.
+The default legacy AssumeRole delivery mode retains its **55 minute** limit.
+The explicit [full-lifetime mode](lifecycle-delivery-long-running-workers.md)
+supports 15–180 minutes with a regional, down-scoped temporary session and
+versioned runtime. It is gated on fresh disposable-worker qualification; do not
+shorten configured jobs to fit diagnostic credentials. Non-opted-in profiles and
+their runtime limits are unchanged.
 
 The dispatcher snapshots this configuration and creates one stream per allocation:
 `sluicework-hooks/<backend>/<allocation-token>`. It requests an STS session with

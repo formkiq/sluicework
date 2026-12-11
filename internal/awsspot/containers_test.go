@@ -89,3 +89,13 @@ func TestWorkerLifecyclePoliciesWithoutHostPrivileges(t *testing.T) {
 		t.Fatalf("lifecycle policy: %v\n%s", err, out)
 	}
 }
+
+func TestFullLifetimeDeliveryWithoutCredentialsOrAWS(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python unavailable")
+	}
+	if output, err := exec.Command(python, "-B", "testdata/lifetime-delivery.py").CombinedOutput(); err != nil {
+		t.Fatalf("whole-lifetime private delivery policy: %v\n%s", err, output)
+	}
+}

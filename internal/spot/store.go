@@ -133,7 +133,7 @@ func cloneState(s State) State {
 }
 
 // Validate rejects mutated persisted bootstrap inputs before an EC2 call.
-func (s LaunchSpec) Validate() error {
+func (s LaunchSpec) ValidateIdentity() error {
 	if s.NativeRuntimeVersion < 0 || s.NativeRuntimeVersion > 1 || s.NativeRuntimeVersion != 0 && (s.NativeLifecycleVersion != "" || s.Profile.Capability != "") {
 		return errors.New("invalid trial native runtime revision")
 	}
@@ -143,7 +143,7 @@ func (s LaunchSpec) Validate() error {
 	}
 	if s.HookDelivery != nil {
 		parts := strings.Split(s.HookDelivery.LogGroupARN, ":")
-		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || (s.Profile.Capability != DockerCapability && s.NativeRuntimeVersion != 1 && !validNativeLifecycleVersion(s.NativeLifecycleVersion)) || s.Job.Policy.RuntimeMinutes > 55 {
+		if len(parts) != 7 || s.HookDelivery.Validate(parts[4], parts[3]) != nil || (s.Profile.Capability != DockerCapability && s.NativeRuntimeVersion != 1 && !validNativeLifecycleVersion(s.NativeLifecycleVersion)) || (s.HookDelivery.CredentialMode != ScopedSessionDelivery && s.Job.Policy.RuntimeMinutes > 55) {
 			return errors.New("invalid acknowledged hook delivery allocation")
 		}
 	}
@@ -158,8 +158,25 @@ func (s LaunchSpec) Validate() error {
 		return errors.New("invalid persisted Spot registration scope")
 	}
 	p, e := ProfileForVersion(s.Profile.ID, s.ImageVersion)
-	if e != nil || p != s.Profile || s.ImageVersion != p.ImageVersion || (p.Capability != "" && (s.VolumeGiB < 32 || s.ImageOwnerID == "")) || s.Profile.ExecutionPlatform() != s.Job.ExecutionPlatform() || !validJob(s.Job) || !approvedPackageFor(s.Package, s.Job.ExecutionPlatform()) || (p.RunnerVersion != "" && !strings.HasSuffix(s.Package.URL, "-"+p.RunnerVersion+".tar.gz")) || !namePattern.MatchString(s.BackendID) || !namePattern.MatchString(s.Name) || s.Name != s.Label || !strings.HasPrefix(s.Name, "sluicework-spot-") || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(s.ClientToken) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(s.ImageID) || !regexp.MustCompile(`^subnet-[a-f0-9]{8,17}$`).MatchString(s.SubnetID) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(s.SecurityGroupID) || (s.RootDeviceName != "/dev/sda1" && s.RootDeviceName != "/dev/xvda") || (s.ImageOwnerID != "" && !regexp.MustCompile(`^[0-9]{12}$`).MatchString(s.ImageOwnerID)) || s.VolumeGiB < 16 || s.VolumeGiB > 128 || s.Expires.IsZero() || len(s.JIT) == 0 || len(s.JIT) > 8192 {
+	if e != nil || p != s.Profile || s.ImageVersion != p.ImageVersion || (p.Capability != "" && (s.VolumeGiB < 32 || s.ImageOwnerID == "")) || s.Profile.ExecutionPlatform() != s.Job.ExecutionPlatform() || !validJob(s.Job) || !namePattern.MatchString(s.BackendID) || !namePattern.MatchString(s.Name) || s.Name != s.Label || !strings.HasPrefix(s.Name, "sluicework-spot-") || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(s.ClientToken) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(s.ImageID) || !regexp.MustCompile(`^subnet-[a-f0-9]{8,17}$`).MatchString(s.SubnetID) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(s.SecurityGroupID) || (s.RootDeviceName != "/dev/sda1" && s.RootDeviceName != "/dev/xvda") || (s.ImageOwnerID != "" && !regexp.MustCompile(`^[0-9]{12}$`).MatchString(s.ImageOwnerID)) || s.VolumeGiB < 16 || s.VolumeGiB > 128 || s.Expires.IsZero() {
 		return errors.New("invalid persisted Spot launch specification")
+	}
+	if s.NativeLifecycleVersion == NativeScopedLifecycleVersion && (s.HookDelivery == nil || s.HookDelivery.CredentialMode != ScopedSessionDelivery) {
+		return errors.New("native v5 requires scoped-session delivery")
+	}
+	if s.HookDelivery != nil && s.HookDelivery.CredentialMode == ScopedSessionDelivery {
+		if s.Profile.Capability == "" && s.NativeLifecycleVersion != NativeScopedLifecycleVersion || s.Profile.Capability != "" && s.ImageVersion != DockerImageVersion && s.ImageVersion != ContainerImageVersion {
+			return errors.New("full-lifetime delivery requires the versioned native runtime or rebuilt Docker image")
+		}
+	}
+	return nil
+}
+func (s LaunchSpec) Validate() error {
+	if err := s.ValidateIdentity(); err != nil {
+		return err
+	}
+	if !approvedPackageFor(s.Package, s.Job.ExecutionPlatform()) || s.Profile.RunnerVersion != "" && !strings.HasSuffix(s.Package.URL, "-"+s.Profile.RunnerVersion+".tar.gz") || len(s.JIT) == 0 || len(s.JIT) > 8192 {
+		return errors.New("invalid one-job runner package or grant")
 	}
 	if _, e := base64.StdEncoding.DecodeString(s.JIT); e != nil {
 		return errors.New("invalid one-job runner grant")

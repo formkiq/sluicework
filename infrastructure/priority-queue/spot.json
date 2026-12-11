@@ -109,6 +109,15 @@
       "Default": "",
       "AllowedPattern": "(^$|^arn:aws:logs:[a-z0-9-]+:[0-9]{12}:log-group:[A-Za-z0-9_./#-]{1,512}$)",
       "Description": "Exact existing private log group ARN without :*. Retention and access remain owned by its existing stack."
+    },
+    "HookDeliveryCredentialMode": {
+      "Type": "String",
+      "Default": "assume-role-v1",
+      "AllowedValues": [
+        "assume-role-v1",
+        "scoped-session-v1"
+      ],
+      "Description": "Explicit full-lifetime session opt-in: scoped-session-v1 uses regional STS GetScopedCredentials and requires a temporary dispatcher session covering the original worker runtime plus two minutes. No instance role or refresh endpoint."
     }
   },
   "Rules": {
@@ -206,10 +215,42 @@
                     ]
                   }
                 ]
+              },
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "HookDeliveryCredentialMode"
+                      },
+                      "scoped-session-v1"
+                    ]
+                  },
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "WorkerLifecycleDelivery"
+                      },
+                      "true"
+                    ]
+                  },
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "ArmImageId"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  }
+                ]
               }
             ]
           },
-          "AssertDescription": "Supply the approved native X64ImageId or the matching reviewed ContainerImageId."
+          "AssertDescription": "Supply the matching reviewed Actions image, or explicitly enable worker lifecycle delivery with an approved AMD64 image (native ARM64 also supports scoped-session-v1)."
         }
       ]
     }
@@ -340,6 +381,21 @@
           "Ref": "HookDiagnosticsDelivery"
         },
         "true"
+      ]
+    },
+    "ScopedHookDelivery": {
+      "Fn::And": [
+        {
+          "Condition": "HookDeliveryEnabled"
+        },
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "HookDeliveryCredentialMode"
+            },
+            "scoped-session-v1"
+          ]
+        }
       ]
     }
   },
@@ -957,6 +1013,49 @@
                   "Arn"
                 ]
               }
+            },
+            {
+              "Fn::If": [
+                "ScopedHookDelivery",
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*"
+                  }
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            },
+            {
+              "Fn::If": [
+                "ScopedHookDelivery",
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "sts:GetScopedCredentials"
+                  ],
+                  "Resource": "*",
+                  "Condition": {
+                    "NumericLessThanEquals": {
+                      "sts:DurationSeconds": 10920
+                    },
+                    "NumericGreaterThanEquals": {
+                      "sts:DurationSeconds": 1
+                    },
+                    "Null": {
+                      "sts:DurationSeconds": "false"
+                    }
+                  }
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
             }
           ]
         }

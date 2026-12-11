@@ -11,6 +11,7 @@ import (
 )
 
 const DefaultMaxConcurrent = 3
+const NativeScopedLifecycleVersion = "native-lifecycle-v5"
 const NativeWorkerLifecycleVersion = "native-lifecycle-v4"
 const NativeLifecycleVersion = "native-lifecycle-v3"
 const NativeLifecycleV1 = "native-lifecycle-v1"
@@ -20,8 +21,10 @@ const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
 const PreviousDockerImageVersion = "ubuntu24.04-docker29.10.1-v9"
 const PreviousContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v18"
-const DockerImageVersion = "ubuntu24.04-docker29.10.1-v10"
-const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v19"
+const LegacyDockerImageVersion = "ubuntu24.04-docker29.10.1-v10"
+const DockerImageVersion = "ubuntu24.04-docker29.10.1-v11"
+const LegacyContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v19"
+const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v20"
 const ContainerProfile = "x64-actions-containers"
 const ContainerModes = "docker-job-v1,docker-service-v1,docker-action-v1"
 const DockerVersion = "29.10.1"
@@ -57,9 +60,9 @@ func Profiles() []Profile {
 func CompatibleImageVersion(profile, version string) bool {
 	switch profile {
 	case "x64-docker":
-		return version == DockerImageVersion || version == PreviousDockerImageVersion
+		return version == DockerImageVersion || version == LegacyDockerImageVersion || version == PreviousDockerImageVersion
 	case ContainerProfile:
-		return version == ContainerImageVersion || version == PreviousContainerImageVersion
+		return version == ContainerImageVersion || version == LegacyContainerImageVersion || version == PreviousContainerImageVersion
 	}
 	return version == ""
 }
@@ -75,7 +78,7 @@ func ProfileForVersion(id, version string) (Profile, error) {
 }
 func ValidPlatform(platform string) bool { return platform == "linux-arm64" || platform == "linux-x64" }
 func validNativeLifecycleVersion(version string) bool {
-	return version == NativeWorkerLifecycleVersion || version == NativeLifecycleVersion || version == NativeLifecycleV1 || version == NativeLifecycleV2
+	return version == NativeScopedLifecycleVersion || version == NativeWorkerLifecycleVersion || version == NativeLifecycleVersion || version == NativeLifecycleV1 || version == NativeLifecycleV2
 }
 func (p Profile) ExecutionPlatform() string {
 	if p.Platform == "" {

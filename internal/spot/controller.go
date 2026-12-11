@@ -220,7 +220,7 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		}
 		skipStandardDelivery := false
 		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || (c.Infrastructure.WorkerLifecycleDelivery && (profile.ID == "x64-docker" || j.WorkerEvidence)) || (profile.ID == "x64-standard" && c.Infrastructure.StandardLifecycleDelivery)) {
-			if j.Policy.RuntimeMinutes > 55 {
+			if j.Policy.RuntimeMinutes > 55 && c.Infrastructure.HookDiagnosticsDelivery.CredentialMode != ScopedSessionDelivery {
 				if profile.ID != "x64-standard" || j.WorkerEvidence {
 					return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
 				}
@@ -230,6 +230,14 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 			} else {
 				config := *c.Infrastructure.HookDiagnosticsDelivery
 				spec.HookDelivery = &config
+				if config.CredentialMode == ScopedSessionDelivery {
+					if profile.Capability == "" {
+						spec.NativeLifecycleVersion = NativeScopedLifecycleVersion
+					}
+					if profile.Capability != "" && profile.ImageVersion != DockerImageVersion && profile.ImageVersion != ContainerImageVersion {
+						return Allocation{}, errors.New("full-lifetime delivery requires a rebuilt reviewed Docker image")
+					}
+				}
 			}
 		}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
@@ -344,6 +352,30 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 		a.RunnerID = 0
 		if e = c.update(ctx, a); e != nil {
 			return a.Public(), false, e
+		}
+	}
+	// Whole-lifetime preflight is mandatory before registration or stream/VM
+	// creation. A persisted successful grant is reused after every restart.
+	if a.State == "reserved" && a.Spec.HookDelivery != nil && a.Spec.HookDelivery.CredentialMode == ScopedSessionDelivery && !a.HookGrantPrepared {
+		issuer, ok := c.Cloud.(interface {
+			PrepareHookGrant(context.Context, LaunchSpec) (*HookGrant, error)
+		})
+		if !ok {
+			return a.Public(), false, errors.New("full-lifetime lifecycle credential provider is unavailable")
+		}
+		setup, cancel := context.WithTimeout(ctx, 2*time.Second)
+		grant, err := issuer.PrepareHookGrant(setup, a.Spec)
+		cancel()
+		if err != nil || grant == nil || !grant.Valid(a.Spec) {
+			return a.Public(), false, fmt.Errorf("%w: full-lifetime diagnostics require a temporary AWS session covering the original runtime plus delivery margin", ErrUnavailable)
+		}
+		a.Spec.HookGrant = grant
+		a.HookGrantPrepared = true
+		if err := c.update(ctx, a); err != nil {
+			return a.Public(), false, err
+		}
+		if c.PrivateHookGrantLog != nil {
+			c.PrivateHookGrantLog(HookGrantStatus{AllocationID: a.Spec.ClientToken, Status: "prepared"})
 		}
 	}
 	if a.State == "reserved" {
