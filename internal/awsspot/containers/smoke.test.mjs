@@ -110,7 +110,7 @@ test('acknowledged delivery is default-off and grants only allocation stream wri
  assert.deepEqual(trust.Action,'sts:AssumeRole')
  assert.ok(trust.Principal.AWS['Fn::Sub'].endsWith(':role/${DispatcherRoleName}'))
  const setup=t.Resources.HookDeliveryDispatcherPermissions.Properties.PolicyDocument.Statement
- assert.deepEqual(setup.map(v=>v.Action),[['logs:CreateLogStream','logs:GetLogEvents'],['sts:AssumeRole']])
+ assert.deepEqual(setup.filter(v=>v.Action).map(v=>v.Action),[['logs:CreateLogStream','logs:GetLogEvents'],['sts:AssumeRole']])
  assert.equal(setup[0].Resource['Fn::Sub'],'${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*')
  assert.equal(t.Parameters.WorkerLifecycleDelivery.Default,'false')
  const imageGuard=t.Rules.HookDeliveryHasDestinationAndImage.Assertions[1].Assert['Fn::Or']
@@ -120,4 +120,39 @@ test('acknowledged delivery is default-off and grants only allocation stream wri
  const service=JSON.parse(await readFile('infrastructure/priority-queue/service.json','utf8'))
  assert.equal(service.Resources.Logs.Properties.RetentionInDays,14)
  assert.ok(service.Outputs.PrivateLogGroupArn.Value['Fn::Sub'].endsWith(':log-group:${Logs}'))
+})
+
+
+test('full-lifetime credential permissions are explicit, duration-bounded and retain stream scope', async()=>{
+ const t=JSON.parse(await readFile('infrastructure/priority-queue/spot.json','utf8'))
+ assert.equal(t.Parameters.HookDeliveryCredentialMode.Default,'assume-role-v1')
+ assert.deepEqual(t.Parameters.HookDeliveryCredentialMode.AllowedValues,['assume-role-v1','scoped-session-v1'])
+ assert.deepEqual(t.Conditions.ScopedHookDelivery,{'Fn::And':[{Condition:'HookDeliveryEnabled'},{'Fn::Equals':[{Ref:'HookDeliveryCredentialMode'},'scoped-session-v1']}]})
+ const branches=t.Resources.HookDeliveryDispatcherPermissions.Properties.PolicyDocument.Statement.filter(v=>v['Fn::If'])
+ assert.equal(branches.length,2)
+ for(const conditional of branches){ assert.equal(conditional['Fn::If'][0],'ScopedHookDelivery');assert.deepEqual(conditional['Fn::If'][2],{Ref:'AWS::NoValue'}) }
+ const write=branches[0]['Fn::If'][1],scoped=branches[1]['Fn::If'][1]
+ assert.deepEqual(write.Action,['logs:PutLogEvents'])
+ assert.equal(write.Resource['Fn::Sub'],'${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*')
+ assert.deepEqual(scoped.Action,['sts:GetScopedCredentials']);assert.equal(scoped.Resource,'*')
+ assert.equal(scoped.Condition.NumericLessThanEquals['sts:DurationSeconds'],182*60)
+ assert.equal(scoped.Condition.Null['sts:DurationSeconds'],'false')
+ assert.ok(!Object.values(t.Resources).some(v=>v.Type==='AWS::IAM::InstanceProfile'))
+})
+
+test('full-lifetime native ARM delivery requires its explicit mode and private destination', async()=>{
+ const t=JSON.parse(await readFile('infrastructure/priority-queue/spot.json','utf8'))
+ const evaluate=(value,parameters)=>{
+  if(typeof value!=='object'||value===null)return value
+  if(value.Ref)return parameters[value.Ref]
+  if(value['Fn::Equals']){const [a,b]=value['Fn::Equals'];return evaluate(a,parameters)===evaluate(b,parameters)}
+  if(value['Fn::Not'])return !evaluate(value['Fn::Not'][0],parameters)
+  if(value['Fn::And'])return value['Fn::And'].every(v=>evaluate(v,parameters))
+  if(value['Fn::Or'])return value['Fn::Or'].some(v=>evaluate(v,parameters))
+  throw Error('unrecognized rule fixture')
+ }
+ const base={ArmImageId:'ami-00000000000000001',X64ImageId:'',ContainerImageId:'',WorkerLifecycleDelivery:'true',HookDeliveryCredentialMode:'scoped-session-v1',HookDiagnosticsLogGroupArn:'arn:aws:logs:us-east-1:123456789012:log-group:/example/private'}
+ const accepted=p=>t.Rules.HookDeliveryHasDestinationAndImage.Assertions.every(v=>evaluate(v.Assert,p))
+ assert.equal(accepted(base),true)
+ for(const change of [{HookDeliveryCredentialMode:'assume-role-v1'},{WorkerLifecycleDelivery:'false'},{HookDiagnosticsLogGroupArn:''},{ArmImageId:''}])assert.equal(accepted({...base,...change}),false)
 })

@@ -1,6 +1,9 @@
 #!/usr/bin/python3
 """Opt-in root uploader. No SDK, metadata, proxy, environment or grant refresh.
 
+Version 2 accepts a full-allocation, down-scoped session. Its immutable context
+and absolute expiration are checked again after every uploader restart.
+
 All network I/O lives in this expendable process, outside hooks and retirement.
 CloudWatch has no idempotency key: envelopes provide allocation/fingerprint
 identity for logical deduplication when a successful response is lost.
@@ -244,17 +247,47 @@ def private_config(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         meta = os.fstat(fd)
-        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1 or meta.st_size > 16384: return None
-        config = json.loads(os.read(fd, 16385), object_pairs_hook=unique_fields)
+        if not stat.S_ISREG(meta.st_mode) or meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1 or meta.st_size > 32768: return None
+        config = json.loads(os.read(fd, 32769), object_pairs_hook=unique_fields)
     finally: os.close(fd)
     g = config.get('hookGrant')
-    if not isinstance(g, dict) or set(g) != {'region','logGroup','stream','allocationId','accessKey','secretKey','sessionToken','expires'}: return None
-    if any(not isinstance(v, str) for v in g.values()): return None
+    base = {'region','logGroup','stream','allocationId','accessKey','secretKey','sessionToken','expires'}
+    context = config.get('hookContext')
+    if context is None:
+        if meta.st_size > 16384: return None
+        if not isinstance(g, dict) or set(g) != base: return None
+    else:
+        if not isinstance(g, dict) or set(g) != base | {'version','binding','issuedAt','boundUntil'}: return None
+        if type(g['version']) is not int or g['version'] != 2: return None
+        fields = {'version','allocationId','backendId','imageId','imageVersion','nativeRuntimeVersion','profile','expires'}
+        if not isinstance(context,dict) or set(context) != fields: return None
+        if type(context['version']) is not int or context['version'] != 2 or type(context['expires']) is not int or context['expires'] != config.get('expires'): return None
+        if type(context['nativeRuntimeVersion']) is not int or context['nativeRuntimeVersion'] not in (0,2): return None
+        for field in fields-{'version','nativeRuntimeVersion','expires'}:
+            if not isinstance(context[field],str): return None
+        if context['nativeRuntimeVersion']==0:
+            if context['imageVersion'] not in ('ubuntu24.04-docker29.10.1-v11','ubuntu24.04-docker29.10.1-actions-v20'): return None
+        elif context['imageVersion'] != '': return None
+        if context['imageVersion'] != config.get('imageVersion','') or context['allocationId'] != g['allocationId']: return None
+        if not re.fullmatch(r'ami-[a-f0-9]{8,17}',context['imageId']) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}',context['backendId']): return None
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}',context['profile']): return None
+        if not isinstance(g['binding'],str) or hashlib.sha256(canonical(context)).hexdigest() != g['binding']: return None
+    if any(not isinstance(g[k],str) for k in base): return None
     if not re.fullmatch(r'[a-z]{2}(?:-[a-z]+)+-[0-9]+',g['region']) or not re.fullmatch(r'[a-f0-9]{64}',g['allocationId']): return None
     if not re.fullmatch(r'[A-Za-z0-9_./#-]{1,512}',g['logGroup']) or not re.fullmatch(r'sluicework-hooks/[A-Za-z0-9_.-]{1,100}/'+g['allocationId'],g['stream']): return None
     if not (16 <= len(g['accessKey']) <= 128 and 16 <= len(g['secretKey']) <= 128 and 16 <= len(g['sessionToken']) <= 4096): return None
     expiration = datetime.datetime.fromisoformat(g['expires'].replace('Z','+00:00')).timestamp()
-    if not time.time() < expiration <= time.time()+3600 or expiration < config['expires']: return None
+    now = time.time()
+    if context is None:
+        if not now < expiration <= now+3600 or expiration < config['expires']: return None
+    else:
+        issued = datetime.datetime.fromisoformat(g['issuedAt'].replace('Z','+00:00')).timestamp()
+        bound = datetime.datetime.fromisoformat(g['boundUntil'].replace('Z','+00:00')).timestamp()
+        if g['stream'] != 'sluicework-hooks/'+context['backendId']+'/'+g['allocationId']: return None
+        if bound != context['expires']+120 or not bound <= expiration <= bound+5: return None
+        if not context['expires']-180*60-1 <= issued < context['expires'] or issued > now+120: return None
+        if not now < expiration <= now+184*60+5 or expiration-issued > 182*60+5: return None
+
     return g, expiration, config['expires']
 
 

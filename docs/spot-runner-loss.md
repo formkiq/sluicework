@@ -91,7 +91,8 @@ CloudWatch export uses the existing per-allocation stream and retention policy;
 the root-only short-lived grant permits only `PutLogEvents` on that stream.
 The dispatcher alone gets scoped `GetLogEvents`, never the workflow. IMDS,
 bootstrap configuration and uploader state stay inaccessible to the job.
-New native allocations persist `nativeRuntimeVersion: 1`; already-reserved
+Legacy-mode native allocations persist `nativeRuntimeVersion: 1`; the explicit
+full-lifetime mode uses v2. Already-reserved
 version-0 native launches retain their original startup bytes across upgrade.
 
 The fixed v2 exit record contains only phase, timestamp, exit category, kernel
@@ -101,8 +102,10 @@ command output enter it. Final records use the bounded acknowledged flush;
 delivery failure cannot extend VM lifetime, change a job result or hold a slot.
 An unknown kernel OOM count is recorded as unknown, not false.
 
-Acknowledged delivery currently requires runtime **at most 55 minutes** because
-grants are not refreshed. Native assets are shipped in deterministic, bounded
+Legacy acknowledged delivery retains its **55 minute** limit. The explicit
+[full-lifetime mode](lifecycle-delivery-long-running-workers.md) supports the
+unchanged 15–180 minute execution range with a separately bounded session. Native
+assets are shipped in deterministic, bounded
 cloud-init gzip user data; EC2's 16 KiB raw-payload cap remains enforced. The
 shared Docker diagnostics change requires freshly baked **shell v10 / Actions
 v19** images and a matching dispatcher; the native memory profile reuses the
@@ -141,3 +144,11 @@ References: [EC2 M6i specifications](https://docs.aws.amazon.com/ec2/latest/inst
 [Spot request status and timestamps](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-request-status.html),
 [Spot interruption notices](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html),
 [cloud-init gzip](https://docs.cloud-init.io/en/latest/explanation/format/gzip.html).
+
+## Long-running diagnostics follow-up
+
+The opt-in [full-lifetime delivery mode](lifecycle-delivery-long-running-workers.md)
+removes the credential-duration restriction for 15–180 minute allocations.
+Its source/image compatibility and disposable-worker qualification gates are
+separate from this retry policy. Delivery failure stays unknown and cannot
+increase the one-replacement limit or change test/OOM/cancellation eligibility.

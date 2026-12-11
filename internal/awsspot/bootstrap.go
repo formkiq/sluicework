@@ -25,7 +25,7 @@ var legacyBootstrap string
 //go:embed docker/prepare.py docker/probe.py docker/daemon.sh docker/deny-containers.js docker/worker-launch.c docker/probe.c docker/bootstrap.py docker/listen.py docker/supervise.py docker/lifecycle.py
 var dockerAssets embed.FS
 
-//go:embed containers/engine.mjs containers/policy.mjs containers/preflight.mjs containers/deny-containers.js containers/probe.py containers/diagnostics.mjs containers/collect.py containers/ack_delivery.py containers/listen.py
+//go:embed containers/engine.mjs containers/policy.mjs containers/preflight.mjs containers/deny-containers.js containers/probe.py containers/diagnostics.mjs containers/collect.py containers/ack_delivery.py containers/ack_delivery_legacy.py containers/listen.py
 var containerAssets embed.FS
 
 //go:embed job-start.py
@@ -54,7 +54,7 @@ func bootstrapUserData(script string) ([]byte, error) {
 	return compressed.Bytes(), nil
 }
 
-func nativeRuntimeAssets(delivery bool) (string, error) {
+func nativeRuntimeAssets(delivery bool, version int) (string, error) {
 	assets := map[string][]byte{"native.py": []byte(nativeSupervisor)}
 	for _, name := range []string{"lifecycle.py"} {
 		data, err := dockerAssets.ReadFile("docker/" + name)
@@ -65,7 +65,11 @@ func nativeRuntimeAssets(delivery bool) (string, error) {
 	}
 	if delivery {
 		for _, name := range []string{"collect.py", "ack_delivery.py"} {
-			data, err := containerAssets.ReadFile("containers/" + name)
+			source := name
+			if name == "ack_delivery.py" && version < 2 {
+				source = "ack_delivery_legacy.py"
+			}
+			data, err := containerAssets.ReadFile("containers/" + source)
 			if err != nil {
 				return "", err
 			}
@@ -94,6 +98,7 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		return "", e
 	}
 	payload := struct {
+		HookContext            map[string]any    `json:"hookContext,omitempty"`
 		HookGrant              *spot.HookGrant   `json:"hookGrant,omitempty"`
 		HookDiagnosticsConsole bool              `json:"hookDiagnosticsConsole,omitempty"`
 		Capability             string            `json:"capability,omitempty"`
@@ -107,6 +112,9 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		CPUs                   int               `json:"cpus"`
 		Expires                int64             `json:"expires"`
 	}{HookGrant: s.HookGrant, HookDiagnosticsConsole: s.HookDiagnosticsConsole, Capability: s.Profile.Capability, ImageVersion: s.ImageVersion, Platform: s.Job.ExecutionPlatform(), Job: s.Job, Label: s.Label, Package: s.Package, JIT: s.JIT, CPUs: s.Profile.CPUs, Expires: s.Expires.Unix()}
+	if s.HookDelivery != nil && s.HookDelivery.CredentialMode == spot.ScopedSessionDelivery {
+		payload.HookContext = spot.HookContext(s)
+	}
 	if s.Profile.Capability != "" {
 		assets, err := runtimeAssets(s.Profile)
 		if err != nil {
@@ -124,6 +132,9 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 	if e != nil {
 		return "", errors.New("cannot encode one-job runner configuration")
 	}
+	if payload.HookContext != nil && len(b) > 32768 {
+		return "", errors.New("private lifecycle configuration exceeds limits")
+	}
 	if s.Profile.Capability == spot.DockerCapability {
 		// Docker runtime code is shipped in the reviewed AMI, keeping even the
 		// largest allowed JIT grant within EC2's 16 KiB user-data limit.
@@ -140,7 +151,14 @@ if not s.S_ISREG(m.st_mode) or m.st_uid or m.st_mode&0o022 or h.sha256(f.read_by
 runpy.run_path(str(f),run_name='__main__')
 PY
 `
-		if len(script) > 16384 {
+		if payload.HookContext != nil {
+			// Full-lifetime grants carry an immutable context. Cloud-init's
+			// existing gzip path keeps the maximum private payload bounded
+			// without changing any legacy idempotent launch bytes.
+			if _, err := bootstrapUserData(script); err != nil {
+				return "", err
+			}
+		} else if len(script) > 16384 {
 			return "", errors.New("one-job Docker configuration exceeds bootstrap limits")
 		}
 		return script, nil
@@ -151,7 +169,7 @@ PY
 	}
 	script := strings.ReplaceAll(strings.ReplaceAll(template, "__PRIVATE_CONFIG__", string(b)), "__EXPIRES_EPOCH__", strconv.FormatInt(s.Expires.Unix(), 10))
 	script = strings.ReplaceAll(script, "__JOB_START_HOOK__", jobStartHook)
-	assets, err := nativeRuntimeAssets(s.HookGrant != nil)
+	assets, err := nativeRuntimeAssets(s.HookGrant != nil, s.NativeRuntimeVersion)
 	if err != nil {
 		return "", err
 	}
@@ -191,6 +209,13 @@ func runtimeAssets(profile spot.Profile) (map[string][]byte, error) {
 			}
 			result[name] = data
 		}
+	}
+	if profile.ImageVersion == spot.LegacyDockerImageVersion || profile.ImageVersion == spot.LegacyContainerImageVersion {
+		legacy, err := containerAssets.ReadFile("containers/ack_delivery_legacy.py")
+		if err != nil {
+			return nil, err
+		}
+		result["ack_delivery.py"] = legacy
 	}
 	return result, nil
 }
