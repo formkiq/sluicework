@@ -323,23 +323,26 @@ func (w *Workspace) Run(ctx context.Context, approved Approved, slot time.Time, 
 	defer log.Close()
 	output := &boundedWriter{out: log, remaining: 2 << 20}
 	repository := filepath.Join(dir, "repository")
-	// The approved task owns a disposable checkout, never the user's working
-	// repository. Keep its report and bounded process log after cleanup.
-	defer os.RemoveAll(repository)
-	clone := exec.CommandContext(ctx, "git", "clone", "--depth=1", "--single-branch", "--branch", t.Branch, "--", "https://github.com/"+t.Repository+".git", repository)
-	clone.Env = childEnv(home)
-	clone.Stdout, clone.Stderr = output, output
-	if err := subprocess(ctx, clone); err != nil {
+	// Failures retain this private checkout. Only a validated no-change result
+	// can remove it; process exit zero is not proof the requested work succeeded.
+	if err := clonePublication(ctx, t.Repository, repository); err != nil {
 		return errors.New("fresh current-main checkout failed; see the private run log")
 	}
-	args := []string{"--no-daemon", "--ask-for-approval", "never", "exec", "--ignore-user-config", "--ephemeral", "--sandbox", "workspace-write", "-C", repository, "--color", "never", "--output-last-message", filepath.Join(dir, "report.md")}
+	source, err := prepareBaseline(ctx, dir)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "result-schema.json"), []byte(resultSchema), 0600); err != nil {
+		return err
+	}
+	args := []string{"--no-daemon", "exec", "--ignore-user-config", "--ephemeral", "--sandbox", "workspace-write", "-C", repository, "--color", "never", "--output-schema", filepath.Join(dir, "result-schema.json"), "--output-last-message", filepath.Join(dir, "result.json")}
 	args = addSettings(args)
-	args = append(args, "-c", "sandbox_workspace_write.network_access=true", "-c", `web_search=`+strconv.Quote(map[bool]string{true: "live", false: "disabled"}[t.WebSearch]))
+	args = append(args, "-c", `approval_policy="never"`, "-c", "sandbox_workspace_write.network_access=true", "-c", `web_search=`+strconv.Quote(map[bool]string{true: "live", false: "disabled"}[t.WebSearch]))
 	if t.Model != "" {
 		args = append(args, "--model", t.Model)
 	}
 	args = append(args, "-")
-	prompt := occurrencePrompt(t, slot) + w.history(t.ID, dir)
+	prompt := occurrencePrompt(t, slot) + w.history(t.ID, dir) + "\n\nPublication protocol: prepare warranted file edits and run the required validation, but do not create branches, commit, push, or create a PR. Sluicework retains edits for a separate local-owner-approved publication action. Do not request sandbox escalation. Return the supplied JSON schema: outcome=no_changes only when no substantive edits are warranted; publication_pending for completed, warranted edits with a proposed public PR title/body and validation disclosed; blocked or failed otherwise. The report must describe the real outcome and outstanding checks. Put the full human-readable report in report. Keep private task prompts, schedules, account details and run paths out of public PR title/body. No research or validation should be repeated merely to retry publication."
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = childEnv(home)
 	cmd.Env = append(cmd.Env, "CARGO_BUILD_JOBS=2", "GOMAXPROCS=2", "MAKEFLAGS=-j2")
@@ -348,37 +351,29 @@ func (w *Workspace) Run(ctx context.Context, approved Approved, slot time.Time, 
 	if err := subprocess(ctx, cmd); err != nil {
 		return errors.New("Codex task failed or was interrupted; schedules paused without another account, billing fallback or automatic rerun")
 	}
-	// Native CLI reports are local output, never read as instructions or used to
-	// change approval, account or scheduling configuration.
-	report := filepath.Join(dir, "report.md")
-	f, err := os.OpenFile(report, os.O_RDWR|unixNoFollow, 0)
+	// Native CLI output is data, never commands or authorization. Requesting
+	// explicit approval_policy in exec also avoids relying on global CLI flags
+	// being propagated to an ephemeral exec thread. Managed policy still applies.
+	f, err := os.OpenFile(filepath.Join(dir, "result.json"), os.O_RDWR|unixNoFollow, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 	i, err := f.Stat()
 	if err != nil || !i.Mode().IsRegular() {
-		return errors.New("task ended without a regular report")
+		return errors.New("task ended without a regular result; checkout retained")
 	}
 	if err := f.Chmod(0600); err != nil {
 		return err
 	}
-	if err := f.Truncate(minFileSize(f, 128<<10)); err != nil {
-		return err
+	if i.Size() > 160<<10 {
+		return errors.New("task result exceeds limit; checkout retained")
 	}
-	return nil
+	return finishTask(ctx, approved, dir, source)
 }
 
 // platform syscall value is shared by macOS and Linux through x/sys/unix.
 const unixNoFollow = syscall.O_NOFOLLOW
-
-func minFileSize(f *os.File, limit int64) int64 {
-	i, err := f.Stat()
-	if err != nil {
-		return 0
-	}
-	return min(i.Size(), limit)
-}
 
 func (w *Workspace) history(id, current string) string {
 	entries, err := os.ReadDir(filepath.Join(w.Dir, "runs"))

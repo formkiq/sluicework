@@ -79,7 +79,7 @@ reports from the same task are supplied as untrusted historical context.
 
 Repository tasks use the workspace-write sandbox, network access and no
 interactive approval escalation. Unavailable permissions cause a failure rather
-than bypassing the sandbox. GitHub access uses the OS user's existing Git/GitHub
+than bypassing the sandbox. GitHub checkout and explicit publication use the OS user's existing GitHub
 CLI authentication; configure it before approving a task. Repository scope,
 research scope and the prohibition on merge/deploy are workflow instructions,
 not a separately scoped GitHub token. Use a dedicated repository-scoped credential
@@ -88,11 +88,48 @@ Supported build tools receive two-thread parallelism preferences (`GOMAXPROCS`,
 `CARGO_BUILD_JOBS`, `MAKEFLAGS`); these are not a hard CPU or RAM limit. The login
 service uses macOS's background process class.
 
-Checkouts are **disposable and removed after execution**, including failed runs.
-Unpushed edits are not retained. The approved task must preserve warranted changes
-in its PR and include outstanding work in its report. Private reports and bounded
-process logs remain under `~/.local/share/sluicework/personal-workspace/runs`.
-No run output is uploaded to the shared Sluicework server.
+Only a validated no-change run removes its checkout. Failed, blocked and
+publication-pending runs retain their checkout, private report and bounded log
+under `~/.local/share/sluicework/personal-workspace/runs`. A zero Codex exit status
+alone does not mark research or publication successful. `workspace status` shows
+recent run states and their separate publication phases. Older receipts are
+labelled as having an unverified outcome; deleted legacy checkouts cannot be
+recovered by rerunning Git.
+
+### Retry publication without repeating research
+
+The agent prepares edits and proposed PR text instead of attempting sandboxed
+Git writes. Sluicework snapshots a private patch against the original main
+revision using a separate trusted Git index. It does not execute Git hooks,
+filters or commands from the model's checkout. Review the report, required checks,
+exact diff and public PR text before publishing:
+
+```sh
+sluicework personal-agent workspace retry-publication --run EXACT_OCCURRENCE
+sluicework personal-agent workspace retry-publication --run EXACT_OCCURRENCE --apply
+```
+
+The first command only previews. The second requires `publish` in your interactive
+terminal and binds that preview to the task approval, signed-in account, source
+revision and patch hash. It uses your existing GitHub CLI sign-in to create an
+opaque branch and a **draft** PR. Research, model execution and validation are not
+rerun. No merge or deployment is performed. Review public text for confidential
+information; a draft PR is visible to everyone with repository access.
+
+Retries first check all PR states and the exact remote branch. A matching PR is
+recovered; conflicting or ambiguous responses stop the operation. Push and PR
+intent are persisted before network writes. A lost PR response followed by an
+empty listing remains uncertain and cannot authorize another POST. Retry after
+the original PR becomes visible. A missing uncertain push, deleted branch or
+conflicting PR requires manual reconciliation, never a force overwrite.
+
+If main advanced, revalidate the retained changes and prepare a new reviewed
+publication; this command does not silently rebase or reuse stale checks. Changes
+to account identity, task approval or the patch invalidate the preview. Small
+regular-file edits are supported (up to 128 paths and an 8 MiB patch); symlinks,
+submodules and unsupported paths require manual review. Retained work stays
+private until you explicitly publish it. Inspect and remove old retained runs
+when no longer needed. No run output is uploaded to the shared Sluicework server.
 
 There is one execution at a time, including ad-hoc chat. A busy interval or an
 asleep/offline Mac misses its occurrence; there is no catch-up burst. Repeated
@@ -102,6 +139,8 @@ Any execution failure pauses scheduling for inspection. Pause/revoke/account
 changes cancel active work within the normal shutdown deadline. A failed or
 interrupted task may already have opened a PR; inspect its private report/log
 and GitHub before explicitly scheduling more work.
+A publication-pending outcome leaves future occurrences enabled, without retrying
+that publication. Blocked, failed and interrupted outcomes pause schedules.
 An occurrence missing its terminal receipt blocks later scheduling too. Stop any
 leftover processes and review its GitHub effects, then use
 `workspace acknowledge --run EXACT_OCCURRENCE` in your terminal to record that

@@ -521,7 +521,7 @@ func (w *Workspace) Tick(ctx context.Context, now time.Time, run func(context.Co
 		} else if err != nil {
 			return err
 		}
-		if err := save(filepath.Join(dir, "run.json"), map[string]any{"version": 1, "taskId": t.ID, "scheduled_for": slot, "intendedLocal": slot.In(location).Format(time.RFC3339), "timezone": t.Timezone, "state": "running", "started": now.UTC()}); err != nil {
+		if err := save(filepath.Join(dir, "run.json"), map[string]any{"version": 1, "taskId": t.ID, "taskDigest": approved.Digest, "scheduled_for": slot, "intendedLocal": slot.In(location).Format(time.RFC3339), "timezone": t.Timezone, "state": "running", "started": now.UTC()}); err != nil {
 			// No executor has been called: a failed initial receipt cannot
 			// represent uncertain execution or leave an unrecoverable empty slot.
 			return errors.Join(err, os.RemoveAll(dir))
@@ -532,13 +532,21 @@ func (w *Workspace) Tick(ctx context.Context, now time.Time, run func(context.Co
 		// The scheduler owns the terminal receipt, including fixture or executor
 		// failures. A process crash leaves the pre-spawn receipt unresolved.
 		status := "succeeded"
-		if runErr != nil {
+		if errors.Is(runErr, errPublicationPending) {
+			status = "publication_pending"
+		} else if runErr != nil {
 			status = "failed"
+			if errors.Is(runErr, errTaskBlocked) {
+				status = "blocked"
+			}
 			_ = w.Pause(true)
 		}
-		saveErr := save(filepath.Join(dir, "run.json"), map[string]any{"version": 1, "taskId": t.ID, "scheduled_for": slot, "intendedLocal": slot.In(location).Format(time.RFC3339), "timezone": t.Timezone, "state": status, "started": now.UTC(), "finished": time.Now().UTC()})
+		saveErr := save(filepath.Join(dir, "run.json"), map[string]any{"version": 1, "taskId": t.ID, "taskDigest": approved.Digest, "scheduled_for": slot, "intendedLocal": slot.In(location).Format(time.RFC3339), "timezone": t.Timezone, "state": status, "started": now.UTC(), "finished": time.Now().UTC()})
 		if saveErr != nil {
 			_ = w.Pause(true)
+		}
+		if errors.Is(runErr, errPublicationPending) {
+			runErr = nil
 		}
 		return errors.Join(runErr, saveErr)
 	}
