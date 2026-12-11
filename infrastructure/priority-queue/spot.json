@@ -95,6 +95,15 @@
       ],
       "Description": "Opt in to acknowledged root-only hook or native lifecycle delivery. Requires the existing private log group ARN, X64ImageId or ContainerImageId, and matching trusted configuration. No VM instance role."
     },
+    "WorkerLifecycleDelivery": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ],
+      "Description": "Explicitly enable private native AMD64 lifecycle delivery with the approved X64ImageId and matching trusted infrastructure configuration."
+    },
     "HookDiagnosticsLogGroupArn": {
       "Type": "String",
       "Default": "",
@@ -604,6 +613,7 @@
               "Effect": "Allow",
               "Action": [
                 "ec2:DescribeInstances",
+                "ec2:DescribeSpotInstanceRequests",
                 "ec2:DescribeImages",
                 "ec2:DescribeSecurityGroups",
                 "ec2:DescribeSubnets"
@@ -717,7 +727,8 @@
                         "c6gd.medium",
                         "c8gn.large",
                         "m8g.large",
-                        "c6i.large"
+                        "c6i.large",
+                        "m6i.large"
                       ],
                       [
                         "c6gd.medium",
@@ -928,7 +939,8 @@
             {
               "Effect": "Allow",
               "Action": [
-                "logs:CreateLogStream"
+                "logs:CreateLogStream",
+                "logs:GetLogEvents"
               ],
               "Resource": {
                 "Fn::Sub": "${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*"

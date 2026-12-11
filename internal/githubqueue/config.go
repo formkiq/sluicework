@@ -114,8 +114,12 @@ func (c Config) Validate() error {
 					return err
 				}
 			}
-			if _, err := resolvedExecution(r, coordinator); err != nil {
+			if execution, err := resolvedExecution(r, coordinator); err != nil {
 				return err
+			} else if execution != nil && execution.RunnerLossRetry != nil && (coordinator.Deploy || coordinator.Publication != nil) {
+				return errors.New("runner loss retry is restricted to build-only coordinators")
+			} else if execution != nil && execution.RunnerLossRetry != nil && (c.Spot == nil || !c.Spot.WorkerLifecycleDelivery || c.Spot.HookDiagnosticsDelivery == nil) {
+				return errors.New("runner loss retry requires opt-in private worker lifecycle delivery")
 			}
 			if !strings.HasSuffix(coordinator.File, ".yml") || !namePattern.MatchString(coordinator.File) || !namePattern.MatchString(coordinator.Kind) || coordinator.Check == "" || len(coordinator.Check) > 100 {
 				return errors.New("invalid queue workflow integration")

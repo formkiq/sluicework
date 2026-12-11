@@ -13,11 +13,11 @@ type PrivateLifecycle struct {
 }
 
 func (c *Controller) lifecycle(a Allocation, event, reason string) {
-	if c.PrivateLifecycleLog == nil || (a.Spec.Profile.ID != "x64-standard" && a.Spec.Profile.ID != "x64-docker" && a.Spec.Profile.ID != ContainerProfile) {
+	if c.PrivateLifecycleLog == nil {
 		return
 	}
 	switch reason {
-	case "cleanup", "capacity_fallback", "job_finished", "github_cancelled", "lifetime_expired", "aws_interruption", "guest_shutdown", "external_shutdown", "unknown":
+	case "cleanup", "capacity_fallback", "job_finished", "github_cancelled", "lifetime_expired", "aws_interruption", "guest_shutdown", "external_shutdown", "runner_loss", "unknown":
 	default:
 		reason = "unknown"
 	}

@@ -81,8 +81,8 @@ poweroff; it does not identify the first signal or establish an interruption.
 
 ## Release and receiving-organization qualification
 
-Bake **shell v9** (`ubuntu24.04-docker29.10.1-v9`) and **Actions v18**
-(`ubuntu24.04-docker29.10.1-actions-v18`) with this matching dispatcher. Drain old
+Bake **shell v10** (`ubuntu24.04-docker29.10.1-v10`) and **Actions v19**
+(`ubuntu24.04-docker29.10.1-actions-v19`) with this matching dispatcher. Drain old
 Docker allocations before upgrading; old AMIs have different asset hashes and
 must not be retagged. Rebuild instead of reusing the earlier draft shell v8 /
 Actions v17 AMIs; the supervisor asset hash has changed. Existing ordinary non-Docker profiles keep

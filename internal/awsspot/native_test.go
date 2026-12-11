@@ -86,7 +86,7 @@ func TestNativeBootstrapShipsReviewedAssetsAndFitsEC2(t *testing.T) {
 		if err != nil || (assets["ack_delivery.py"] != "") != delivery {
 			t.Fatal("unrequested uploader was included", err)
 		}
-		original, _ := dockerAssets.ReadFile("docker/lifecycle.py")
+		original := []byte(previousNativeLifecycle)
 		for _, prefix := range []string{"def validate(", "    def record("} {
 			before, e := pythonDefinition(string(original), prefix)
 			after, err := pythonDefinition(assets["lifecycle.py"], prefix)
@@ -95,7 +95,7 @@ func TestNativeBootstrapShipsReviewedAssetsAndFitsEC2(t *testing.T) {
 			}
 		}
 		if delivery {
-			original, _ := containerAssets.ReadFile("containers/ack_delivery.py")
+			original := []byte(previousNativeAck)
 			for _, prefix := range []string{"class Outbox:", "class Buffer:", "class CloudWatch:", "def accepted_indices(", "def private_config(", "def run("} {
 				before, e := pythonDefinition(string(original), prefix)
 				after, err := pythonDefinition(assets["ack_delivery.py"], prefix)
@@ -112,6 +112,7 @@ func TestNativeBootstrapShipsReviewedAssetsAndFitsEC2(t *testing.T) {
 
 func TestLegacyNativeBootstrapRemainsByteIdenticalAcrossUpgrade(t *testing.T) {
 	s := nativeX64Spec()
+	s.NativeLifecycleVersion = ""
 	script, err := RenderBootstrap(s)
 	if err != nil {
 		t.Fatal(err)
@@ -173,17 +174,21 @@ func TestNativeSupervisorFixturesWithoutHostPrivileges(t *testing.T) {
 	if err != nil {
 		t.Skip("python unavailable")
 	}
-	dir := t.TempDir()
-	assets, err := nativeRuntimeAssets(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range assets {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if output, err := exec.Command(python, "-B", "testdata/native-lifecycle.py", dir).CombinedOutput(); err != nil {
-		t.Fatalf("native lifecycle regression: %v\n%s", err, output)
+	for _, version := range []string{spot.NativeLifecycleVersion, spot.NativeWorkerLifecycleVersion} {
+		t.Run(version, func(t *testing.T) {
+			dir := t.TempDir()
+			assets, err := nativeRuntimeAssetsVersion(version, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range assets {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if output, err := exec.Command(python, "-B", "testdata/native-lifecycle.py", dir).CombinedOutput(); err != nil {
+				t.Fatalf("native lifecycle regression: %v\n%s", err, output)
+			}
+		})
 	}
 }

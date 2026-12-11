@@ -569,6 +569,10 @@ and rollback. Compression does not encrypt configuration or grant permissions.
 
 ### Delayed EC2 interruption reasons after a failed build
 
+Opt-in memory routes, one runner-loss replacement, and timestamp-bound evidence
+grace are described in [Spot runner loss](spot-runner-loss.md). Unchanged routes
+keep the original window and defaults below.
+
 A selected Spot **build** run can finish with GitHub `failure` before EC2 makes
 its termination reason visible. The dispatcher keeps that result nonterminal for
 up to two minutes from the first scheduler observation, using the persisted

@@ -180,4 +180,24 @@ class LiveUploader(unittest.TestCase):
         for mode in ('partial','offline','expired'):
             with self.subTest(mode=mode):self.run_delivery(mode)
 
+class WorkerEvidence(unittest.TestCase):
+    def test_kernel_oom_loss_and_cancellation_are_distinct_and_acknowledged(self):
+        for result,reason,before,after,category in [(1,None,0,0,'runner_lost'),(-9,None,0,1,'oom'),(-15,None,0,0,'signal'),(-9,'lifetime_expiring',0,0,'lifetime'),(0,None,0,0,'completed'),(-9,None,None,None,'unknown')]:
+            with self.subTest(category=category), tempfile.TemporaryDirectory() as temp:
+                root=Path(temp);root.chmod(0o700)
+                out=ack_delivery.Outbox(root/'outbox');trace=lifecycle.Lifecycle(root,sink=out.put_lifecycle)
+                with mock.patch.object(lifecycle,'oom_count',return_value=after):trace.worker_status(result,reason,before)
+                records=[json.loads(line) for line in (root/'lifecycle.jsonl').read_text().splitlines()]
+                self.assertEqual(records[0]['category'],category)
+                self.assertTrue(lifecycle.validate(records[0]))
+                sent=[];buffer=ack_delivery.Buffer('a'*64,lambda batch,_:sent.extend(batch) or {},100,clock=lambda:0,wall=lambda:1)
+                for args in ack_delivery.snapshots(out.root):buffer.add(*args)
+                buffer.pump(1)
+                self.assertEqual(len(sent),1)
+                self.assertTrue(all(entry['accepted'] for entry in buffer.entries.values()))
+                self.assertEqual(json.loads(sent[0]['message'])['record'],records[0])
+                for field,value in [('command','private'),('category',[]),('kernelOom','false'),('at',True)]:
+                    self.assertFalse(lifecycle.validate(dict(records[0],**{field:value})))
+                trace.close()
+
 if __name__=='__main__':unittest.main()

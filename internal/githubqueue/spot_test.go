@@ -3,6 +3,7 @@ package githubqueue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sluicework/internal/spot"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func (f *fakeFleet) Ensure(_ context.Context, j spot.Job) (spot.PublicAllocation
 	if len(f.alloc) >= 3 {
 		return spot.PublicAllocation{}, false, spot.ErrCapacity
 	}
-	a := spot.PublicAllocation{ContainerModes: j.ContainerModes, Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: "sluicework-spot-" + j.ID, InstanceID: "i-00000000000000001"}
+	a := spot.PublicAllocation{ContainerModes: j.ContainerModes, Capability: j.Capability, ID: j.ID, State: "booting", Profile: j.Policy.Profile, Platform: j.Policy.ExecutionPlatform(), Label: fmt.Sprintf("sluicework-spot-%s-%d", j.ID, j.CapacityAttempt), InstanceID: fmt.Sprintf("i-%017x", len(f.jobs)+1)}
 	f.alloc[j.ID] = a
 	f.jobs = append(f.jobs, j)
 	if f.startupUnavailableReason != "" {

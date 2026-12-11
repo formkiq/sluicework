@@ -491,7 +491,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	selectedPolicy := policy
 	selectedPolicy.Execution = execution
-	return &Request{PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, ArtifactDigest: found.Digest, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
+	return &Request{Deployment: coordinator.Deploy, PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, ArtifactDigest: found.Digest, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
 }
 
 func validPlacement(s string) bool {
@@ -725,8 +725,9 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 			RunnerName         string `json:"runner_name"`
 			Status, Conclusion string
 			Steps              []struct {
-				Status  string
-				Started *time.Time `json:"started_at"`
+				Status     string
+				Conclusion string
+				Started    *time.Time `json:"started_at"`
 			}
 		} `json:"jobs"`
 	}
@@ -736,14 +737,16 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 	if list.Total > 100 {
 		return Observation{}, errors.New("too many worker jobs")
 	}
-	assigned := false
+	assigned, confirmedFailure, incomplete := false, false, false
 	for _, job := range list.Jobs {
 		assigned = assigned || job.RunnerID > 0 || job.RunnerName != "" || job.Status == "in_progress" || (job.Status == "completed" && job.Conclusion != "cancelled" && job.Conclusion != "skipped")
 		for _, step := range job.Steps {
+			confirmedFailure = confirmedFailure || step.Conclusion == "failure"
+			incomplete = incomplete || step.Started != nil && step.Status != "completed"
 			assigned = assigned || step.Started != nil || step.Status == "in_progress"
 		}
 	}
-	return Observation{Found: true, ID: run.ID, Status: run.Status, Conclusion: run.Conclusion, Assigned: assigned, JobCount: len(list.Jobs)}, nil
+	return Observation{Found: true, ID: run.ID, Status: run.Status, Conclusion: run.Conclusion, Assigned: assigned, JobCount: len(list.Jobs), FailureConfirmed: confirmedFailure, NoResult: incomplete && !confirmedFailure}, nil
 }
 func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, error) {
 	if p.inventory == nil {
@@ -941,6 +944,9 @@ func (p *Peer) findCheck(ctx context.Context, repo, sha, name, external string) 
 // window, while a request is waiting for its Spot tier.
 func queueWindowSummary(r Request) string {
 	if !r.Terminal() && r.Attempt != nil && r.Attempt.SpotFailure != nil {
+		if retryPolicy(r) != nil && r.RunnerLossRetry == nil {
+			return fmt.Sprintf("Spot failure reconciliation deadline %s; provider-timestamp evidence grace ends %s", r.Attempt.SpotFailure.Deadline.UTC().Format(time.RFC3339), failureWaitUntil(r).UTC().Format(time.RFC3339))
+		}
 		return fmt.Sprintf("Spot failure reconciliation deadline %s; original worker failure awaits EC2 termination reason", r.Attempt.SpotFailure.Deadline.UTC().Format(time.RFC3339))
 	}
 	primary := fmt.Sprintf("Primary pool window %s", r.Policy.Wait())

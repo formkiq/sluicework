@@ -137,6 +137,8 @@ type SpotClaim struct {
 	Released         bool                   `json:"released,omitempty"`
 }
 type Request struct {
+	Deployment            bool                     `json:"deployment,omitempty"`
+	RunnerLossRetry       *RunnerLossRetry         `json:"runnerLossRetry,omitempty"`
 	PublicationReconciled bool                     `json:"publicationReconciled,omitempty"`
 	Notice                *PublicationNotice       `json:"publicationNotice,omitempty"`
 	Preflight             *PreflightRetry          `json:"preflightRetry,omitempty"`
@@ -209,12 +211,14 @@ func (r Request) PrimaryDeadline() time.Time {
 }
 
 type Observation struct {
-	Found      bool
-	ID         int64
-	Status     string
-	Conclusion string
-	Assigned   bool
-	JobCount   int
+	FailureConfirmed bool
+	NoResult         bool
+	Found            bool
+	ID               int64
+	Status           string
+	Conclusion       string
+	Assigned         bool
+	JobCount         int
 }
 
 type Store interface {
@@ -340,6 +344,20 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		return err
 	}
 	var requestErrors []error
+	invalidRetries := map[string]bool{}
+	for i := range requests {
+		r := &requests[i]
+		if retryErr := validateRunnerLossRetry(*r); retryErr != nil {
+			invalidRetries[r.ID] = true
+			requestErrors = append(requestErrors, retryErr)
+			if !r.Terminal() {
+				r.State, r.Error = "blocked", "Runner loss retry identity changed; reservation retained"
+				if err := e.Store.Save(ctx, r); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	freshnessUnknown := map[string]bool{}
 	lifecycleFailed := map[string]bool{}
 	lifecycleBudget := 5 * time.Second
@@ -351,7 +369,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	for offset := range requests {
 		i := (int(now.Unix()/60)%len(requests) + offset) % len(requests)
 		r := &requests[i]
-		if r.Terminal() || r.Publication != nil {
+		if r.Terminal() || r.Publication != nil || invalidRetries[r.ID] {
 			continue
 		}
 		if lifecycleCtx.Err() != nil {
@@ -397,7 +415,13 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	// reservation: uncertainty never permits a second build on another target.
 	for i := range requests {
 		r := &requests[i]
-		if r.Attempt == nil || r.Terminal() || r.Superseded || pendingResolution(*r) {
+		if r.Attempt == nil || r.Terminal() || r.Superseded || pendingResolution(*r) || invalidRetries[r.ID] {
+			continue
+		}
+		if r.RunnerLossRetry != nil && r.RunnerLossRetry.Stage == "retiring" {
+			if err := e.advanceRunnerLossRetry(ctx, r); err != nil {
+				return err
+			}
 			continue
 		}
 		if provenPreflight(r.Attempt) {
@@ -417,6 +441,8 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			if pendingErr != nil {
 				observeErr = pendingErr
 			} else {
+				original.FailureConfirmed = original.FailureConfirmed || o.FailureConfirmed
+				original.NoResult = o.NoResult
 				o = original
 			}
 		}
@@ -440,6 +466,15 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		r.Error = ""
 		if o.Found && (o.ID <= 0 || (r.Attempt.RunID != 0 && r.Attempt.RunID != o.ID)) {
 			return errors.New("worker identity changed")
+		}
+		if o.Found {
+			r.Attempt.RunID = o.ID
+		}
+		if r.RunnerLossRetry != nil && r.RunnerLossRetry.Stage == "placing" && o.Assigned && !r.RunnerLossRetry.ReplacementStarted {
+			r.RunnerLossRetry.ReplacementStarted = true
+			if err = e.Store.Save(ctx, r); err != nil {
+				return err
+			}
 		}
 		if isSpotAttempt(*r) && e.Fleet != nil {
 			failedBuild := r.Publication == nil && !r.Attempt.CancelRequested && o.Found && o.Status == "completed" && o.Conclusion == "failure"
@@ -484,8 +519,31 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			// Evaluate after the lookup: a response that first confirms interruption
 			// at or after the durable deadline must not authorize another build.
 			pending := r.Attempt.SpotFailure
-			withinWindow := pending == nil || e.now().Before(pending.Deadline)
-			if found && allocation.State == "terminated" && interrupted(allocation.EndReason) && !finalBuild && withinWindow {
+			withinWindow := pending == nil || e.now().Before(failureWaitUntil(*r))
+			interruption := found && allocation.State == "terminated" && interrupted(allocation.EndReason) && interruptionWithinWindow(*r, allocation, e.now())
+			if interruption && !finalBuild && r.RunnerLossRetry != nil && r.RunnerLossRetry.ReplacementStarted && o.Status == "completed" {
+				r.State, r.Conclusion = "completed", "failure"
+				if err = e.Store.Save(ctx, r); err != nil {
+					return err
+				}
+				continue
+			}
+			veto := failedBuild && o.FailureConfirmed
+			if failedBuild && retryPolicy(*r) != nil && !veto {
+				proof, proofErr := e.runnerLossEvidence(ctx, *r)
+				if proofErr != nil {
+					requestErrors = append(requestErrors, proofErr)
+					interruption = false
+				} else if proof != nil && proof.KernelOOM != nil && *proof.KernelOOM {
+					veto = true
+				} else if r.RunnerLossRetry == nil && (interruption || proof != nil && proof.Category == "runner_lost" && o.NoResult && e.now().Before(pending.Deadline)) {
+					if err := e.beginRunnerLossRetry(ctx, r, e.now()); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+			if interruption && !finalBuild && !veto && !(failedBuild && r.RunnerLossRetry != nil) {
 				if r.Publication != nil && (o.Assigned || o.JobCount == 0) && !(o.Status == "completed" && o.Conclusion == "success") {
 					r.State = "blocked"
 					r.Error = "Publication was interrupted after assignment; reconcile the target before another publisher runs"
@@ -509,6 +567,25 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 					r.Error = "Spot interruption occurred before dispatch could be authenticated"
 					if err = e.Store.Save(ctx, r); err != nil {
 						return err
+					}
+					continue
+				}
+				if o.Status == "completed" && r.Attempt.CancelRequested && r.Attempt.CancelReason == "spot-interruption" && retryPolicy(*r) != nil && r.RunnerLossRetry == nil {
+					// Cancellation requested by this dispatcher after authenticated
+					// AWS reclaim is distinct from an explicit user cancellation.
+					proof, proofErr := e.runnerLossEvidence(ctx, *r)
+					if proofErr == nil && !o.FailureConfirmed && !(proof != nil && proof.KernelOOM != nil && *proof.KernelOOM) {
+						if err := e.beginRunnerLossRetry(ctx, r, e.now()); err != nil {
+							return err
+						}
+					} else {
+						r.State, r.Conclusion = "completed", "failure"
+						if err := e.Store.Save(ctx, r); err != nil {
+							return err
+						}
+						if proofErr != nil {
+							requestErrors = append(requestErrors, proofErr)
+						}
 					}
 					continue
 				}
@@ -542,7 +619,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			}
 			if failedBuild {
 				terminalReason := found && allocation.State == "terminated" && allocation.EndReason != ""
-				if !terminalReason && withinWindow {
+				if !veto && withinWindow && (!terminalReason || retryPolicy(*r) != nil && interrupted(allocation.EndReason)) {
 					r.State, r.Conclusion = "reconciling-spot-failure", ""
 					if err = e.Store.Save(ctx, r); err != nil {
 						return err
@@ -567,6 +644,10 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			switch {
 			case r.Attempt.CancelRequested:
 				if o.Status == "completed" {
+					if r.RunnerLossRetry != nil && r.RunnerLossRetry.ReplacementStarted {
+						fail(r, "Replacement already executed; refusing another automatic execution")
+						break
+					}
 					if r.Publication != nil && (o.Assigned || o.JobCount == 0) {
 						r.State = "blocked"
 						r.Error = "Publication cancellation raced assignment; target requires reconciliation"
@@ -616,7 +697,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	// Finish accepted work before discovery: a listing outage or a slow new
 	// request scan must not prevent successful workers reaching completion.
 	for i := range requests {
-		if requests[i].Terminal() && !lifecycleFailed[requests[i].ID] {
+		if requests[i].Terminal() && !lifecycleFailed[requests[i].ID] && !invalidRetries[requests[i].ID] {
 			if err := e.finish(ctx, &requests[i]); err != nil {
 				r := requests[i]
 				requestErrors = append(requestErrors, fmt.Errorf("%s parent %d completion: %w", r.Repository, r.ParentID, err))
@@ -685,7 +766,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	}
 	for i := range requests {
 		r := &requests[i]
-		if r.Terminal() || r.Superseded || freshnessUnknown[r.ID] {
+		if r.Terminal() || r.Superseded || freshnessUnknown[r.ID] || invalidRetries[r.ID] {
 			continue
 		}
 		if r.Publication != nil {
@@ -1030,12 +1111,15 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, false, e.Store.Save(ctx, r)
 	}
 	branch := strings.TrimPrefix(r.Ref, "refs/heads/")
-	j := spot.Job{WorkflowFile: r.WorkerWorkflow, CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/" + r.Worker() + "@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
+	j := spot.Job{WorkerEvidence: retryPolicy(*r) != nil, WorkflowFile: r.WorkerWorkflow, CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/" + r.Worker() + "@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
 	if r.Policy.Execution != nil {
 		j.ContainerModes, j.ServiceNames = strings.Join(r.Policy.Execution.ContainerCapabilities, ","), strings.Join(r.Policy.Execution.ServiceNames, ",")
 		j.Platform, j.ArtifactTarget, j.Capability = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget, r.Policy.Execution.Capability
 	}
 	a, ready, err := e.Fleet.Ensure(ctx, j)
+	if r.RunnerLossRetry != nil && a.InstanceID != "" && a.InstanceID == r.RunnerLossRetry.InstanceID {
+		return nil, true, errors.New("runner loss replacement reused the original VM; reservation retained")
+	}
 	if a.ID != "" {
 		r.Spot.Allocation = &a
 	}

@@ -75,7 +75,13 @@ class NativeSupervisor(unittest.TestCase):
                     if process.poll() is None: process.kill()
                     process.communicate(timeout=3)
             self.assertEqual(len(poweroffs), 1)
-            records = [json.loads(line) for line in (root/'lifecycle.jsonl').read_text().splitlines()]
+            all_records = [json.loads(line) for line in (root/'lifecycle.jsonl').read_text().splitlines()]
+            self.assertTrue(all(lifecycle.validate(record) for record in all_records))
+            records = [record for record in all_records if record['version'] == 1]
+            if hasattr(trace, 'worker_status'):
+                exits = [record for record in all_records if record['version'] == 2]
+                self.assertEqual(len(exits), 1)
+                self.assertIsNone(exits[0]['kernelOom'], 'Unavailable kernel evidence became no OOM')
             self.assertTrue(all(lifecycle.validate(record) for record in records))
             self.assertNotIn('synthetic-private', json.dumps(records))
             final = next(record for record in records if record['event'] == 'poweroff')
@@ -175,7 +181,13 @@ class NativeSupervisor(unittest.TestCase):
                  mock.patch.object(native.subprocess,'Popen',side_effect=child), \
                  mock.patch.object(native,'recover_listener',return_value=True), mock.patch.object(native.subprocess,'run') as poweroff:
                 native.main()
-            records = [json.loads(line) for line in (root/'lifecycle.jsonl').read_text().splitlines()]
+            all_records = [json.loads(line) for line in (root/'lifecycle.jsonl').read_text().splitlines()]
+            self.assertTrue(all(lifecycle.validate(record) for record in all_records))
+            records = [record for record in all_records if record['version'] == 1]
+            if hasattr(trace, 'worker_status'):
+                exits = [record for record in all_records if record['version'] == 2]
+                self.assertEqual(len(exits), 1)
+                self.assertIsNone(exits[0]['kernelOom'], 'Unavailable kernel evidence became no OOM')
             self.assertEqual(len(starts),41)
             self.assertLessEqual(len(records),64)
             self.assertTrue(all(lifecycle.validate(record) for record in records))

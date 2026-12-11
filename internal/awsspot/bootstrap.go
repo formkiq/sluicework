@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sluicework/internal/spot"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -41,6 +42,79 @@ var nativeSupervisorV1 string
 
 //go:embed native-supervise-v2.py
 var nativeSupervisorV2 string
+
+//go:embed native.py
+var nativeTrialSupervisor string
+
+//go:embed bootstrap-pr21.sh
+var trialNativeBootstrap string
+
+//go:embed native-supervise-worker.py
+var nativeWorkerSupervisor string
+
+//go:embed native-legacy-lifecycle.py
+var previousNativeLifecycle string
+
+//go:embed native-legacy-ack_delivery.py
+var previousNativeAck string
+
+//go:embed docker-legacy-supervise.py
+var previousDockerSupervisor string
+
+// Cloud-init accepts gzip user data. The EC2 raw payload limit still applies;
+// compression never permits an oversized launch or changes its persisted spec.
+func bootstrapUserData(script string) ([]byte, error) {
+	data := []byte(script)
+	if len(data) <= 16384 {
+		return data, nil
+	}
+	if len(data) > 128*1024 {
+		return nil, errors.New("runner bootstrap exceeds limits")
+	}
+	var compressed bytes.Buffer
+	writer, _ := gzip.NewWriterLevel(&compressed, gzip.BestCompression)
+	_, _ = writer.Write(data)
+	_ = writer.Close()
+	if compressed.Len() > 16384 {
+		return nil, errors.New("runner bootstrap exceeds EC2 limits")
+	}
+	return compressed.Bytes(), nil
+}
+
+func trialNativeRuntimeAssets(delivery bool) (string, error) {
+	assets := map[string][]byte{"native.py": []byte(nativeTrialSupervisor)}
+	for _, name := range []string{"lifecycle.py"} {
+		data, err := dockerAssets.ReadFile("docker/" + name)
+		if err != nil {
+			return "", err
+		}
+		assets[name] = data
+	}
+	if delivery {
+		for _, name := range []string{"collect.py", "ack_delivery.py"} {
+			data, err := containerAssets.ReadFile("containers/" + name)
+			if err != nil {
+				return "", err
+			}
+			assets[name] = data
+		}
+		data, err := dockerAssets.ReadFile("docker/supervise.py")
+		if err != nil {
+			return "", err
+		}
+		assets["supervise.py"] = data
+	}
+	result := "install -d -m 0755 /usr/local/libexec/sluicework-native\n"
+	keys := make([]string, 0, len(assets))
+	for name := range assets {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	for _, name := range keys {
+		result += "cat > /usr/local/libexec/sluicework-native/" + name + " <<'SW_RUNTIME_ASSET'\n" + string(assets[name]) + "\nSW_RUNTIME_ASSET\nchmod 0555 /usr/local/libexec/sluicework-native/" + name + "\n"
+	}
+	return result, nil
+}
 
 func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 	if e := s.Validate(); e != nil {
@@ -98,6 +172,19 @@ PY
 		}
 		return script, nil
 	}
+	if s.NativeRuntimeVersion == 1 {
+		script := strings.ReplaceAll(strings.ReplaceAll(trialNativeBootstrap, "__PRIVATE_CONFIG__", string(b)), "__EXPIRES_EPOCH__", strconv.FormatInt(s.Expires.Unix(), 10))
+		script = strings.ReplaceAll(script, "__JOB_START_HOOK__", jobStartHook)
+		assets, err := trialNativeRuntimeAssets(s.HookGrant != nil)
+		if err != nil {
+			return "", err
+		}
+		script = strings.ReplaceAll(script, "__NATIVE_ASSETS__", assets)
+		if _, err := bootstrapUserData(script); err != nil {
+			return "", err
+		}
+		return script, nil
+	}
 	if s.NativeLifecycleVersion == "" {
 		script := strings.ReplaceAll(strings.ReplaceAll(legacyBootstrap, "__PRIVATE_CONFIG__", string(b)), "__EXPIRES_EPOCH__", strconv.FormatInt(s.Expires.Unix(), 10))
 		script = strings.ReplaceAll(script, "__JOB_START_HOOK__", jobStartHook)
@@ -142,12 +229,17 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 		assets["supervise.py"] = nativeSupervisorV1
 	} else if version == spot.NativeLifecycleV2 {
 		assets["supervise.py"] = nativeSupervisorV2
+	} else if version == spot.NativeWorkerLifecycleVersion {
+		assets["supervise.py"] = nativeWorkerSupervisor
 	} else if version != spot.NativeLifecycleVersion {
 		return nil, errors.New("unreviewed native supervisor revision")
 	}
 	lifecycle, e := dockerAssets.ReadFile("docker/lifecycle.py")
 	if e != nil {
 		return nil, e
+	}
+	if version != spot.NativeWorkerLifecycleVersion {
+		lifecycle = []byte(previousNativeLifecycle)
 	}
 	// Native supervision has no privileged launcher sending IPC observations.
 	// Keep the shared validator/writer verbatim, without shipping its unused
@@ -172,6 +264,9 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 		data, e := containerAssets.ReadFile("containers/ack_delivery.py")
 		if e != nil {
 			return nil, e
+		}
+		if version != spot.NativeWorkerLifecycleVersion {
+			data = []byte(previousNativeAck)
 		}
 		// Hook report ingestion is unsupported on the native route. Preserve
 		// the complete shared transport/outbox/ACK loop; remove only this unused
@@ -265,6 +360,11 @@ func runtimeAssets(profile spot.Profile) (map[string][]byte, error) {
 			}
 			result[name] = data
 		}
+	}
+	if profile.ImageVersion == spot.PreviousDockerImageVersion || profile.ImageVersion == spot.PreviousContainerImageVersion {
+		result["lifecycle.py"] = []byte(previousNativeLifecycle)
+		result["ack_delivery.py"] = []byte(previousNativeAck)
+		result["supervise.py"] = []byte(previousDockerSupervisor)
 	}
 	return result, nil
 }
