@@ -21,7 +21,7 @@ BASE=1800000000
 def iso(epoch): return datetime.datetime.fromtimestamp(epoch,datetime.timezone.utc).isoformat().replace('+00:00','Z')
 def config(minutes=180):
     end=BASE+minutes*60
-    ctx=dict(version=2,allocationId='a'*64,backendId='example',imageId='ami-00000000000000001',imageVersion='',nativeRuntimeVersion=0,nativeLifecycleVersion='native-lifecycle-v5',profile='x64-memory',expires=end)
+    ctx=dict(version=2,allocationId='a'*64,backendId='example',imageId='ami-00000000000000001',imageVersion='',nativeRuntimeVersion=0,nativeLifecycleVersion='native-lifecycle-v5',profile='x64-memory',expires=end,allocationExpires=iso(end))
     grant=dict(version=2,binding=hashlib.sha256(m.canonical(ctx)).hexdigest(),issuedAt=iso(BASE),boundUntil=iso(end+120),region='us-east-1',logGroup='/example/private',stream='sluicework-hooks/example/'+'a'*64,allocationId='a'*64,accessKey='synthetic-access-key',secretKey='synthetic-secret-key',sessionToken='synthetic-session-token',expires=iso(end+120))
     return dict(expires=end,hookContext=ctx,hookGrant=grant)
 

@@ -74,7 +74,7 @@ func TestFullLifetimeScopedCredentialsCoverEntireSupportedRange(t *testing.T) {
 			if err != nil || !strings.Contains(script, `"hookContext"`) || !strings.Contains(script, `"binding":"`+spot.HookBinding(s)) {
 				t.Fatal("missing private binding", err)
 			}
-			for _, mutate := range []func(*spot.LaunchSpec){func(v *spot.LaunchSpec) { v.Expires = v.Expires.Add(time.Second) }, func(v *spot.LaunchSpec) { v.ImageID = "ami-00000000000000009" }, func(v *spot.LaunchSpec) { v.ClientToken = strings.Repeat("f", 64) }, func(v *spot.LaunchSpec) { v.ImageVersion = spot.LegacyContainerImageVersion }} {
+			for _, mutate := range []func(*spot.LaunchSpec){func(v *spot.LaunchSpec) { v.Expires = v.Expires.Add(time.Nanosecond) }, func(v *spot.LaunchSpec) { v.Expires = v.Expires.Add(time.Second) }, func(v *spot.LaunchSpec) { v.ImageID = "ami-00000000000000009" }, func(v *spot.LaunchSpec) { v.ClientToken = strings.Repeat("f", 64) }, func(v *spot.LaunchSpec) { v.ImageVersion = spot.LegacyContainerImageVersion }} {
 				changed := s
 				mutate(&changed)
 				if grant.Valid(changed) {

@@ -85,7 +85,7 @@ type HookGrantStatus struct {
 // Context is immutable allocation identity, not caller-selected refresh state.
 // Whole-lifetime credentials need no worker refresh or new network service.
 func HookContext(s LaunchSpec) map[string]any {
-	return map[string]any{"version": 2, "allocationId": s.ClientToken, "backendId": s.BackendID, "imageId": s.ImageID, "imageVersion": s.ImageVersion, "nativeRuntimeVersion": s.NativeRuntimeVersion, "nativeLifecycleVersion": s.NativeLifecycleVersion, "profile": s.Profile.ID, "expires": s.Expires.Unix()}
+	return map[string]any{"version": 2, "allocationId": s.ClientToken, "backendId": s.BackendID, "imageId": s.ImageID, "imageVersion": s.ImageVersion, "nativeRuntimeVersion": s.NativeRuntimeVersion, "nativeLifecycleVersion": s.NativeLifecycleVersion, "profile": s.Profile.ID, "expires": s.Expires.Unix(), "allocationExpires": s.Expires.UTC().Format(time.RFC3339Nano)}
 }
 func HookBinding(s LaunchSpec) string {
 	b, _ := json.Marshal(HookContext(s))

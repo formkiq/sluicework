@@ -259,7 +259,7 @@ def private_config(path):
     else:
         if not isinstance(g, dict) or set(g) != base | {'version','binding','issuedAt','boundUntil'}: return None
         if type(g['version']) is not int or g['version'] != 2: return None
-        fields = {'version','allocationId','backendId','imageId','imageVersion','nativeRuntimeVersion','nativeLifecycleVersion','profile','expires'}
+        fields = {'version','allocationId','backendId','imageId','imageVersion','nativeRuntimeVersion','nativeLifecycleVersion','profile','expires','allocationExpires'}
         if not isinstance(context,dict) or set(context) != fields: return None
         if type(context['version']) is not int or context['version'] != 2 or type(context['expires']) is not int or context['expires'] != config.get('expires'): return None
         if type(context['nativeRuntimeVersion']) is not int or context['nativeRuntimeVersion'] != 0: return None
@@ -268,6 +268,8 @@ def private_config(path):
         if context['nativeLifecycleVersion']=='':
             if context['imageVersion'] not in ('ubuntu24.04-docker29.10.1-v11','ubuntu24.04-docker29.10.1-actions-v20'): return None
         elif context['nativeLifecycleVersion'] != 'native-lifecycle-v5' or context['imageVersion'] != '': return None
+        if not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z', context['allocationExpires']): return None
+        if int(datetime.datetime.fromisoformat(context['allocationExpires'].replace('Z','+00:00')).timestamp()) != context['expires']: return None
         if context['imageVersion'] != config.get('imageVersion','') or context['allocationId'] != g['allocationId']: return None
         if not re.fullmatch(r'ami-[a-f0-9]{8,17}',context['imageId']) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}',context['backendId']): return None
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}',context['profile']): return None
