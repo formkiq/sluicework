@@ -148,9 +148,6 @@ func approvedPackageFor(p Package, platform string) bool {
 	return ValidPlatform(platform) && e == nil && u.Scheme == "https" && u.Host == "github.com" && u.User == nil && u.RawQuery == "" && u.Fragment == "" && regexp.MustCompile(`^/actions/runner/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/actions-runner-linux-`+RunnerArch(platform)+`-[0-9]+\.[0-9]+\.[0-9]+\.tar\.gz$`).MatchString(u.Path) && regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(p.SHA256)
 }
 func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
-	if j.WorkerEvidence && (!c.Infrastructure.WorkerLifecycleDelivery || c.Infrastructure.HookDiagnosticsDelivery == nil) {
-		return Allocation{}, errors.New("worker evidence requires explicit private lifecycle configuration")
-	}
 	if !validJob(j) {
 		return Allocation{}, errors.New("invalid source-bound Spot request")
 	}
@@ -179,6 +176,9 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 				return Allocation{}, errors.New("Spot reservation belongs to another source or policy")
 			}
 			return a, nil
+		}
+		if j.WorkerEvidence && (!c.Infrastructure.WorkerLifecycleDelivery || c.Infrastructure.HookDiagnosticsDelivery == nil) {
+			return Allocation{}, errors.New("worker evidence requires explicit private lifecycle configuration")
 		}
 		if c.inventoryBlocked {
 			return Allocation{}, ErrUncertain
