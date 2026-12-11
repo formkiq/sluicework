@@ -158,19 +158,26 @@ func (c *Client) QueueArtifact(ctx context.Context, id int64, digest string) ([]
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", c.origin+fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", c.config.Repository, id), nil)
 	if err != nil {
-		return nil, err
+		return nil, requestFailure("GET", "/actions/artifacts", 0, "request creation failed", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 	response, err := c.http.Do(req)
 	if err != nil {
-		return nil, errors.New("request artifact download failed")
+		return nil, requestFailure("GET", "/actions/artifacts", 0, "request failed", err)
+	}
+	if response.StatusCode != http.StatusFound {
+		err := errors.New("expected a signed artifact redirect")
+		detail := err.Error()
+		if response.StatusCode >= 400 {
+			err = responseError(response)
+			detail = err.Error()
+		}
+		response.Body.Close()
+		return nil, requestFailure("GET", "/actions/artifacts", response.StatusCode, detail, err)
 	}
 	response.Body.Close()
-	if response.StatusCode != http.StatusFound {
-		return nil, errors.New("expected a signed artifact download")
-	}
 	location, err := url.Parse(response.Header.Get("Location"))
 	if err != nil || location.Scheme != "https" || location.User != nil || location.Hostname() == "" {
 		return nil, errors.New("invalid artifact download origin")
@@ -181,15 +188,15 @@ func (c *Client) QueueArtifact(ctx context.Context, id int64, digest string) ([]
 	}
 	unsigned, err := http.NewRequestWithContext(ctx, "GET", location.String(), nil)
 	if err != nil {
-		return nil, err
+		return nil, requestFailure("GET", "/artifact-storage", 0, "request creation failed", err)
 	}
 	response, err = c.http.Do(unsigned)
 	if err != nil {
-		return nil, errors.New("request artifact storage download failed")
+		return nil, requestFailure("GET", "/artifact-storage", 0, "request failed", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("request artifact storage returned an error")
+		return nil, requestFailure("GET", "/artifact-storage", response.StatusCode, "storage request rejected", HTTPError(response.StatusCode))
 	}
 	archive, err := io.ReadAll(io.LimitReader(response.Body, 32769))
 	if err != nil || len(archive) > 32768 {

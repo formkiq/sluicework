@@ -5,6 +5,7 @@ umask 077
 repo=$(cd "$(dirname "$0")/.." && pwd)
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go$(sed -n 's/^go //p' "$repo/go.mod")}"
 output=${1:?Usage: scripts/build-queue-lambda.sh OUTPUT_DIRECTORY}
+npm run build --prefix "$repo/web"
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
 (cd "$repo" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -buildvcs=false -trimpath -tags lambda.norpc -ldflags='-s -w' -o "$output/bootstrap" ./cmd/sluicework-queue-lambda)

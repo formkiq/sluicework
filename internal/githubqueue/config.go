@@ -10,6 +10,7 @@ import (
 )
 
 type Coordinator struct {
+	StatusWorkflow string           `json:"statusWorkflow,omitempty"`
 	WorkerWorkflow string           `json:"workerWorkflow,omitempty"`
 	Publication    *PublicationRule `json:"publication,omitempty"`
 	Execution      *Execution       `json:"execution,omitempty"`
@@ -60,6 +61,8 @@ type Config struct {
 	Since           time.Time            `json:"since"`
 }
 
+var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
 var shaPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
 var branchPattern = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
@@ -97,6 +100,9 @@ func (c Config) Validate() error {
 			branches[branch] = true
 		}
 		for _, coordinator := range r.Coordinators {
+			if coordinator.StatusWorkflow != "" && (!namePattern.MatchString(coordinator.StatusWorkflow) || !strings.HasSuffix(coordinator.StatusWorkflow, ".yml") || coordinator.StatusWorkflow == coordinator.File || coordinator.StatusWorkflow == coordinator.WorkerWorkflow || coordinator.StatusWorkflow == "sluicework-complete.yml" || coordinator.Publication == nil) {
+				return errors.New("publication status callback requires a separate trusted workflow")
+			}
 			if coordinator.WorkerWorkflow != "" && (!strings.HasSuffix(coordinator.WorkerWorkflow, ".yml") || !namePattern.MatchString(coordinator.WorkerWorkflow)) {
 				return errors.New("invalid trusted worker workflow")
 			}

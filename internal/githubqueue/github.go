@@ -123,7 +123,9 @@ type checkRun struct {
 		Slug string `json:"slug"`
 	} `json:"app"`
 	Output struct {
-		Text string `json:"text"`
+		Text    string `json:"text"`
+		Title   string `json:"title"`
+		Summary string `json:"summary"`
 	} `json:"output"`
 }
 type artifact struct {
@@ -162,8 +164,10 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 	if p.seen == nil {
 		p.seen = map[string]bool{}
 	}
-	if err := p.heartbeat(ctx); err != nil {
-		return nil, err
+	if attempted, _ := ctx.Value(heartbeatAttemptedKey{}).(bool); !attempted {
+		if err := p.Heartbeat(ctx); err != nil {
+			return nil, err
+		}
 	}
 	round := p.discoveryRound
 	if !p.discoveryStarted {
@@ -360,10 +364,20 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	var found *artifact
 	duplicate := false
+	contexts := 0
 	for i := range list.Artifacts {
 		a := &list.Artifacts[i]
 		if a.Name != fmt.Sprintf("sluicework-request-%d", run.Attempt) {
-			return nil, nil
+			// Publication coordinators also upload one bounded, source-bound context.
+			// Its contents remain authenticated by the selected isolated publisher.
+			if coordinator.Publication == nil || a.Name != fmt.Sprintf("sluicework-publication-context-%d", run.Attempt) ||
+				a.Expired || a.ID <= 0 || a.Run.ID != run.ID || a.Run.SHA != run.SHA ||
+				a.Size <= 0 || a.Size > 32768 || a.Created.IsZero() ||
+				!(strings.HasPrefix(a.Digest, "sha256:") && len(a.Digest) == 71 && digestPattern.MatchString(a.Digest[7:])) {
+				return nil, nil
+			}
+			contexts++
+			continue
 		}
 		if found != nil {
 			duplicate = true
@@ -371,7 +385,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		}
 		found = a
 	}
-	if duplicate {
+	if duplicate || contexts > 1 {
 		p.seen[key] = true
 		return nil, nil
 	}
@@ -384,12 +398,21 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		}
 		return nil, nil
 	}
+	if coordinator.Publication != nil && contexts != 1 {
+		return nil, nil
+	}
 	if found.Expired || found.ID <= 0 || found.Run.ID != run.ID || found.Run.SHA != run.SHA || found.Size <= 0 || found.Size > 32768 || found.Created.IsZero() {
 		p.seen[key] = true
 		return nil, nil
 	}
 	data, err := p.Clients[repo.Name].QueueArtifact(ctx, found.ID, found.Digest)
 	if err != nil {
+		// A spent lane budget must reach Discover before it marks this run
+		// processed, so the full-budget backfill can authenticate it again.
+		// Provider backoff must also stop subsequent requests as usual.
+		if ctx.Err() != nil || !githubapp.RetryAt(err).IsZero() {
+			return nil, err
+		}
 		return nil, nil
 	} // retry downloads next tick without blocking other requests
 	var file RequestFile
@@ -468,7 +491,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	selectedPolicy := policy
 	selectedPolicy.Execution = execution
-	return &Request{Deployment: coordinator.Deploy, PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
+	return &Request{Deployment: coordinator.Deploy, PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, ArtifactDigest: found.Digest, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
 }
 
 func validPlacement(s string) bool {
@@ -794,7 +817,8 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 		os, arch, _ := strings.Cut(target.Platform, "-")
 		if (target.Platform == "linux" || spot.ValidPlatform(target.Platform)) && target.Label == "self-hosted" && strings.EqualFold(runner.GroupName, "Default") && labels["self-hosted"] && labels["linux"] && (target.Platform == "linux" || labels[spot.RunnerArch(target.Platform)]) {
 			count++
-		} else if arch != "" && labels[strings.ToLower(target.Label)] && labels[os] && labels[arch] {
+		} else if arch != "" && target.Label != "self-hosted" && labels[strings.ToLower(target.Label)] && labels[os] && labels[arch] {
+			// Only named targets may use runners outside the Default Linux pool.
 			// Shared organization inventory can repeat the same registration.
 			key := fmt.Sprintf("%d:%s", runner.ID, runner.Name)
 			if !seen[key] {
@@ -806,6 +830,18 @@ func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, er
 	return count, nil
 }
 func (p *Peer) Dispatch(ctx context.Context, r Request) (int64, error) {
+	return p.DispatchPrepared(ctx, r, func() error { return nil })
+}
+
+// The engine persists the POST boundary through beforePost. A crash anywhere
+// after that write remains uncertain, even if the network was never reached.
+func (p *Peer) DispatchPrepared(ctx context.Context, r Request, beforePost func() error) (id int64, failure error) {
+	posting := false
+	defer func() {
+		if failure != nil && !posting {
+			failure = &NotAttemptedError{Err: failure}
+		}
+	}()
 	if !p.publicationStillApproved(r) {
 		return 0, ErrSuperseded
 	}
@@ -824,6 +860,16 @@ func (p *Peer) Dispatch(ctx context.Context, r Request) (int64, error) {
 	if current.Object.SHA != r.WorkflowSHA {
 		return 0, ErrSuperseded
 	}
+	if err := p.revalidateDispatch(ctx, r, parent); err != nil {
+		return 0, err
+	}
+	if beforePost == nil {
+		return 0, errors.New("missing durable dispatch barrier")
+	}
+	if err := beforePost(); err != nil {
+		return 0, err
+	}
+	posting = true
 	label := r.Attempt.Target.Label
 	if r.Attempt.Target.Host == "cloud" && label == "" {
 		// The shared workflow requires this input even when hosted placement ignores it.
@@ -920,6 +966,16 @@ func queueWindowSummary(r Request) string {
 
 func (p *Peer) Publish(ctx context.Context, r Request) error {
 	snapshot := r
+	snapshot.Resolutions = nil
+	if r.Publication != nil {
+		notice := PublicationNotice{}
+		if r.Notice != nil {
+			notice = *r.Notice
+		}
+		notice.Current = noticeHash(r)
+		notice.Title, notice.Summary = publicationStatus(r, p.now())
+		snapshot.Notice = &notice
+	}
 	snapshot.Version = 0
 	snapshot.CallbackSent = false
 	text, err := json.Marshal(Receipt{Version: 3, BackendID: p.Config.BackendID, Request: snapshot})
@@ -963,7 +1019,12 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 	if r.Attempt != nil && r.Attempt.RunID > 0 {
 		link = fmt.Sprintf("https://github.com/%s/actions/runs/%d", r.Repository, r.Attempt.RunID)
 	}
-	body := map[string]any{"name": "Sluicework queue", "head_sha": r.CheckSHA, "external_id": r.ExternalID(), "status": status, "details_url": link, "output": map[string]string{"title": "Repository priority queue", "summary": fmt.Sprintf("%s priority · %s · %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, queueWindowSummary(r)), "text": string(text)}}
+	title, summary := "Repository priority queue", fmt.Sprintf("%s priority · %s · %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, queueWindowSummary(r))
+	if r.Publication != nil {
+		title, summary = publicationStatus(r, p.now())
+	}
+	snapshotSummary := map[string]string{"title": title, "summary": summary, "text": string(text)}
+	body := map[string]any{"name": "Sluicework queue", "head_sha": r.CheckSHA, "external_id": r.ExternalID(), "status": status, "details_url": link, "output": snapshotSummary}
 	if r.Terminal() {
 		body["conclusion"] = "neutral"
 	}
@@ -983,6 +1044,9 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 	return nil
 }
 func (p *Peer) Complete(ctx context.Context, r Request) error {
+	if externallyResolved(r) || (publicationRejected(r) && p.PublicationStatusWorkflow(r) != "") {
+		return p.NotifyPublication(ctx, r, noticeHash(r))
+	}
 	var repo *Repository
 	for i := range p.Config.Repositories {
 		if p.Config.Repositories[i].Name == r.Repository {
@@ -996,46 +1060,6 @@ func (p *Peer) Complete(ctx context.Context, r Request) error {
 }
 
 var _ GitHub = (*Peer)(nil)
-
-// Heartbeats use a fixed trusted commit so a new push does not race readiness.
-// Output is refreshed at most every five minutes, not on every scheduler tick.
-func (p *Peer) heartbeat(ctx context.Context) error {
-	now := p.now()
-	for _, repo := range p.Config.Repositories {
-		external := "sluicework-dispatcher:" + p.Config.BackendID
-		key := fmt.Sprintf("%s:%d:%s:%s", repo.Name, p.Config.AppID, repo.HeartbeatSHA, external)
-		if now.Before(p.heartbeatNext[key]) {
-			continue
-		}
-		old, exists, err := p.findCheck(ctx, repo.Name, repo.HeartbeatSHA, "Sluicework dispatcher", external)
-		if err != nil {
-			return err
-		}
-		var previous struct {
-			At time.Time `json:"at"`
-		}
-		if p.heartbeatNext == nil {
-			p.heartbeatNext = map[string]time.Time{}
-		}
-		if exists && json.Unmarshal([]byte(old.Output.Text), &previous) == nil && now.Sub(previous.At) >= -30*time.Second && now.Sub(previous.At) < 5*time.Minute {
-			p.heartbeatNext[key] = previous.At.Add(5 * time.Minute)
-			continue
-		}
-		encoded, _ := json.Marshal(map[string]any{"version": 3, "backendId": p.Config.BackendID, "at": now, "ready": true, "publicationContract": 1})
-		body := map[string]any{"name": "Sluicework dispatcher", "head_sha": repo.HeartbeatSHA, "external_id": external, "status": "completed", "conclusion": "neutral", "output": map[string]string{"title": "Priority dispatcher available", "summary": "Queue decisions run without keeping a GitHub-hosted runner waiting.", "text": string(encoded)}}
-		path := "/check-runs"
-		method := "POST"
-		if exists {
-			path = fmt.Sprintf("/check-runs/%d", old.ID)
-			method = "PATCH"
-		}
-		if err = p.api(ctx, repo.Name, method, path, body, nil); err != nil {
-			return err
-		}
-		p.heartbeatNext[key] = now.Add(5 * time.Minute)
-	}
-	return nil
-}
 
 var errRejected = errors.New("rejected queue request")
 

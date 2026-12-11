@@ -1,4 +1,4 @@
-// This function is invoked by an EventBridge clock, never by a public URL.
+// Protected function configuration selects the clock, collector or read-only HTTP handler.
 package main
 
 import (
@@ -103,6 +103,10 @@ func initializeCollector(ctx context.Context) (func(context.Context), error) {
 }
 
 func main() {
+	if os.Getenv("SLUICEWORK_STATUS_HTTP_ONLY") == "1" {
+		serveStatus()
+		return
+	}
 	var engine *githubqueue.Engine
 	var collector func(context.Context)
 	var refreshed time.Time

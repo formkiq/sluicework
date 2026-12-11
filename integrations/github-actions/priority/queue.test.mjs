@@ -26,6 +26,7 @@ const routing = {
   fallbackRunner: { platform: 'macos-arm64', machineLabel: 'mac-1' },
 }
 const health = {
+  id: 9, name: 'Sluicework dispatcher', status: 'completed', conclusion: 'neutral',
   app: { id: 55 },
   head_sha: BASE,
   external_id: 'sluicework-dispatcher:test',

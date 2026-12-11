@@ -114,8 +114,8 @@ test('acknowledged delivery is default-off and grants only allocation stream wri
  assert.equal(setup[0].Resource['Fn::Sub'],'${HookDiagnosticsLogGroupArn}:log-stream:sluicework-hooks/${BackendId}/*')
  assert.equal(t.Parameters.WorkerLifecycleDelivery.Default,'false')
  const imageGuard=t.Rules.HookDeliveryHasDestinationAndImage.Assertions[1].Assert['Fn::Or']
- assert.deepEqual(imageGuard[0],{'Fn::Not':[{'Fn::Equals':[{Ref:'ContainerImageId'},'']}]})
- assert.deepEqual(imageGuard[1],{'Fn::And':[{'Fn::Equals':[{Ref:'WorkerLifecycleDelivery'},'true']},{'Fn::Not':[{'Fn::Equals':[{Ref:'X64ImageId'},'']}]}]})
+ assert.deepEqual(imageGuard[0],{'Fn::Not':[{'Fn::Equals':[{Ref:'X64ImageId'},'']}]})
+ assert.deepEqual(imageGuard[1],{'Fn::Not':[{'Fn::Equals':[{Ref:'ContainerImageId'},'']}]})
  assert.ok(!Object.values(t.Resources).some(v=>v.Type==='AWS::IAM::InstanceProfile'||v.Type==='AWS::Logs::LogGroup'))
  const service=JSON.parse(await readFile('infrastructure/priority-queue/service.json','utf8'))
  assert.equal(service.Resources.Logs.Properties.RetentionInDays,14)

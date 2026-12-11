@@ -112,6 +112,8 @@ func (p Policy) Validate() error {
 }
 
 type Attempt struct {
+	Protocol        int                        `json:"dispatchProtocol,omitempty"`
+	Phase           string                     `json:"dispatchPhase,omitempty"`
 	SpotFailure     *SpotFailureReconciliation `json:"spotFailure,omitempty"`
 	RequestID       string                     `json:"requestId"`
 	Target          Target                     `json:"target"`
@@ -135,42 +137,48 @@ type SpotClaim struct {
 	Released         bool                   `json:"released,omitempty"`
 }
 type Request struct {
-	Deployment       bool             `json:"deployment,omitempty"`
-	RunnerLossRetry  *RunnerLossRetry `json:"runnerLossRetry,omitempty"`
-	PRBaseRef        string           `json:"prBaseRef,omitempty"`
-	Event            string           `json:"event,omitempty"`
-	PRNumber         int              `json:"prNumber,omitempty"`
-	BaseSHA          string           `json:"baseSha,omitempty"`
-	Superseded       bool             `json:"superseded,omitempty"`
-	SupersededReason string           `json:"supersededReason,omitempty"`
-	WorkerWorkflow   string           `json:"workerWorkflow,omitempty"`
-	Publication      *Publication     `json:"publication,omitempty"`
-	QueueDeadline    time.Time        `json:"queueDeadline,omitempty"`
-	Spot             *SpotClaim       `json:"spot,omitempty"`
-	ID               string           `json:"id"`
-	Repository       string           `json:"repository"`
-	RepositoryID     int64            `json:"repositoryId"`
-	ParentID         int64            `json:"parentId"`
-	ParentAttempt    int              `json:"parentAttempt"`
-	ParentWorkflow   string           `json:"parentWorkflow"`
-	CheckID          int64            `json:"checkId"`
-	CheckSHA         string           `json:"checkSha"`
-	SourceSHA        string           `json:"sourceSha"`
-	WorkflowSHA      string           `json:"workflowSha"`
-	Ref              string           `json:"ref"`
-	Kind             string           `json:"kind"`
-	ArtifactID       int64            `json:"artifactId"`
-	Created          time.Time        `json:"created"`
-	Policy           Policy           `json:"policy"`
-	Placement        string           `json:"placement"`
-	Attempt          *Attempt         `json:"attempt,omitempty"`
-	History          []Attempt        `json:"history,omitempty"`
-	NextTier         int              `json:"nextTier"`
-	State            string           `json:"state"`
-	Error            string           `json:"error,omitempty"`
-	Conclusion       string           `json:"conclusion,omitempty"`
-	CallbackSent     bool             `json:"callbackSent,omitempty"`
-	Version          int64            `json:"version"`
+	Deployment            bool                     `json:"deployment,omitempty"`
+	RunnerLossRetry       *RunnerLossRetry         `json:"runnerLossRetry,omitempty"`
+	PublicationReconciled bool                     `json:"publicationReconciled,omitempty"`
+	Notice                *PublicationNotice       `json:"publicationNotice,omitempty"`
+	Preflight             *PreflightRetry          `json:"preflightRetry,omitempty"`
+	Reservations          []PublicationReservation `json:"publicationReservations,omitempty"`
+	Resolutions           []PublicationResolution  `json:"publicationResolutions,omitempty"`
+	ArtifactDigest        string                   `json:"artifactDigest,omitempty"`
+	PRBaseRef             string                   `json:"prBaseRef,omitempty"`
+	Event                 string                   `json:"event,omitempty"`
+	PRNumber              int                      `json:"prNumber,omitempty"`
+	BaseSHA               string                   `json:"baseSha,omitempty"`
+	Superseded            bool                     `json:"superseded,omitempty"`
+	SupersededReason      string                   `json:"supersededReason,omitempty"`
+	WorkerWorkflow        string                   `json:"workerWorkflow,omitempty"`
+	Publication           *Publication             `json:"publication,omitempty"`
+	QueueDeadline         time.Time                `json:"queueDeadline,omitempty"`
+	Spot                  *SpotClaim               `json:"spot,omitempty"`
+	ID                    string                   `json:"id"`
+	Repository            string                   `json:"repository"`
+	RepositoryID          int64                    `json:"repositoryId"`
+	ParentID              int64                    `json:"parentId"`
+	ParentAttempt         int                      `json:"parentAttempt"`
+	ParentWorkflow        string                   `json:"parentWorkflow"`
+	CheckID               int64                    `json:"checkId"`
+	CheckSHA              string                   `json:"checkSha"`
+	SourceSHA             string                   `json:"sourceSha"`
+	WorkflowSHA           string                   `json:"workflowSha"`
+	Ref                   string                   `json:"ref"`
+	Kind                  string                   `json:"kind"`
+	ArtifactID            int64                    `json:"artifactId"`
+	Created               time.Time                `json:"created"`
+	Policy                Policy                   `json:"policy"`
+	Placement             string                   `json:"placement"`
+	Attempt               *Attempt                 `json:"attempt,omitempty"`
+	History               []Attempt                `json:"history,omitempty"`
+	NextTier              int                      `json:"nextTier"`
+	State                 string                   `json:"state"`
+	Error                 string                   `json:"error,omitempty"`
+	Conclusion            string                   `json:"conclusion,omitempty"`
+	CallbackSent          bool                     `json:"callbackSent,omitempty"`
+	Version               int64                    `json:"version"`
 }
 
 func (r Request) Key() string {
@@ -240,11 +248,12 @@ type Fleet interface {
 	Retire(context.Context, string) (bool, error)
 }
 type Engine struct {
-	Fleet  Fleet
-	Store  Store
-	GitHub GitHub
-	ID     string
-	Now    func() time.Time
+	providerNotBefore time.Time // Accessed only while holding the queue lease.
+	Fleet             Fleet
+	Store             Store
+	GitHub            GitHub
+	ID                string
+	Now               func() time.Time
 }
 
 func (e *Engine) now() time.Time {
@@ -263,18 +272,71 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	if err != nil || !ok {
 		return err
 	}
+	var noticeErrors []error
+	ctx = context.WithValue(ctx, noticeErrorsKey{}, &noticeErrors)
+	defer func() { tickErr = errors.Join(append(noticeErrors, tickErr)...) }()
 	defer func() {
 		releaseCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer done()
 		_ = e.Store.Release(releaseCtx, owner)
 	}()
+	defer func() {
+		if until := githubapp.RetryAt(tickErr); until.After(e.providerNotBefore) {
+			e.providerNotBefore = until
+			if store, ok := e.Store.(backoffStore); ok {
+				write, done := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+				tickErr = errors.Join(tickErr, store.SaveBackoff(write, until))
+				done()
+			}
+		}
+	}()
+	if store, ok := e.Store.(backoffStore); ok {
+		read, done := context.WithTimeout(ctx, 2*time.Second)
+		until, err := store.Backoff(read)
+		done()
+		if err != nil {
+			return err
+		}
+		if until.After(e.providerNotBefore) {
+			e.providerNotBefore = until
+		}
+	}
+	if now.Before(e.providerNotBefore) {
+		return providerPause{until: e.providerNotBefore}
+	}
+	var readinessErr error
+	if publisher, ok := e.GitHub.(interface{ Heartbeat(context.Context) error }); ok {
+		budget := dispatcherHeartbeatBudget
+		if end, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(end)/2)
+		}
+		readinessCtx, done := context.WithTimeout(ctx, budget)
+		readinessErr = publisher.Heartbeat(readinessCtx)
+		done()
+		if !githubapp.RetryAt(readinessErr).IsZero() {
+			return readinessErr
+		}
+		ctx = context.WithValue(ctx, heartbeatAttemptedKey{}, true)
+	}
+	// Heartbeat failures are visible in protected runtime logs without starving
+	// authenticated worker completion or spending the budget on a second attempt.
+	defer func() { tickErr = errors.Join(readinessErr, tickErr) }()
 	var fleetErr error
 	if e.Fleet != nil {
 		// Cleanup is independent of GitHub discovery or policy availability.
 		fleetErr = e.Fleet.Reconcile(ctx)
+		if !githubapp.RetryAt(fleetErr).IsZero() {
+			return fleetErr
+		}
 		fleetErr = errors.Join(fleetErr, e.Fleet.Refresh(ctx))
+		if !githubapp.RetryAt(fleetErr).IsZero() {
+			return fleetErr
+		}
 		if h, ok := e.Fleet.(interface{ Heartbeat(context.Context) error }); ok {
 			fleetErr = errors.Join(fleetErr, h.Heartbeat(ctx))
+			if !githubapp.RetryAt(fleetErr).IsZero() {
+				return fleetErr
+			}
 		}
 	}
 	requests, err := e.Store.Active(ctx)
@@ -353,11 +415,17 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	// reservation: uncertainty never permits a second build on another target.
 	for i := range requests {
 		r := &requests[i]
-		if r.Attempt == nil || r.Terminal() || r.Superseded || invalidRetries[r.ID] {
+		if r.Attempt == nil || r.Terminal() || r.Superseded || pendingResolution(*r) || invalidRetries[r.ID] {
 			continue
 		}
 		if r.RunnerLossRetry != nil && r.RunnerLossRetry.Stage == "retiring" {
 			if err := e.advanceRunnerLossRetry(ctx, r); err != nil {
+				return err
+			}
+			continue
+		}
+		if provenPreflight(r.Attempt) {
+			if err := e.retryPreflight(ctx, r, nil, now); err != nil {
 				return err
 			}
 			continue
@@ -389,7 +457,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			if !githubapp.RetryAt(observeErr).IsZero() {
 				return errors.Join(observeErr, fleetErr)
 			}
-			if err = e.GitHub.Publish(ctx, *r); err != nil {
+			if err = e.publishRequest(ctx, r); err != nil {
 				return err
 			}
 			requestErrors = append(requestErrors, fmt.Errorf("%s parent %d: %w", r.Repository, r.ParentID, observeErr))
@@ -556,7 +624,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 					if err = e.Store.Save(ctx, r); err != nil {
 						return err
 					}
-					if err = e.GitHub.Publish(ctx, *r); err != nil {
+					if err = e.publishRequest(ctx, r); err != nil {
 						return err
 					}
 					continue
@@ -622,7 +690,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		if err = e.cleanupBlockedPublication(ctx, r, o); err != nil {
 			return err
 		}
-		if err = e.GitHub.Publish(ctx, *r); err != nil {
+		if err = e.publishRequest(ctx, r); err != nil {
 			return err
 		}
 	}
@@ -673,12 +741,12 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			return err
 		}
 		if err == nil {
-			requests = append(requests, candidate)
 			if !backoff {
-				if err = e.GitHub.Publish(ctx, candidate); err != nil {
+				if err = e.publishRequest(ctx, &candidate); err != nil {
 					return err
 				}
 			}
+			requests = append(requests, candidate)
 		}
 	}
 	if backoff {
@@ -686,22 +754,12 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		return fleetErr
 	}
 	sort.SliceStable(requests, func(i, j int) bool {
-		if requests[i].Policy.Priority != requests[j].Policy.Priority {
-			return requests[i].Policy.Priority == High
-		}
-		if !requests[i].Created.Equal(requests[j].Created) {
-			return requests[i].Created.Before(requests[j].Created)
-		}
-		return requests[i].ID < requests[j].ID
+		return RequestBefore(requests[i], requests[j])
 	})
 	// At most one unassigned dispatch per physical target. Running jobs continue;
 	// priority only affects work that has not started.
 	occupied := map[string]int{}
-	publishers := map[string]string{}
 	for _, r := range requests {
-		if r.Publication != nil && (r.Attempt != nil || r.Spot != nil) && !r.Terminal() {
-			publishers[r.PublicationKey()] = r.Key()
-		}
 		if r.Attempt != nil && !r.Terminal() && r.State != "running" && r.Attempt.Target.Host == "local" {
 			occupied[r.Attempt.Target.Key()]++
 		}
@@ -711,7 +769,22 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		if r.Terminal() || r.Superseded || freshnessUnknown[r.ID] || invalidRetries[r.ID] {
 			continue
 		}
-		if r.Publication != nil && publishers[r.PublicationKey()] != "" && publishers[r.PublicationKey()] != r.Key() {
+		if r.Publication != nil {
+			blockers := publicationReservations(*r, requests)
+			if !sameReservations(r.Reservations, blockers) {
+				r.Reservations = blockers
+				if err = e.Store.Save(ctx, r); err != nil {
+					return err
+				}
+			}
+			if len(blockers) > 0 {
+				if err = e.publishRequest(ctx, r); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if r.Preflight != nil && now.Before(r.Preflight.NotBefore) {
 			continue
 		}
 		if r.Attempt != nil {
@@ -752,7 +825,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			}
 			continue
 		}
-		if err = e.GitHub.Publish(ctx, *r); err != nil {
+		if err = e.publishRequest(ctx, r); err != nil {
 			return err
 		}
 		tier := r.NextTier
@@ -794,9 +867,6 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 				return err
 			}
 			continue
-		}
-		if r.Publication != nil {
-			publishers[r.PublicationKey()] = r.Key()
 		}
 		if tier == 2 && r.Policy.Spot != nil {
 			selected, wait, err := e.spotTarget(ctx, r, now, fleetErr)
@@ -841,27 +911,53 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			suffix = fmt.Sprintf("fallback%d-%s", len(r.History), suffix)
 		}
 		r.Attempt = &Attempt{RequestID: fmt.Sprintf("%d-%d-%s-%s", r.ParentID, r.ParentAttempt, r.ID, suffix), Target: target, Tier: tier, Started: now}
+		if _, ok := e.GitHub.(preparedDispatcher); ok {
+			r.Attempt.Protocol = dispatchProtocol
+			r.Attempt.Phase = phasePreflight
+		}
 		r.State = "dispatching"
 		// Persist before POST. An interrupted/uncertain dispatch is discovered by
 		// exact correlation on the next tick, and is never blindly retried.
 		if err = e.Store.Save(ctx, r); err != nil {
 			return err
 		}
-		if r.Publication != nil {
-			publishers[r.PublicationKey()] = r.Key()
-		}
 		if target.Host == "local" {
 			occupied[target.Key()]++
 		}
-		runID, dispatchErr := e.GitHub.Dispatch(ctx, *r)
+		var runID int64
+		var dispatchErr error
+		if adapter, ok := e.GitHub.(preparedDispatcher); ok {
+			runID, dispatchErr = adapter.DispatchPrepared(ctx, *r, func() error {
+				r.Attempt.Phase = phasePostPossible
+				return e.Store.Save(ctx, r)
+			})
+		} else {
+			runID, dispatchErr = e.GitHub.Dispatch(ctx, *r)
+		}
 		if dispatchErr != nil {
 			if !errors.Is(dispatchErr, ErrSuperseded) {
-				return dispatchErr
+				if !notAttempted(dispatchErr) {
+					return dispatchErr
+				}
+				if err = e.retryPreflight(ctx, r, dispatchErr, now); err != nil {
+					return errors.Join(dispatchErr, err)
+				}
+				requestErrors = append(requestErrors, dispatchErr)
+				if !githubapp.RetryAt(dispatchErr).IsZero() {
+					return fleetErr
+				}
+				if target.Host == "local" {
+					occupied[target.Key()]--
+				}
+				if err = e.publishRequest(ctx, r); err != nil {
+					return err
+				}
+				continue
 			}
 			// The adapter proves it has not made a dispatch POST.
 			intent := *r.Attempt
 			r.Attempt = nil
-			fail(r, "Source or parent attempt changed before dispatch")
+			fail(r, "Source, parent, workflow or artifact changed before dispatch")
 			if source, ok := e.GitHub.(interface {
 				Supersession(context.Context, Request) (string, error)
 			}); ok && r.Publication == nil {
@@ -875,9 +971,6 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			if err = e.Store.Save(ctx, r); err != nil {
 				return err
 			}
-			if r.Publication != nil {
-				delete(publishers, r.PublicationKey())
-			}
 		} else if runID > 0 {
 			// Save the returned ID before publishing the receipt. Subsequent ticks
 			// authenticate this exact run, independent of listing consistency.
@@ -886,7 +979,7 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 				return err
 			}
 		}
-		if err = e.GitHub.Publish(ctx, *r); err != nil {
+		if err = e.publishRequest(ctx, r); err != nil {
 			return err
 		}
 	}
@@ -929,7 +1022,7 @@ func (e *Engine) finish(ctx context.Context, r *Request) error {
 	}
 	// Publish the durable terminal receipt before dispatching completion, including
 	// retries after a previously failed receipt update.
-	if err := e.GitHub.Publish(ctx, *r); err != nil {
+	if err := e.publishRequest(ctx, r); err != nil {
 		return err
 	}
 	if !r.CallbackSent {
@@ -1018,7 +1111,7 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 		return nil, false, e.Store.Save(ctx, r)
 	}
 	branch := strings.TrimPrefix(r.Ref, "refs/heads/")
-	j := spot.Job{WorkflowFile: r.WorkerWorkflow, CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/" + r.Worker() + "@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
+	j := spot.Job{WorkerEvidence: retryPolicy(*r) != nil, WorkflowFile: r.WorkerWorkflow, CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/" + r.Worker() + "@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
 	if r.Policy.Execution != nil {
 		j.ContainerModes, j.ServiceNames = strings.Join(r.Policy.Execution.ContainerCapabilities, ","), strings.Join(r.Policy.Execution.ServiceNames, ",")
 		j.Platform, j.ArtifactTarget, j.Capability = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget, r.Policy.Execution.Capability

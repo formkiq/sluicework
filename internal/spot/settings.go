@@ -11,8 +11,15 @@ import (
 )
 
 const DefaultMaxConcurrent = 3
+const NativeWorkerLifecycleVersion = "native-lifecycle-v4"
+const NativeLifecycleVersion = "native-lifecycle-v3"
+const NativeLifecycleV1 = "native-lifecycle-v1"
+const NativeLifecycleV2 = "native-lifecycle-v2"
+
 const Variable = "SLUICEWORK_SPOT"
 const DockerCapability = "docker-shell-v1"
+const PreviousDockerImageVersion = "ubuntu24.04-docker29.10.1-v9"
+const PreviousContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v18"
 const DockerImageVersion = "ubuntu24.04-docker29.10.1-v10"
 const ContainerImageVersion = "ubuntu24.04-docker29.10.1-actions-v19"
 const ContainerProfile = "x64-actions-containers"
@@ -47,7 +54,29 @@ func Profiles() []Profile {
 		{ID: ContainerProfile, ContainerModes: ContainerModes, DockerVersion: DockerVersion, RunnerVersion: "2.338.2", Platform: "linux-x64", Capability: DockerCapability, ImageVersion: ContainerImageVersion, InstanceType: "c6i.large", CPUs: 2, MemoryMiB: 4096, MaxPrice: "0.06"},
 	}
 }
+func CompatibleImageVersion(profile, version string) bool {
+	switch profile {
+	case "x64-docker":
+		return version == DockerImageVersion || version == PreviousDockerImageVersion
+	case ContainerProfile:
+		return version == ContainerImageVersion || version == PreviousContainerImageVersion
+	}
+	return version == ""
+}
+func ProfileForVersion(id, version string) (Profile, error) {
+	p, err := LookupProfile(id)
+	if err != nil || !CompatibleImageVersion(id, version) {
+		return Profile{}, errors.New("unsupported persisted runner image version")
+	}
+	if p.Capability != "" {
+		p.ImageVersion = version
+	}
+	return p, nil
+}
 func ValidPlatform(platform string) bool { return platform == "linux-arm64" || platform == "linux-x64" }
+func validNativeLifecycleVersion(version string) bool {
+	return version == NativeWorkerLifecycleVersion || version == NativeLifecycleVersion || version == NativeLifecycleV1 || version == NativeLifecycleV2
+}
 func (p Profile) ExecutionPlatform() string {
 	if p.Platform == "" {
 		return "linux-arm64"
@@ -77,22 +106,23 @@ type Image struct {
 }
 
 type Infrastructure struct {
-	HookDiagnosticsDelivery *HookDeliveryConfig `json:"hookDiagnosticsDelivery,omitempty"`
-	WorkerLifecycleDelivery bool                `json:"workerLifecycleDelivery,omitempty"`
-	HookDiagnosticsConsole  bool                `json:"hookDiagnosticsConsole,omitempty"`
-	ContainerImage          *Image              `json:"containerImage,omitempty"`
-	DockerImage             *Image              `json:"dockerImage,omitempty"`
-	Images                  map[string]Image    `json:"images,omitempty"`
-	RegistrationScope       string              `json:"registrationScope,omitempty"`
-	AccountID               string              `json:"accountId"`
-	RootDeviceName          string              `json:"rootDeviceName"`
-	Region                  string              `json:"region"`
-	ImageID                 string              `json:"imageId"`
-	SubnetIDs               []string            `json:"subnetIds"`
-	SecurityGroupID         string              `json:"securityGroupId"`
-	RunnerGroupID           int64               `json:"runnerGroupId"`
-	ControlRepository       string              `json:"controlRepository"`
-	VolumeGiB               int                 `json:"volumeGiB"`
+	StandardLifecycleDelivery bool                `json:"standardLifecycleDelivery,omitempty"`
+	HookDiagnosticsDelivery   *HookDeliveryConfig `json:"hookDiagnosticsDelivery,omitempty"`
+	WorkerLifecycleDelivery   bool                `json:"workerLifecycleDelivery,omitempty"`
+	HookDiagnosticsConsole    bool                `json:"hookDiagnosticsConsole,omitempty"`
+	ContainerImage            *Image              `json:"containerImage,omitempty"`
+	DockerImage               *Image              `json:"dockerImage,omitempty"`
+	Images                    map[string]Image    `json:"images,omitempty"`
+	RegistrationScope         string              `json:"registrationScope,omitempty"`
+	AccountID                 string              `json:"accountId"`
+	RootDeviceName            string              `json:"rootDeviceName"`
+	Region                    string              `json:"region"`
+	ImageID                   string              `json:"imageId"`
+	SubnetIDs                 []string            `json:"subnetIds"`
+	SecurityGroupID           string              `json:"securityGroupId"`
+	RunnerGroupID             int64               `json:"runnerGroupId"`
+	ControlRepository         string              `json:"controlRepository"`
+	VolumeGiB                 int                 `json:"volumeGiB"`
 }
 
 func (c Infrastructure) ImageFor(platform string) (Image, error) {
@@ -116,7 +146,7 @@ func (c Infrastructure) ImageForProfile(p Profile) (Image, error) {
 	if p.ID == ContainerProfile {
 		image = c.ContainerImage
 	}
-	if p.Capability != DockerCapability || image == nil || image.Version != p.ImageVersion {
+	if p.Capability != DockerCapability || image == nil || !CompatibleImageVersion(p.ID, image.Version) {
 		return Image{}, errors.New("configure the reviewed Docker image for the selected profile")
 	}
 	return *image, nil
@@ -128,7 +158,7 @@ func (c Infrastructure) Validate(approved []string) error {
 			return err
 		}
 	}
-	if c.WorkerLifecycleDelivery && c.HookDiagnosticsDelivery == nil {
+	if (c.WorkerLifecycleDelivery || c.StandardLifecycleDelivery) && c.HookDiagnosticsDelivery == nil {
 		return errors.New("worker lifecycle export requires private hook delivery configuration")
 	}
 	if (c.RegistrationScope != "" && c.RegistrationScope != "organization" && c.RegistrationScope != "repository") || (c.RegistrationScope == "repository" && c.RunnerGroupID != 0) {
@@ -137,8 +167,8 @@ func (c Infrastructure) Validate(approved []string) error {
 	if !regexp.MustCompile(`^[0-9]{12}$`).MatchString(c.AccountID) || !regexp.MustCompile(`^[a-z]{2}(?:-[a-z]+)+-[0-9]+$`).MatchString(c.Region) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(c.SecurityGroupID) || (c.RegistrationScope != "repository" && c.RunnerGroupID <= 0) || c.VolumeGiB < 16 || c.VolumeGiB > 128 || len(c.SubnetIDs) < 1 || len(c.SubnetIDs) > 6 {
 		return errors.New("configure the Spot region, runner images, registration scope/group, public subnets and encrypted root volume")
 	}
-	for version, i := range map[string]*Image{DockerImageVersion: c.DockerImage, ContainerImageVersion: c.ContainerImage} {
-		if i != nil && (i.Version != version || i.OwnerID != c.AccountID || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(i.ID) || i.RootDeviceName != "/dev/sda1" || c.VolumeGiB < 32) {
+	for profile, i := range map[string]*Image{"x64-docker": c.DockerImage, ContainerProfile: c.ContainerImage} {
+		if i != nil && (!CompatibleImageVersion(profile, i.Version) || i.OwnerID != c.AccountID || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(i.ID) || i.RootDeviceName != "/dev/sda1" || c.VolumeGiB < 32) {
 			return errors.New("Docker requires the selected reviewed account-owned x86-64 image and at least 32 GiB root storage")
 		}
 	}

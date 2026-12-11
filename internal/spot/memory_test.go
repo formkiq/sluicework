@@ -38,6 +38,7 @@ func TestNativeLifecycleGrantIsOptInAndUsesVersionedBootstrap(t *testing.T) {
 	c.Infrastructure.WorkerLifecycleDelivery = true
 	c.Infrastructure.HookDiagnosticsDelivery = &HookDeliveryConfig{RoleARN: "arn:aws:iam::123456789012:role/example-hook-writer", LogGroupARN: "arn:aws:logs:eu-central-1:123456789012:log-group:/example/private"}
 	j := x64Job("memory-private", "org/one")
+	j.WorkerEvidence = true
 	j.Policy.Profile = "x64-memory"
 	j.Policy.RuntimeMinutes = 30
 	if _, _, err := c.Ensure(context.Background(), j); err != nil {
@@ -45,7 +46,7 @@ func TestNativeLifecycleGrantIsOptInAndUsesVersionedBootstrap(t *testing.T) {
 	}
 	saved, _ := store.Load(context.Background())
 	s := saved.Allocations[j.ID].Spec
-	if s.HookGrant == nil || s.NativeRuntimeVersion != 1 || s.Profile.Capability != "" || s.ImageID != c.Infrastructure.Images["linux-x64"].ID || !s.HookGrant.Valid(s) {
+	if s.HookGrant == nil || s.NativeLifecycleVersion != NativeWorkerLifecycleVersion || s.Profile.Capability != "" || s.ImageID != c.Infrastructure.Images["linux-x64"].ID || !s.HookGrant.Valid(s) {
 		t.Fatal("native private evidence setup changed its image or grant boundary")
 	}
 }

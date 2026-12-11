@@ -91,8 +91,13 @@ CloudWatch export uses the existing per-allocation stream and retention policy;
 the root-only short-lived grant permits only `PutLogEvents` on that stream.
 The dispatcher alone gets scoped `GetLogEvents`, never the workflow. IMDS,
 bootstrap configuration and uploader state stay inaccessible to the job.
-New native allocations persist `nativeRuntimeVersion: 1`; already-reserved
-version-0 native launches retain their original startup bytes across upgrade.
+Retry-enabled native allocations use `nativeLifecycleVersion: native-lifecycle-v4`,
+retaining the direct listener boundary and bounded same-VM recovery from the
+standard supervisor. Ordinary routes retain v3. Native v1/v2/v3 and the earlier
+PR #21 trial's integer `nativeRuntimeVersion: 1` retain their exact assets and
+startup bytes across upgrade. The protected retry route adds the worker-evidence
+selector; workflow inputs cannot enable it. Existing Docker-only settings do not
+opt unrelated native routes into delivery.
 
 The fixed v2 exit record contains only phase, timestamp, exit category, kernel
 OOM status, and an exit code or signal. Its allocation identity and fingerprint
@@ -141,3 +146,12 @@ References: [EC2 M6i specifications](https://docs.aws.amazon.com/ec2/latest/inst
 [Spot request status and timestamps](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-request-status.html),
 [Spot interruption notices](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/spot-instance-termination-notices.html),
 [cloud-init gzip](https://docs.cloud-init.io/en/latest/explanation/format/gzip.html).
+
+## Qualification status
+
+The operator confirmed that the receiving organization's PR #21 live qualification
+passed: memory-heavy AMD64 execution, one replacement, authenticated artifact
+handoff, retained diagnostics and complete cleanup. The integration with current
+main is revalidated with synthetic scheduler/runtime suites and hosted Linux CI.
+This confirmation does not qualify the separate long-running credential change or
+automatically deploy a dispatcher, image or infrastructure update.

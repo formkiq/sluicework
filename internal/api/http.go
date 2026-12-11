@@ -18,8 +18,10 @@ import (
 	"sluicework/internal/auth"
 	"sluicework/internal/clusterconfig"
 	"sluicework/internal/githubapp"
+	"sluicework/internal/githubqueue"
 	"sluicework/internal/personal"
 	"sluicework/internal/provider"
+	"sluicework/internal/repostatus"
 	"sluicework/internal/schedule"
 	"sluicework/internal/state"
 )
@@ -289,6 +291,15 @@ func (s *Server) consoleRoutes(route func(string, access, endpoint)) {
 	s.harnessManagementRoutes(route)
 	s.githubManagementRoutes(route)
 	route("GET /overview", member, s.overview)
+	route("GET /github/status", member, func(r *request) (any, error) {
+		broker := s.Broker()
+		if broker == nil {
+			return repostatus.Empty(), nil
+		}
+		report := broker.RepositoryStatuses(r.Context())
+		githubqueue.ReceiptQueue(&report)
+		return report, nil
+	})
 	route("GET /github/activity", member, func(r *request) (any, error) {
 		broker := s.Broker()
 		if broker == nil {

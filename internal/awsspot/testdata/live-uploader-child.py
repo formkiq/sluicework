@@ -8,6 +8,7 @@ import time
 assets=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(assets/'containers'))
 sys.path.insert(0,str(assets/'docker'))
+if len(sys.argv) > 5: sys.path.insert(0,sys.argv[5])
 import ack_delivery as m
 
 root,ready,receipt=map(Path,sys.argv[1:4]);mode=sys.argv[4]

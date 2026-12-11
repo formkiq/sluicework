@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -220,7 +221,7 @@ func TestActionsPermissionUsesSeparateTokenWithoutBreakingRunnerAccess(t *testin
 	}))
 	defer server.Close()
 	c := &Client{config: Config{AppID: 123, InstallationID: 456, Repository: "team/pilot"}, key: key, http: server.Client(), origin: server.URL, token: "existing-runner-token", expires: time.Now().Add(time.Hour)}
-	if _, err = c.installationToken(context.Background(), true); err != HTTPError(422) {
+	if _, err = c.installationToken(context.Background(), true); !errors.Is(err, HTTPError(422)) {
 		t.Fatal(err)
 	}
 	token, err := c.accessToken(context.Background())
