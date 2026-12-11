@@ -63,8 +63,11 @@ or correct its permitted session duration before admission.
 
 The optional Spot template adds `HookDeliveryCredentialMode=scoped-session-v1`
 alongside `HookDiagnosticsDelivery=true` and the existing log destination.
-Native ARM64 uses the existing required `ArmImageId` with
+Native ARM64 retry routes use the existing required `ArmImageId` with
 `WorkerLifecycleDelivery=true`; native AMD64 also supplies `X64ImageId`.
+The protected retry policy selects native worker evidence. Existing
+`standardLifecycleDelivery: true` routes can also select the new mode for long
+standard AMD64 diagnostics without enabling runner-loss retries.
 This condition alone adds backend-prefixed `logs:PutLogEvents` and
 `sts:GetScopedCredentials` with an explicit 1–10,920 second request limit to the
 **dispatcher**, not to any VM. The per-allocation session narrows that prefix to
@@ -91,7 +94,9 @@ authoritative; explicit cancellation and the one-replacement limit are unchanged
   `ubuntu24.04-docker29.10.1-actions-v20` image.
 - Shell v10 and Actions v19 remain accepted for old allocations and existing
   non-opted-in routes. Their uploader asset and native v0/v1 renderings are
-  frozen; earlier shell v9 / Actions v18 and native lifecycle v1/v2/v3/v4 also retain their assets. Regression fingerprints are derived from the exact PR #21 base.
+  frozen. Earlier shell v9 / Actions v18 and native lifecycle v1/v2/v3/v4 also
+  retain their assets. Regression fingerprints cover the exact PR #21 base and
+  current-main allocations.
   An old image cannot enable the new credential mode. Never retag it as v11/v20.
 - The default credential mode remains legacy AssumeRole, including its 55-minute
   delivery restriction. Omitting delivery configuration changes nothing.
@@ -100,8 +105,8 @@ authoritative; explicit cancellation and the one-replacement limit are unchanged
   allocations after qualification. Active allocations keep their saved mode,
   grant, image and deadline even if current administrative settings change.
 - A fleet-store schema migration is unnecessary: additions are optional private
-  fields. Older binaries do not understand v2 grants or native lifecycle v5; drain full-lifetime work
-  before rolling back. Keep the legacy assets and IAM role through that drain.
+  fields. Older binaries do not understand v2 grants or native lifecycle v5;
+  drain full-lifetime work before rolling back. Keep the legacy assets and IAM role through that drain.
   Do not edit active records to replace grants, extend expiry or force a retry.
 
 ## Automated validation and release gate

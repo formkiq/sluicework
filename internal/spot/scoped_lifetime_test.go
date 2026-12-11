@@ -144,3 +144,19 @@ func TestLegacyAndNewDeliveryImageCompatibility(t *testing.T) {
 }
 
 func scopedTestJob(id, repo string) Job { j := x64Job(id, repo); j.WorkerEvidence = true; return j }
+
+func TestScopedStandardDeliveryKeepsLongRuntimeWithoutEnablingRetry(t *testing.T) {
+	c, store, _, _, now := scopedController(t)
+	c.Infrastructure.WorkerLifecycleDelivery = false
+	c.Infrastructure.StandardLifecycleDelivery = true
+	j := x64Job("long-standard", "org/one")
+	j.Policy.RuntimeMinutes = 180
+	if _, ready, err := c.Ensure(context.Background(), j); err != nil || !ready {
+		t.Fatal("standard delivery shortened or rejected long runtime", err)
+	}
+	state, _ := store.Load(context.Background())
+	s := state.Allocations[j.ID].Spec
+	if s.Job.WorkerEvidence || s.NativeLifecycleVersion != NativeScopedLifecycleVersion || !s.Expires.Equal(now.Add(180*time.Minute)) || s.HookGrant == nil || !s.HookGrant.Valid(s) {
+		t.Fatal("delivery changed retry eligibility or the accepted deadline")
+	}
+}
