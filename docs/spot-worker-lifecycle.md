@@ -1,5 +1,10 @@
 # Docker worker lifetime and shutdown diagnosis
 
+For ordinary `x64-standard` runners, see
+[standard AMD64 lifecycle diagnostics](standard-spot-lifecycle.md). That separate
+supervisor uses the same private schema and uploader with its own default-off
+export setting; the Docker assets and image pins described below are unchanged.
+
 The shared launcher for `x64-docker` and `x64-actions-containers` watches a
 **listener process pidfd**, rather than setting a listener-parent `PDEATHSIG`.
 Linux delivers that signal when the *spawning thread* exits, even if the listener

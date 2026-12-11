@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,7 +179,7 @@ func TestJITGrantWithheldAndRegistrationCleanedWhenLabelsFail(t *testing.T) {
 	client := &Client{config: Config{Repository: "team/pilot"}, http: server.Client(), origin: server.URL,
 		token: "synthetic-token", expires: time.Now().Add(time.Hour)}
 	grant, err := client.Create(context.Background(), "pilot", []string{"sluicework-machine"})
-	if err != HTTPError(422) || grant.JIT != "" || grant.Runner.ID != 0 || !deleted {
+	if !errors.Is(err, HTTPError(422)) || grant.JIT != "" || grant.Runner.ID != 0 || !deleted {
 		t.Fatalf("unroutable runner leaked: %+v, %v, deleted=%v", grant, err, deleted)
 	}
 }

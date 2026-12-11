@@ -29,6 +29,7 @@ These are deliberate deviations from upstream's exact pins, recorded in
 | black | 26.10.1 |
 | OpenTelemetry API/SDK/exporters | 1.45.2 |
 | OpenTelemetry instrumentation family | 0.66b2 |
+| Meteorjson with `orjson` compatibility extra | 3.13.0 (shim 0.1.0) |
 
 Authlib's [JWS signature bypass](https://github.com/advisories/GHSA-6v38-4h7w-rj9h)
 and OpenTelemetry's [API finding](https://github.com/advisories/GHSA-mf5v-w3w3-f6cg)
@@ -37,6 +38,19 @@ constraints. Authentication stays enabled, the secret persists with mode `0600`,
 and the service binds only to `127.0.0.1:8080`. Linux keeps the signing key in a
 root-only `/etc/sluicework/open-webui.env`, outside the public systemd unit. No
 remote listener is enabled.
+
+The December 10 [orjson security disclosure](https://blog.trailofbits.com/2026/12/10/unpatched-critical-vulnerabilities-in-orjson/)
+reports no patched upstream release. This runtime explicitly excludes the
+`orjson` distribution and installs the researchers' pinned
+[`meteorjson[orjson]` replacement](https://github.com/trailofbits/meteorjson).
+Its startup import hook redirects third-party `orjson` imports inside the
+isolated virtual environment. The upstream slim dependency metadata remains
+recorded unchanged; the exclusion is an explicit root-project security override.
+The original vulnerable distribution must be absent, not merely shadowed.
+
+This is a temporary compatibility measure. Trail of Bits commits maintenance
+through **May 31, 2027**; replace it with a maintained upstream integration or
+reviewed JSON implementation before that window closes. No advisory is waived.
 
 ## Reproduce validation
 
@@ -52,7 +66,9 @@ installs the lock in temporary state. On macOS it exercises the actual installer
 WebUI on a random loopback port with a fake Ollama. It checks first-admin signup,
 closed subsequent signup, invalid-password/token rejection, login/session,
 model discovery, chat, file storage, external-extractor guidance for PDF files
-and restart persistence. It never creates a
+and restart persistence. It also checks the compatibility hook in a fresh
+interpreter, absence of the upstream distribution, cached-key collision
+regressions, released-memoryview rejection and NumPy serialization. It never creates a
 host service or contacts the workstation's model server. Both native CI
 workflows run it; existing tests cover launchd/systemd plans and conflict handling.
 
@@ -67,7 +83,11 @@ python3.12 packaging/macos/open-webui/audit.py --report /tmp/webui-audit.json
 The 2026-11-23 review of the final lock found **zero published PyPI release
 advisories across 179 locked versions**, with no exceptions. This is a dated
 advisory result, not a guarantee against undisclosed vulnerabilities. Audit
-network failures fail the check. Binary-only installation plans are checked for macOS ARM64 and Linux ARM64/
+network failures fail the check. The 2026-12-11 replacement lock passed the same
+audit across **180 locked package versions**, with the upstream `orjson`
+distribution absent. Its disposable macOS ARM64 startup/auth/chat/storage/restart
+smoke and compatibility regressions passed; Linux qualification runs in CI.
+Binary-only installation plans are checked for macOS ARM64 and Linux ARM64/
 x86-64. Managed installation is unavailable on Intel Macs: patched cryptography
 50.x no longer publishes Intel macOS wheels. The installer explains this before
 downloading anything; connecting an existing WebUI still works on Intel Macs.

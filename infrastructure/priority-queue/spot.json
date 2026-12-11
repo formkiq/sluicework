@@ -93,7 +93,7 @@
         "false",
         "true"
       ],
-      "Description": "Opt in to acknowledged root-only hook delivery. No VM instance role; requires the reviewed Actions image and matching trusted configuration."
+      "Description": "Opt in to acknowledged root-only hook or native lifecycle delivery. Requires the existing private log group ARN, X64ImageId or ContainerImageId, and matching trusted configuration. No VM instance role."
     },
     "WorkerLifecycleDelivery": {
       "Type": "String",
@@ -197,7 +197,7 @@
                   {
                     "Fn::Equals": [
                       {
-                        "Ref": "ContainerImageId"
+                        "Ref": "X64ImageId"
                       },
                       ""
                     ]
@@ -205,25 +205,13 @@
                 ]
               },
               {
-                "Fn::And": [
+                "Fn::Not": [
                   {
                     "Fn::Equals": [
                       {
-                        "Ref": "WorkerLifecycleDelivery"
+                        "Ref": "ContainerImageId"
                       },
-                      "true"
-                    ]
-                  },
-                  {
-                    "Fn::Not": [
-                      {
-                        "Fn::Equals": [
-                          {
-                            "Ref": "X64ImageId"
-                          },
-                          ""
-                        ]
-                      }
+                      ""
                     ]
                   }
                 ]

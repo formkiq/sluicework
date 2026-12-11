@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sluicework/internal/repostatus"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,8 @@ type runners interface {
 }
 
 type Broker struct {
+	statusMu          sync.Mutex
+	status            *repostatus.Service
 	personalSharing   bool
 	selection         map[string]string
 	selectionNext     map[string]time.Time

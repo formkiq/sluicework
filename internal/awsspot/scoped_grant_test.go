@@ -187,7 +187,7 @@ func TestFullLifetimeGrantUsesVersionedNativeAndDockerRuntimes(t *testing.T) {
 				s.Job.ContainerModes = "docker-job-v1,docker-action-v1"
 			}
 			if p.Capability == "" {
-				s.NativeRuntimeVersion = 2
+				s.NativeLifecycleVersion = spot.NativeScopedLifecycleVersion
 			}
 			s.Package.URL = "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-" + spot.RunnerArch(p.ExecutionPlatform()) + "-2.338.2.tar.gz"
 			f := &scopedGrantAPI{now: now, parentEnd: now.Add(4 * time.Hour)}

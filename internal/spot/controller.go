@@ -166,10 +166,19 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 			return Allocation{}, e
 		}
 		if a, ok := state.Allocations[j.ID]; ok {
-			if a.Spec.Job != j {
+			// PR #21 trial records predate the explicit evidence selector. Their
+			// original payload is immutable; the new selector cannot retrofit it.
+			expected := j
+			if a.Spec.NativeRuntimeVersion == 1 && !a.Spec.Job.WorkerEvidence {
+				expected.WorkerEvidence = false
+			}
+			if a.Spec.Job != expected {
 				return Allocation{}, errors.New("Spot reservation belongs to another source or policy")
 			}
 			return a, nil
+		}
+		if j.WorkerEvidence && (!c.Infrastructure.WorkerLifecycleDelivery || c.Infrastructure.HookDiagnosticsDelivery == nil) {
+			return Allocation{}, errors.New("worker evidence requires explicit private lifecycle configuration")
 		}
 		if c.inventoryBlocked {
 			return Allocation{}, ErrUncertain
@@ -204,20 +213,30 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		now := c.now()
 		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
 		if profile.Capability == "" {
-			spec.NativeRuntimeVersion = 1
-		}
-		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || c.Infrastructure.WorkerLifecycleDelivery) {
-			if j.Policy.RuntimeMinutes > 55 && c.Infrastructure.HookDiagnosticsDelivery.CredentialMode != ScopedSessionDelivery {
-				return Allocation{}, errors.New("runtime above 55 minutes requires explicit scoped-session-v1 lifecycle credentials")
+			spec.NativeLifecycleVersion = NativeLifecycleVersion
+			if j.WorkerEvidence && c.Infrastructure.WorkerLifecycleDelivery {
+				spec.NativeLifecycleVersion = NativeWorkerLifecycleVersion
 			}
-			config := *c.Infrastructure.HookDiagnosticsDelivery
-			spec.HookDelivery = &config
-			if config.CredentialMode == ScopedSessionDelivery {
-				if profile.Capability == "" {
-					spec.NativeRuntimeVersion = 2
+		}
+		skipStandardDelivery := false
+		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || (c.Infrastructure.WorkerLifecycleDelivery && (profile.ID == "x64-docker" || j.WorkerEvidence)) || (profile.ID == "x64-standard" && c.Infrastructure.StandardLifecycleDelivery)) {
+			if j.Policy.RuntimeMinutes > 55 && c.Infrastructure.HookDiagnosticsDelivery.CredentialMode != ScopedSessionDelivery {
+				if profile.ID != "x64-standard" || j.WorkerEvidence {
+					return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
 				}
-				if profile.Capability != "" && (profile.ImageVersion == LegacyDockerImageVersion || profile.ImageVersion == LegacyContainerImageVersion) {
-					return Allocation{}, errors.New("full-lifetime delivery requires a rebuilt reviewed Docker image")
+				// A diagnostic trial must not reject unrelated long-running
+				// native routes or silently shorten their configured lifetime.
+				skipStandardDelivery = true
+			} else {
+				config := *c.Infrastructure.HookDiagnosticsDelivery
+				spec.HookDelivery = &config
+				if config.CredentialMode == ScopedSessionDelivery {
+					if profile.Capability == "" {
+						spec.NativeLifecycleVersion = NativeScopedLifecycleVersion
+					}
+					if profile.Capability != "" && profile.ImageVersion != DockerImageVersion && profile.ImageVersion != ContainerImageVersion {
+						return Allocation{}, errors.New("full-lifetime delivery requires a rebuilt reviewed Docker image")
+					}
 				}
 			}
 		}
@@ -231,6 +250,9 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 			continue
 		} else if e != nil {
 			return Allocation{}, e
+		}
+		if skipStandardDelivery && c.PrivateHookGrantLog != nil {
+			c.PrivateHookGrantLog(HookGrantStatus{AllocationID: a.Spec.ClientToken, Status: "skipped_runtime_limit"})
 		}
 		return a, nil
 	}

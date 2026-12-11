@@ -1,0 +1,349 @@
+.status-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin: 24px 0;
+}
+.status-summary > div {
+  background: var(--surface, #fff);
+  border: 1px solid var(--line, #d7e0dc);
+  border-radius: 12px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.status-summary b {
+  font-size: 30px;
+  line-height: 1.1;
+}
+.status-summary span,
+.queue-meta,
+.status-freshness {
+  font-size: 13px;
+  color: #5e706e;
+}
+.status-summary .needs-attention {
+  border-color: #c88442;
+}
+.status-filters {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-bottom: 24px;
+}
+.status-filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.status-filters input {
+  min-width: 250px;
+}
+.status-filters > span {
+  margin-left: auto;
+  color: #617471;
+  font-size: 13px;
+  padding-bottom: 12px;
+}
+.status-note {
+  padding: 0 24px 12px;
+  font-size: 14px;
+  color: #5e706e;
+}
+.status-caution,
+.stale {
+  color: #92561c;
+}
+.status-caution {
+  font-size: 13px;
+}
+.status-queue {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.status-queue > li {
+  display: flex;
+  gap: 18px;
+  padding: 22px 24px;
+  border-top: 1px solid #e2e9e5;
+}
+.queue-position {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  background: #edf1ec;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  font-weight: 700;
+}
+.queue-position.is-running {
+  background: #d7eee2;
+  color: #17635a;
+}
+.queue-entry {
+  min-width: 0;
+  flex: 1;
+  font-size: 13px;
+}
+.queue-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-weight: 650;
+  font-size: 15px;
+}
+.repository-status a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.priority-label {
+  display: inline-block;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: #eff2ef;
+  color: #61716e;
+}
+.priority-label.high {
+  color: #4d5582;
+  background: #edecf7;
+}
+.queue-reason {
+  margin: 12px 0 8px;
+  font-size: 14px;
+}
+.queue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 18px;
+}
+.queue-deadline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #7a643e;
+  font-size: 12px;
+  margin: 10px 0;
+}
+.queue-gate {
+  font-size: 12px;
+  padding: 10px 12px;
+  border-left: 2px solid #b3c8be;
+  background: #f4f7f4;
+  margin: 10px 0;
+}
+.status-repositories {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 22px;
+  margin-top: 26px;
+}
+.status-repository {
+  overflow: hidden;
+}
+.status-repository > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 22px 24px 18px;
+}
+.status-repository h2 {
+  font-size: 17px;
+  margin: 0 0 6px;
+}
+.status-repository h3 {
+  font-size: 13px;
+  margin: 8px 0 12px;
+}
+.status-repository .muted {
+  color: #657773;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.repository-ci {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 24px 18px;
+  font-size: 14px;
+}
+.status-repository > .status-caution {
+  padding: 0 24px;
+}
+.repository-deployments {
+  margin: 0 24px;
+  padding: 18px 0;
+  border-top: 1px solid #e2e9e5;
+}
+.repository-deployments > div {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 12px 0;
+  font-size: 13px;
+}
+.repository-deployments .badge {
+  margin-left: auto;
+}
+.status-repository details {
+  margin: 0 24px;
+  border-top: 1px solid #e2e9e5;
+  padding: 16px 0;
+}
+.status-repository summary {
+  font-size: 13px;
+  color: #365f57;
+  cursor: pointer;
+}
+.status-repository details h3 {
+  margin-top: 20px;
+}
+.status-detail {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 14px 0;
+  font-size: 13px;
+}
+.status-detail small {
+  display: block;
+  color: #657773;
+  margin-top: 5px;
+}
+.status-repository footer {
+  padding: 12px 24px;
+  background: #f5f7f4;
+  font-size: 12px;
+  border-top: 1px solid #e2e9e5;
+}
+.repository-status .badge.success {
+  background: #edf5ee;
+  color: #286645;
+  border-color: #c6e7d0;
+}
+.repository-status .badge.failure,
+.repository-status .badge.action_required {
+  background: #fbefeb;
+  color: #a14034;
+  border-color: #efd1c8;
+}
+.repository-status .badge.pending,
+.repository-status .badge.waiting,
+.repository-status .badge.in_progress {
+  color: #886326;
+  background: #faf4e9;
+  border-color: #eadbbd;
+}
+.status-signin {
+  max-width: 440px;
+  margin: 70px auto;
+  background: white;
+  padding: 40px;
+  border: 1px solid #dce5df;
+  border-radius: 16px;
+}
+.status-signin p {
+  color: #61736e;
+  line-height: 1.6;
+}
+.status-shell {
+  max-width: 1400px;
+  margin: auto;
+  padding: 0 36px 60px;
+}
+.status-shell > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 40px;
+  padding: 24px 0;
+  border-bottom: 1px solid #dce5df;
+}
+.status-shell > header > div {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+}
+.status-shell > header small {
+  color: #61736e;
+}
+@media (max-width: 950px) {
+  .status-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .status-repositories {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 560px) {
+  .status-shell {
+    padding: 0 16px 40px;
+  }
+  .status-shell > header small {
+    display: none;
+  }
+  .status-filters > span {
+    margin-left: 0;
+  }
+  .status-filters input {
+    min-width: 0;
+    width: 100%;
+  }
+  .status-filters label:first-child {
+    width: 100%;
+  }
+  .status-queue > li {
+    padding: 18px 14px;
+    gap: 10px;
+  }
+  .status-note {
+    padding: 0 14px 12px;
+  }
+  .queue-title {
+    font-size: 14px;
+  }
+  .queue-deadline {
+    display: block;
+    line-height: 1.6;
+  }
+  .queue-position {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+.status-shell > header .brand {
+  color: #132c30;
+}
+.status-filters select {
+  min-height: 40px;
+  min-width: 160px;
+  border: 1px solid #cbd6d0;
+  border-radius: 6px;
+  background: white;
+  color: #193332;
+  padding: 8px 12px;
+  font: inherit;
+}
+
+.status-repository > header > div {
+  min-width: 0;
+}
+.status-repository > header .muted {
+  display: block;
+}

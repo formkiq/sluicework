@@ -53,7 +53,7 @@ func peerFixture(t *testing.T) (*Peer, *mockRepository, *RequestFile) {
 		case strings.Contains(path, "/actions/runs?per_page="):
 			return map[string]any{"total_count": 0, "workflow_runs": []any{}}, nil
 		case strings.Contains(path, "check_name=Sluicework+dispatcher"):
-			return map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 9, "name": "Sluicework dispatcher", "head_sha": sha, "external_id": "sluicework-dispatcher:test", "app": map[string]int{"id": 55}, "output": map[string]string{"text": fmt.Sprintf(`{"at":%q}`, now.Format(time.RFC3339))}}}}, nil
+			return map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 9, "name": "Sluicework dispatcher", "head_sha": sha, "external_id": "sluicework-dispatcher:test", "status": "completed", "conclusion": "neutral", "app": map[string]int{"id": 55}, "output": map[string]string{"text": fmt.Sprintf(`{"version":3,"backendId":"test","ready":true,"publicationContract":1,"at":%q}`, now.Format(time.RFC3339))}}}}, nil
 		case strings.Contains(path, "/contents/.github/sluicework.json"):
 			b, _ := json.Marshal(manifest)
 			return map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString(b)}, nil
@@ -158,17 +158,14 @@ func TestDispatchRefusesChangedSourceBeforeAnyPOST(t *testing.T) {
 
 func TestDispatchSuppliesRequiredLabelForHostedFallback(t *testing.T) {
 	for _, target := range []Target{{Platform: "linux-arm64", Host: "cloud"}, {Platform: "linux-x64", Label: "linux-runner-01", Host: "local"}} {
-		p, m, _ := peerFixture(t)
-		sha := strings.Repeat("a", 40)
+		p, m, r := authenticatedDispatchFixture(t)
+		old := m.call
 		posts := 0
 		m.call = func(method, path string, body any) (any, error) {
-			if strings.HasSuffix(path, "/actions/runs/1") {
-				return map[string]any{"run_attempt": 1, "status": "completed", "conclusion": "success"}, nil
+			if method != "POST" {
+				return old(method, path, body)
 			}
-			if strings.Contains(path, "/git/ref/heads/") {
-				return map[string]any{"object": map[string]string{"sha": sha}}, nil
-			}
-			if method != "POST" || !strings.HasSuffix(path, "/sluicework-build.yml/dispatches") {
+			if !strings.HasSuffix(path, "/sluicework-build.yml/dispatches") {
 				t.Fatal(method, path)
 			}
 			posts++
@@ -182,7 +179,7 @@ func TestDispatchSuppliesRequiredLabelForHostedFallback(t *testing.T) {
 			}
 			return nil, nil
 		}
-		r := Request{Repository: "o/r", ParentID: 1, ParentAttempt: 1, Ref: "main", WorkflowSHA: sha, Attempt: &Attempt{RequestID: "one", Target: target}}
+		r.Attempt.Target = target
 		if _, err := p.Dispatch(context.Background(), r); err != nil || posts != 1 {
 			t.Fatal(posts, err)
 		}
@@ -256,6 +253,34 @@ func TestLinuxPoolCountsBothArchitecturesWithoutCustomLabels(t *testing.T) {
 	n, err := p.Available(context.Background(), Request{Repository: "o/r"}, Target{Platform: "linux", Label: "self-hosted", Host: "local"})
 	if err != nil || n != 3 {
 		t.Fatalf("generic Linux capacity = %d: %v", n, err)
+	}
+}
+
+func TestNativeLinuxPoolsRequireDefaultRunnerGroup(t *testing.T) {
+	for _, platform := range []string{"linux-arm64", "linux-x64"} {
+		t.Run(platform, func(t *testing.T) {
+			p, m, _ := peerFixture(t)
+			p.inventory = map[string][]githubapp.Runner{}
+			arch := "ARM64"
+			if platform == "linux-x64" {
+				arch = "X64"
+			}
+			for i, group := range []string{"Default", "Sluicework Spot", ""} {
+				m.runners = append(m.runners, githubapp.Runner{ID: int64(i + 1), Status: "online", GroupName: group, Labels: []githubapp.RunnerLabel{{Name: "self-hosted"}, {Name: "Linux"}, {Name: arch}, {Name: "sluicework-spot-fixture"}}})
+			}
+			request := Request{Repository: "o/r"}
+			n, err := p.Available(context.Background(), request, Target{Platform: platform, Label: "self-hosted", Host: "local"})
+			if err != nil || n != 1 {
+				t.Fatalf("native Default-group capacity = %d: %v", n, err)
+			}
+			// A selected dedicated target still matches its exact unique runner label.
+			m.runners = m.runners[1:2]
+			p.inventory = map[string][]githubapp.Runner{}
+			n, err = p.Available(context.Background(), request, Target{Platform: platform, Label: "sluicework-spot-fixture", Host: "local"})
+			if err != nil || n != 1 {
+				t.Fatalf("dedicated runner capacity = %d: %v", n, err)
+			}
+		})
 	}
 }
 

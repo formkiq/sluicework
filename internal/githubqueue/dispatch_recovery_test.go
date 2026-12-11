@@ -24,8 +24,8 @@ func TestDispatchRequestsAndReturnsRunIdentity(t *testing.T) {
 		{"lost response", 0, errors.New("connection lost after POST"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p, m, _ := peerFixture(t)
-			r := Request{Repository: "o/r", ParentID: 1, ParentAttempt: 1, Ref: "main", WorkflowSHA: strings.Repeat("a", 40), Attempt: &Attempt{RequestID: "selected", Target: Target{Platform: "linux-x64", Host: "cloud"}}}
+			p, m, r := authenticatedDispatchFixture(t)
+			old := m.call
 			posts := 0
 			m.call = func(method, path string, body any) (any, error) {
 				switch {
@@ -35,15 +35,16 @@ func TestDispatchRequestsAndReturnsRunIdentity(t *testing.T) {
 						t.Fatal("dispatch did not request the run ID")
 					}
 					return map[string]any{"workflow_run_id": tc.id}, tc.err
-				case strings.HasSuffix(path, "/actions/runs/1"):
-					return map[string]any{"run_attempt": 1, "status": "completed", "conclusion": "success"}, nil
 				default:
-					return map[string]any{"object": map[string]string{"sha": r.WorkflowSHA}}, nil
+					return old(method, path, body)
 				}
 			}
 			id, err := p.Dispatch(context.Background(), r)
 			if (err != nil) != tc.wantError || posts != 1 || (!tc.wantError && id != tc.id) {
 				t.Fatal(id, posts, err)
+			}
+			if notAttempted(err) {
+				t.Fatal("a possibly accepted POST was reported as not attempted", err)
 			}
 		})
 	}

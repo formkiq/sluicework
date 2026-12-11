@@ -1,5 +1,9 @@
 # Personal scheduled tasks
 
+For terminal chats, multiple explicitly selected accounts and repository tasks
+that need GitHub/filesystem tools, see [personal workspaces](personal-workspace.md).
+The proposal-based agent below handles text and public-web research separately.
+
 Personal ChatGPT subscriptions run in a private agent under your normal macOS or
 Linux login. The shared Sluicework server prepares proposals and receives signed
 status reports. It never receives subscription tokens or sends execution commands.

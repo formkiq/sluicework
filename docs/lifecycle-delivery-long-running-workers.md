@@ -32,7 +32,7 @@ There is no refresh endpoint, refresh token or rotating worker permission. A
 successful preflight grant is saved in private fleet state before registration
 and reused verbatim through duplicate ticks, uncertain launch recovery and
 process restarts. The binding covers allocation/backend, image ID/version,
-native runtime version, profile and original absolute expiry. An uploader restart
+native runtime/lifecycle version, profile and original absolute expiry. An uploader restart
 revalidates that context and reads the same expiry; it cannot start another job.
 An expired grant fails delivery rather than extending the job or minting credentials.
 A lost STS response or failed state save may require another preflight call, but
@@ -84,14 +84,14 @@ authoritative; explicit cancellation and the one-replacement limit are unchanged
 
 ## Runtime and persisted-state compatibility
 
-- Native runners use the versioned v2 bootstrap/uploader for this mode. The
+- Native runners use the versioned `native-lifecycle-v5` runtime for this mode. The
   ordinary approved image is reused; native assets are shipped in user data.
 - Docker shell requires a fresh `ubuntu24.04-docker29.10.1-v11` image.
 - Actions containers require a separately rebuilt
   `ubuntu24.04-docker29.10.1-actions-v20` image.
 - Shell v10 and Actions v19 remain accepted for old allocations and existing
   non-opted-in routes. Their uploader asset and native v0/v1 renderings are
-  frozen; regression fingerprints are derived from the exact PR #21 base.
+  frozen; earlier shell v9 / Actions v18 and native lifecycle v1/v2/v3/v4 also retain their assets. Regression fingerprints are derived from the exact PR #21 base.
   An old image cannot enable the new credential mode. Never retag it as v11/v20.
 - The default credential mode remains legacy AssumeRole, including its 55-minute
   delivery restriction. Omitting delivery configuration changes nothing.
@@ -100,7 +100,7 @@ authoritative; explicit cancellation and the one-replacement limit are unchanged
   allocations after qualification. Active allocations keep their saved mode,
   grant, image and deadline even if current administrative settings change.
 - A fleet-store schema migration is unnecessary: additions are optional private
-  fields. Older binaries do not understand v2 grants/runtime; drain v2 work
+  fields. Older binaries do not understand v2 grants or native lifecycle v5; drain full-lifetime work
   before rolling back. Keep the legacy assets and IAM role through that drain.
   Do not edit active records to replace grants, extend expiry or force a retry.
 
@@ -128,7 +128,7 @@ repository, log destination, images and cost/time limits before the following:
    and prove listener, workflow, job container and action container identities
    cannot read its config. Confirm metadata remains inaccessible.
 3. Exercise short/expired credentials, denied delivery, cancellation and a
-   dispatcher/uploader restart. Unknown delivery or OOM status must authorize
+   dispatcher/uploader restart. Unknown delivery or OOM status alone must authorize
    zero replacements; records and cleanup must not wait for network recovery.
 4. Produce trusted runner-loss evidence, verify exactly one authorized fresh
    replacement across duplicate ticks/restart, and separately retain ordinary

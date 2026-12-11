@@ -39,6 +39,8 @@ type Config struct {
 type Client struct {
 	accountMu        sync.Mutex
 	account          *Account
+	statusTokenMu    sync.Mutex
+	statusTokens     map[string]cachedManagementToken
 	managementMu     sync.Mutex
 	managementTokens map[string]cachedManagementToken
 	config           Config
@@ -127,13 +129,13 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return requestFailure(method, path, 0, "request encoding failed", err)
 		}
 		payload = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, payload)
 	if err != nil {
-		return err
+		return requestFailure(method, path, 0, "request creation failed", err)
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -144,14 +146,17 @@ func (c *Client) request(ctx context.Context, method, path, token string, body, 
 	req.Header.Set("User-Agent", "Sluicework")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return errors.New("GitHub request failed")
+		return requestFailure(method, path, 0, "request failed", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return responseError(resp)
+		err := responseError(resp)
+		return requestFailure(method, path, resp.StatusCode, err.Error(), err)
 	}
 	if out != nil {
-		return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out); err != nil {
+			return requestFailure(method, path, resp.StatusCode, "response decoding failed", err)
+		}
 	}
 	return nil
 }

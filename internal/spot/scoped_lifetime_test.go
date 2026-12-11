@@ -38,7 +38,7 @@ func scopedController(t *testing.T) (*Controller, *memoryStore, *lifetimeCloud, 
 func TestLongLifecycleGrantIsPersistedOnceAcrossDuplicateEnsureAndRestart(t *testing.T) {
 	c, store, cloud, _, now := scopedController(t)
 	cloud.uncertain = true
-	j := x64Job("long-private", "org/one")
+	j := scopedTestJob("long-private", "org/one")
 	j.Policy.Profile = "x64-memory"
 	j.Policy.RuntimeMinutes = 180
 	if _, _, err := c.Ensure(context.Background(), j); !errors.Is(err, ErrUncertain) {
@@ -46,7 +46,7 @@ func TestLongLifecycleGrantIsPersistedOnceAcrossDuplicateEnsureAndRestart(t *tes
 	}
 	state, _ := store.Load(context.Background())
 	original := state.Allocations[j.ID]
-	if original.Spec.NativeRuntimeVersion != 2 || !original.Spec.Expires.Equal(original.Created.Add(180*time.Minute)) || !original.Spec.HookGrant.Valid(original.Spec) {
+	if original.Spec.NativeLifecycleVersion != NativeScopedLifecycleVersion || !original.Spec.Expires.Equal(original.Created.Add(180*time.Minute)) || !original.Spec.HookGrant.Valid(original.Spec) {
 		t.Fatal("long allocation bounds were changed")
 	}
 	first, _ := json.Marshal(cloud.calls[0])
@@ -93,7 +93,7 @@ func TestLongLifecycleGrantIsPersistedOnceAcrossDuplicateEnsureAndRestart(t *tes
 func TestInsufficientLifetimeCannotReachRegistrationOrEC2(t *testing.T) {
 	c, store, cloud, runners, now := scopedController(t)
 	cloud.deny = true
-	j := x64Job("preflight", "org/one")
+	j := scopedTestJob("preflight", "org/one")
 	j.Policy.RuntimeMinutes = 180
 	for i := 0; i < 2; i++ {
 		if _, _, err := c.Ensure(context.Background(), j); !errors.Is(err, ErrUnavailable) {
@@ -118,7 +118,7 @@ func TestInsufficientLifetimeCannotReachRegistrationOrEC2(t *testing.T) {
 func TestLegacyAndNewDeliveryImageCompatibility(t *testing.T) {
 	c, store, cloud, runners, _ := scopedController(t)
 	c.Infrastructure.ContainerImage = &Image{ID: "ami-00000000000000004", OwnerID: c.Infrastructure.AccountID, RootDeviceName: "/dev/sda1", Version: LegacyContainerImageVersion}
-	j := x64Job("legacy-image", "org/one")
+	j := scopedTestJob("legacy-image", "org/one")
 	j.Policy.Profile = ContainerProfile
 	j.Policy.RuntimeMinutes = 180
 	j.Capability = DockerCapability
@@ -133,6 +133,7 @@ func TestLegacyAndNewDeliveryImageCompatibility(t *testing.T) {
 	c.Infrastructure.HookDiagnosticsDelivery = nil
 	c.Infrastructure.WorkerLifecycleDelivery = false
 	j.Policy.RuntimeMinutes = 90
+	j.WorkerEvidence = false
 	if _, _, err := c.Ensure(context.Background(), j); err != nil {
 		t.Fatal("unchanged non-opted-in legacy route broke", err)
 	}
@@ -141,3 +142,5 @@ func TestLegacyAndNewDeliveryImageCompatibility(t *testing.T) {
 		t.Fatal("old image was silently retagged")
 	}
 }
+
+func scopedTestJob(id, repo string) Job { j := x64Job(id, repo); j.WorkerEvidence = true; return j }
