@@ -50,3 +50,32 @@ func TestNativeLifecycleGrantIsOptInAndUsesVersionedBootstrap(t *testing.T) {
 		t.Fatal("native private evidence setup changed its image or grant boundary")
 	}
 }
+
+func TestAcceptedWorkerEvidenceSurvivesDisablingNewAdmission(t *testing.T) {
+	c, store, cloud, _, _ := fixture(t)
+	enableX64(c)
+	c.Cloud = &grantCloud{fakeCloud: cloud}
+	c.Infrastructure.WorkerLifecycleDelivery = true
+	c.Infrastructure.HookDiagnosticsDelivery = &HookDeliveryConfig{RoleARN: "arn:aws:iam::123456789012:role/example-hook-writer", LogGroupARN: "arn:aws:logs:eu-central-1:123456789012:log-group:/example/private"}
+	j := x64Job("accepted-evidence", "org/one")
+	j.WorkerEvidence = true
+	j.Policy.RuntimeMinutes = 30
+	if _, _, err := c.Ensure(context.Background(), j); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := store.Load(context.Background())
+	original := before.Allocations[j.ID].Spec
+	c.Infrastructure.WorkerLifecycleDelivery = false
+	c.Infrastructure.HookDiagnosticsDelivery = nil
+	if _, _, err := c.Ensure(context.Background(), j); err != nil {
+		t.Fatal("accepted allocation stopped reconciling", err)
+	}
+	after, _ := store.Load(context.Background())
+	if after.Allocations[j.ID].Spec.Job != original.Job || !after.Allocations[j.ID].Spec.Expires.Equal(original.Expires) {
+		t.Fatal("accepted identity changed")
+	}
+	j.ID = "new-evidence"
+	if _, _, err := c.Ensure(context.Background(), j); err == nil {
+		t.Fatal("disabled new evidence route was admitted")
+	}
+}
