@@ -17,8 +17,8 @@ def main():
     parser.add_argument('--qualification', action='store_true')
     args = parser.parse_args()
     bundle = json.loads(Path(args.bundle).read_bytes())
-    version = 'native-qualification-v1' if args.qualification else VERSION
-    names = {'v1.py'} if args.qualification else NAMES
+    version = 'native-qualification-v2' if args.qualification else VERSION
+    names = {'v2.py'} if args.qualification else NAMES
     if set(bundle) != {'version', 'assets'} or bundle['version'] != version or not isinstance(bundle['assets'], dict) or set(bundle['assets']) != names:
         raise ValueError('Unexpected public native runtime bundle')
     if any(not isinstance(v, str) or len(v.encode()) > 65536 for v in bundle['assets'].values()):

@@ -37,7 +37,7 @@ func TestPrivateRunnerLossDecisionExplainsVetoesWithoutChangingPolicy(t *testing
 				want, exit = "oom_veto", "oom"
 			case "cancelled":
 				o.Conclusion = "cancelled"
-				want, exit = "explicit_cancellation", "not_read"
+				want, exit = "cancellation", "not_read"
 			case "unavailable":
 				f.err = errors.New("synthetic-provider-private-response")
 				want, exit = "exit_evidence_unavailable", "unavailable"
@@ -60,7 +60,7 @@ func TestPrivateRunnerLossDecisionExplainsVetoesWithoutChangingPolicy(t *testing
 			if strings.Contains(string(raw), "synthetic-provider") || strings.Contains(string(raw), "Client.UserInitiatedShutdown") || strings.Contains(string(raw), r.Repository) {
 				t.Fatal("decision exposed raw context")
 			}
-			if kind == "reported-experiment" && f.reads != 0 {
+			if (kind == "reported-experiment" || kind == "cancelled") && f.reads != 0 {
 				t.Fatal("diagnostics added an unnecessary evidence query despite an existing failure veto")
 			}
 			if kind == "retry" {

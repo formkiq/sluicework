@@ -17,6 +17,6 @@ python3 "$source_root/infrastructure/spot-native-image/install-runtime.py" --bun
 if [[ $# -eq 2 ]]; then
   "$1" native-image-assets --qualification > "$bundle"
   python3 "$source_root/infrastructure/spot-native-image/install-runtime.py" --qualification --bundle "$bundle"
-  printf 'Installed native-qualification-v1; add its separate qualification-version AMI tag only to this disposable trial image.\n'
+  printf 'Installed native-qualification-v2; add its separate qualification-version AMI tag only to this disposable trial image.\n'
 fi
 printf 'Prepared native lifecycle v6 assets; register a fresh private, version-tagged AMI and qualify it before use.\n'

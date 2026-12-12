@@ -1,6 +1,8 @@
 # Native listener-loss qualification
 
-Status: **default off; live recovery gate closed**. This fixture needs separate
+Status: **default off; broader release gate closed**. Native v1 listener recovery
+was [reported qualified at the reviewed revision](native-recovery-qualification.md).
+The new v2 probe/helper image still needs live qualification. This fixture needs separate
 approval for an isolated, disposable, private test repository/fleet and bounded
 cost/time limits. It deploys nothing and changes no production route, IAM policy
 or retry rule. FIS remains nonqualifying: a generic client shutdown, experiment
@@ -9,7 +11,7 @@ status, exit 143 or signal alone does not establish trusted runner loss.
 ## Bind one synthetic request
 
 Use the matching reviewed dispatcher and a **fresh qualification image** built
-with its native v6 assets and separate `native-qualification-v1` helper:
+with its native v6 assets and separate `native-qualification-v2` helper:
 
 ```sh
 sudo /bin/bash infrastructure/spot-native-image/bake.sh /absolute/path/to/sluicework --qualification
@@ -18,7 +20,7 @@ sudo /bin/bash infrastructure/spot-native-image/bake.sh /absolute/path/to/sluice
 The public `native-image-assets --qualification` export is a separate one-file
 bundle installed root-only outside the frozen six-file native v6 runtime. Keep
 `sluicework:image-version=ubuntu24.04-native-lifecycle-v6` and additionally tag
-this new AMI `sluicework:qualification-version=native-qualification-v1`. Record
+this new AMI `sluicework:qualification-version=native-qualification-v2`. Record
 the immutable AMI and both asset hashes privately. Do not retag an older image;
 the dispatcher requires the extra tag before launch and verifies the helper's
 root ownership, mode, regular-file identity and exact hash before starting it.
@@ -29,14 +31,17 @@ existing `runnerLossRetry` policy. Use one repository and one build-only
 coordinator in a separate dispatcher/backend/store, with one slot. Leave all
 publication/deployment credentials and targets out of this trial.
 
-Pause the isolated dispatcher before issuing the App coordinator request. Inspect
+Publish a fresh heartbeat with an isolated dispatcher tick, then pause scheduled
+admission before issuing the App coordinator request. The coordinator still
+requires the existing fresh heartbeat; do not bypass readiness if the six-minute
+consumer window expires. Inspect
 its authenticated request artifact to identify the exact request UUID, parent run
 and immutable source/workflow revisions. In **private trusted configuration**,
 add `execution.nativeQualification` only to that coordinator, for example:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "mode": "listener_loss",
   "requestId": "11111111-1111-4111-8111-111111111111",
   "parentRunId": 41,
@@ -56,7 +61,7 @@ the fixture into existing accepted requests or edit durable queue records.
 
 The dispatcher snapshots the controls with the request. Their digest joins the
 allocation/client-token identity and allocation-scoped delivery grant. Only the
-original attempt starts the root-only `native-qualification-v1` helper;
+original attempt starts the root-only `native-qualification-v2` helper;
 the durable replacement decision removes it from the replacement job. The
 normal runtime assets, supervisor, deadlines and non-opted-in bootstrap bytes
 are unchanged. User data carries only the helper's reviewed hash and launch
@@ -65,6 +70,10 @@ revision and fresh qualification AMI must match the dispatcher.
 Keep the matching dispatcher until these allocations drain; older binaries do
 not understand the fixture controls. Do not roll back or rewrite active records
 to change a deadline, grant, helper version or armed state.
+Already accepted v1 controls retain the exact v1 allocation token, bootstrap,
+helper and version tag. Keep their original AMIs through drain. The new export
+and installer produce v2 only; use control `version: 2` and a freshly baked v2
+qualification image together. Do not relabel a v1 image or alter an active record.
 
 ## Worker fixture and evidence
 
@@ -84,6 +93,16 @@ Keep the ordinary compilation, artifact upload and hosted completion verificatio
 after it. The helper creates a fixed marker under the reviewed native
 `RUNNER_TEMP` and holds for three minutes. It exposes no credentials or controls.
 The replacement runs the same workflow normally, without fault injection.
+
+Give the GitHub job enough time to reconcile a disconnected listener. The
+reported trial's 10-minute job timeout produced a timeout annotation and a
+cancelled run, correctly vetoing replacement despite trusted listener-loss
+evidence. Its repeat used `timeout-minutes: 90` within the unchanged 120-minute
+allocation; GitHub reconciled the disconnected run after roughly nine minutes
+and recovery passed. Set a reviewed timeout with room for reconciliation and
+the representative build; do not shorten the allocation, extend its deadline
+or infer user intent from cancellation. **Every cancellation still vetoes this
+listener-loss retry**, whether user initiated, timed out or unexplained.
 
 The root overlay validates the scoped allocation identity and accepts only a
 regular, singly linked, runner-owned marker with the selected attempt and
@@ -108,11 +127,14 @@ relax a veto, or edit a result to force qualification.
 
 Private decision logs distinguish `confirmed_job_failure`,
 `unsupported_provider_evidence`, `missing_exit_evidence`, `oom_veto`,
-`oom_unknown`, `exit_evidence_unavailable`, `explicit_cancellation`,
+`oom_unknown`, `exit_evidence_unavailable`, `cancellation`,
 `retry_exhausted`, `reconciliation_expired` and `retry_scheduled`. Separate fixed
 provider and exit categories explain overlapping evidence without raw provider
 responses or workflow output. Logs are bounded/best-effort and cannot grant a
 retry or replace durable attempt history.
+The neutral `cancellation` reason identifies a GitHub conclusion, not its actor.
+Historical `explicit_cancellation` records are retained and are not proof of
+user intent. No retry-eligibility or conclusion handling changes with this label.
 
 ## Prove one replacement and artifact
 
@@ -139,17 +161,40 @@ exact bindings. It never stops a listener. Add a reviewed, bounded pause before
 the marker step (within the helper's ten-minute limit) to allow the operator to
 apply only an explicitly approved, temporary **exact-stream** deny to the actual
 scoped session's principal before the marker is written. Scope/propagation must
-be established by a real upload response, not IAM policy simulation. In scoped
-mode, GetScopedCredentials preserves the dispatcher session identity; denying
+be established by a real upload response, not IAM policy simulation. First retain
+that allocation's `armed` record in the private stream as a baseline successful
+write, and identify its actual scoped issuer session privately. Apply the
+approved exact-stream deny only during the pause, then allow the marker step.
+In scoped
+mode, [GetScopedCredentials preserves the dispatcher session identity](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_credentials_temp_control-access_getscopedcredentials.html); denying
 an unused legacy AssumeRole writer does not test that upload path. This is a
 possible distinction to investigate, not a diagnosis of the reported trial.
 
-The root helper probes one fixed-schema PutLogEvents event with a half-second
-transport timeout. Only HTTP 403 with an allowlisted AccessDenied code yields
-`delivery_denied`; expired credentials, network errors, malformed responses and
-HTTP 200 partial rejection remain nonpassing, with a bounded HTTP status. It
-writes only
-allocation ID, timestamp, fixed status and bounded HTTP status to root-owned
+The v2 root helper probes one fixed-schema PutLogEvents event with a half-second
+transport timeout. Only a received HTTP 400 or 403 with the exact allowlisted
+`AccessDenied` or `AccessDeniedException` service code yields `delivery_denied`.
+Neither HTTP status alone, policy simulation nor later replay success qualifies
+denial. The received numeric status (100–599) survives response-read failures;
+zero means no valid HTTP status was observed. Unknown responses remain nonpassing.
+
+V2 records add `probeReason` and `serviceCode` to the existing allocation ID,
+timestamp, status and HTTP status fields:
+
+| Probe reason | Interpretation |
+| --- | --- |
+| `access_denied`, `expired_credentials` | Confirmed allowlisted service error; expiry does not qualify denial |
+| `timeout`, `transport_error` | Call or body-read failure; any already received HTTP status is retained |
+| `malformed_response` | Invalid/oversized JSON, duplicate/conflicting codes or invalid acknowledgment |
+| `unexpected_http_status`, `service_error` | Non-success response, with only an allowlisted code or `unknown`/`none` |
+| `partial_rejection` | HTTP 200 rejected the probe event; not an acknowledgment |
+| `accepted` | HTTP 200 fully accepted the probe; not a denial |
+| `unexpected_error` | An unclassified local failure; never evidence of denial |
+
+Non-probe records use `not_probed`. Error namespaces and arbitrary code text are
+discarded. Only reviewed literal service-code names leave the process. Standard
+CloudWatch errors can use HTTP 400, and HTTP 200 can partially reject events;
+see [PutLogEvents](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html).
+The bounded v2 record is written to root-owned
 `/run/sluicework-spot/native-qualification.jsonl`, then attempts the same private
 stream. It never exports headers, bodies, credentials, command output or inputs.
 No deny is created or removed by Sluicework.
@@ -158,7 +203,7 @@ A denied stream cannot acknowledge its own denial report. Retrieve the bounded
 VM-local status using a separately approved root diagnostic channel **while the
 VM is alive**, or restore the exact-stream policy within its bounded 30-second
 status replay and verify the original observation in the private stream. Replay
-preserves the original timestamp/result; it never reruns the denial probe or
+preserves the original timestamp, HTTP status, reason and code; it never reruns the denial probe or
 claims acceptance of a previously rejected event. It stops when the supervisor
 exits or either original deadline is reached, and teardown never waits for it.
 This probe adds no SSH, instance role, public endpoint or
@@ -166,3 +211,12 @@ automatic console export. Without retained actual-response evidence, the denial
 trial remains unqualified. Independently verify the authenticated GitHub result,
 original shutdown deadline, runner removal and slot release. Restore the exact
 policy in all cases; never grant the workflow access to the private status file.
+
+Count denial as qualified only after retaining a complete v2 record for the same
+allocation with `status: delivery_denied`, `probeReason: access_denied`, HTTP
+400/403 and the allowlisted code. The reported v1 `delivery_unavailable`/zero
+response remains inconclusive, even though replay succeeded after a policy ended.
+Record the actual scoped principal privately, prove the deny covered that
+allocation stream at observation time, then restore the approved policy in all
+cases. Verify successful artifact authentication and timely registration, VM,
+volume and slot cleanup independently of whether upload was denied.

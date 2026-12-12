@@ -20,11 +20,15 @@ func qualificationRequest(n time.Time) Request {
 }
 
 func TestNativeQualificationAdmissionRequiresExactBuildAndBoundedControls(t *testing.T) {
-	for _, kind := range []string{"valid", "request", "parent", "source", "workflow", "pr", "event", "deployment", "expired", "unbounded", "delay", "profile", "retry", "mode"} {
+	for _, kind := range []string{"valid", "valid-v2", "version", "request", "parent", "source", "workflow", "pr", "event", "deployment", "expired", "unbounded", "delay", "profile", "retry", "mode"} {
 		t.Run(kind, func(t *testing.T) {
 			r := qualificationRequest(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC))
 			q := r.Policy.Execution.NativeQualification
 			switch kind {
+			case "valid-v2":
+				q.Version = 2
+			case "version":
+				q.Version = 3
 			case "request":
 				q.RequestID = "22222222-2222-4222-8222-222222222222"
 			case "parent":
@@ -53,7 +57,7 @@ func TestNativeQualificationAdmissionRequiresExactBuildAndBoundedControls(t *tes
 				q.Mode = "arbitrary_command"
 			}
 			err := snapshotExecution(&r)
-			if (err == nil) != (kind == "valid") {
+			if (err == nil) != (kind == "valid" || kind == "valid-v2") {
 				t.Fatal("incorrect qualification admission", kind, err)
 			}
 			if kind == "valid" {

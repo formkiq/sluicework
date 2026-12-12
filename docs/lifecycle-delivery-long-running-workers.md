@@ -156,11 +156,21 @@ Redeploying the identical dispatcher during startup establishes startup
 continuity only. A simulated writer-role deny was followed by successful records;
 the cause is unresolved, so actual denied delivery is not qualified.
 
-One authorized runner-loss replacement and its authenticated artifact, restart
-during retry, uploader restart, actual denied delivery, short credentials and
-kernel OOM remain unqualified. Earlier Docker results apply to their earlier
-revision only. Mock and controlled-clock tests do not establish these live
-outcomes. The default-off [native listener-loss fixture](native-retry-qualification.md)
+At `5593a5ffb8ad610d832422c03b1315ef082d4b7f`, native listener-loss recovery
+was [reported qualified](native-recovery-qualification.md): exactly one fresh
+Spot replacement, immutable revisions, a fixed placement deadline through
+dispatcher restart during retirement, selected-artifact execution and complete
+cleanup. A separate short-timeout cancellation correctly vetoed retry. The
+denial probe remained inconclusive; its zero-status observation cannot establish
+the original response. The full bake wrapper was not tested.
+
+Uploader restart, actual denied delivery, short credentials and kernel OOM remain
+unqualified, as do restart phases and provider-reclaim scenarios not exercised.
+Earlier native long-duration and Docker results apply to their earlier revisions
+only. The v2 qualification helper requires a fresh image and its own live check;
+accepted v1 allocations keep their exact helper and bootstrap. Mock and
+controlled-clock tests do not establish these live outcomes. The default-off
+[native listener-loss fixture](native-retry-qualification.md)
 provides a reproducible, tightly bound qualification method without broadening
 eligibility or treating FIS, client shutdown or exit 143 as trusted loss.
 

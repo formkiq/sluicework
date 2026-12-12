@@ -157,7 +157,7 @@ func (c *EC2Cloud) Launch(ctx context.Context, s spot.LaunchSpec) (string, error
 	}
 	qualificationVersion := ""
 	if s.Job.NativeQualification != nil {
-		qualificationVersion = spot.NativeQualificationVersion
+		qualificationVersion = spot.QualificationVersion(s.Job.NativeQualification.Version)
 	}
 	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName, s.Job.ExecutionPlatform(), s.ImageOwnerID, s.ImageVersion, qualificationVersion); e != nil {
 		return "", spot.RejectLaunch("image_validation")

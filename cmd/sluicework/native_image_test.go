@@ -37,7 +37,7 @@ func TestNativeQualificationExportIsSeparateAndHasNoDeploymentInputs(t *testing.
 		Version string            `json:"version"`
 		Assets  map[string]string `json:"assets"`
 	}
-	if err := json.Unmarshal(out.Bytes(), &bundle); err != nil || bundle.Version != spot.NativeQualificationVersion || len(bundle.Assets) != 1 || bundle.Assets["v1.py"] == "" {
+	if err := json.Unmarshal(out.Bytes(), &bundle); err != nil || bundle.Version != spot.NativeQualificationVersion || len(bundle.Assets) != 1 || bundle.Assets["v2.py"] == "" {
 		t.Fatal("invalid independent qualification export", err)
 	}
 	if err := execute(context.Background(), []string{"native-image-assets", "--qualification", "--config", "private.json"}, nil, &out); err == nil {

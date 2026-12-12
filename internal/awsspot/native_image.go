@@ -17,8 +17,18 @@ import (
 //go:embed native-qualification-v1.py
 var nativeQualificationV1 string
 
+//go:embed native-qualification-v2.py
+var nativeQualificationV2 string
+
+func nativeQualificationAsset(version int) (string, string) {
+	if version == 1 {
+		return "v1.py", nativeQualificationV1
+	}
+	return "v2.py", nativeQualificationV2
+}
+
 func NativeQualificationAssets() map[string]any {
-	return map[string]any{"version": spot.NativeQualificationVersion, "assets": map[string]string{"v1.py": nativeQualificationV1}}
+	return map[string]any{"version": spot.NativeQualificationVersion, "assets": map[string]string{"v2.py": nativeQualificationV2}}
 }
 
 // NativeImageAssets exports only reviewed public code, never allocation state.
@@ -56,8 +66,9 @@ func renderNativeImageBootstrap(s spot.LaunchSpec, config []byte) (string, error
 		if strings.Count(script, command) != 1 {
 			return "", errors.New("native qualification launch contract unavailable")
 		}
-		const target = "/usr/local/libexec/sluicework-native-qualification/v1.py"
-		install := nativeQualificationVerification()
+		name, _ := nativeQualificationAsset(s.Job.NativeQualification.Version)
+		target := "/usr/local/libexec/sluicework-native-qualification/" + name
+		install := nativeQualificationVerification(s.Job.NativeQualification.Version)
 		boundary := "cat > /usr/local/libexec/sluicework-spot-run <<'SH'\n"
 		if strings.Count(script, boundary) != 1 {
 			return "", errors.New("native qualification install contract unavailable")
@@ -77,14 +88,15 @@ func renderNativeImageBootstrap(s spot.LaunchSpec, config []byte) (string, error
 	return packed, nil
 }
 
-func nativeQualificationVerification() string {
+func nativeQualificationVerification(version int) string {
+	name, source := nativeQualificationAsset(version)
 	return fmt.Sprintf(`python3 - <<'PY'
 import hashlib,stat
 from pathlib import Path
 p=Path('%s'); d=p.parent.lstat(); m=p.lstat()
 if not stat.S_ISDIR(d.st_mode) or d.st_uid or stat.S_IMODE(d.st_mode)!=0o700 or not stat.S_ISREG(m.st_mode) or m.st_uid or m.st_nlink!=1 or stat.S_IMODE(m.st_mode)!=0o500 or hashlib.sha256(p.read_bytes()).hexdigest()!='%x':raise SystemExit('Native qualification asset differs from reviewed version')
 PY
-`, "/usr/local/libexec/sluicework-native-qualification/v1.py", sha256.Sum256([]byte(nativeQualificationV1)))
+`, "/usr/local/libexec/sluicework-native-qualification/"+name, sha256.Sum256([]byte(source)))
 }
 
 const nativeImageVerification = `python3 - <<'PY'

@@ -3,9 +3,11 @@ package awsspot
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"math/rand"
@@ -20,10 +22,14 @@ import (
 )
 
 func qualifiedNativeSpec(t *testing.T) spot.LaunchSpec {
+	return qualifiedNativeVersion(t, 2)
+}
+
+func qualifiedNativeVersion(t *testing.T, version int) spot.LaunchSpec {
 	s := nativeScopedEntropySpec(t)
 	s.Job.ID = "11111111-1111-4111-8111-111111111111"
 	s.Job.WorkerEvidence = true
-	s.Job.NativeQualification = &spot.NativeQualification{Version: 1, Mode: "listener_loss", RequestID: s.Job.ID, ParentRunID: 41, SourceSHA: s.Job.SourceSHA, WorkflowSHA: s.Job.WorkflowSHA, Until: s.Expires.Add(-time.Hour).Truncate(time.Second), AfterReadySeconds: 10}
+	s.Job.NativeQualification = &spot.NativeQualification{Version: version, Mode: "listener_loss", RequestID: s.Job.ID, ParentRunID: 41, SourceSHA: s.Job.SourceSHA, WorkflowSHA: s.Job.WorkflowSHA, Until: s.Expires.Add(-time.Hour).Truncate(time.Second), AfterReadySeconds: 10}
 	s.ClientToken = spot.AllocationToken(s.BackendID, s.Job)
 	s.Name, s.Label = "sluicework-spot-"+s.ClientToken[:24], "sluicework-spot-"+s.ClientToken[:24]
 	s.HookGrant.AllocationID = s.ClientToken
@@ -33,13 +39,20 @@ func qualifiedNativeSpec(t *testing.T) spot.LaunchSpec {
 }
 
 func TestNativeQualificationOverlayIsBoundedAndSeparateFromFrozenRuntime(t *testing.T) {
-	s := qualifiedNativeSpec(t)
+	for _, version := range []int{1, 2} {
+		t.Run(fmt.Sprintf("v%d", version), func(t *testing.T) { testNativeQualificationVersion(t, version) })
+	}
+}
+
+func testNativeQualificationVersion(t *testing.T, version int) {
+	s := qualifiedNativeVersion(t, version)
 	script, err := RenderBootstrap(s)
 	if err != nil || len(script) > 16384 {
 		t.Fatal("qualified bootstrap does not fit", len(script), err)
 	}
 	text := unpackNativeBootstrap(t, script)
-	if strings.Contains(text, nativeQualificationV1) || !strings.Contains(text, "/usr/local/libexec/sluicework-native-qualification/v1.py") || !strings.Contains(text, "Native qualification asset differs from reviewed version") || !strings.Contains(text, "\nexec /usr/bin/python3 /usr/local/libexec/sluicework-native/supervise.py") {
+	name, source := nativeQualificationAsset(version)
+	if strings.Contains(text, source) || !strings.Contains(text, "/usr/local/libexec/sluicework-native-qualification/"+name) || !strings.Contains(text, "Native qualification asset differs from reviewed version") || !strings.Contains(text, "\nexec /usr/bin/python3 /usr/local/libexec/sluicework-native/supervise.py") {
 		t.Fatal("fixture changed supervisor or helper isolation")
 	}
 	plain, err := RenderBootstrap(nativeScopedEntropySpec(t))
@@ -53,7 +66,7 @@ func TestNativeQualificationOverlayIsBoundedAndSeparateFromFrozenRuntime(t *test
 		func(s *spot.LaunchSpec) { s.NativeLifecycleVersion = spot.LegacyNativeScopedLifecycleVersion },
 		func(s *spot.LaunchSpec) { s.HookDelivery = nil },
 	} {
-		changed := qualifiedNativeSpec(t)
+		changed := qualifiedNativeVersion(t, version)
 		mutate(&changed)
 		if _, err := RenderBootstrap(changed); err == nil {
 			t.Fatal("mutated fixture identity accepted", i)
@@ -61,7 +74,7 @@ func TestNativeQualificationOverlayIsBoundedAndSeparateFromFrozenRuntime(t *test
 	}
 	config := strings.SplitN(strings.SplitN(text, "<<'SLUICEWORK_PRIVATE_CONFIG'\n", 2)[1], "\nSLUICEWORK_PRIVATE_CONFIG", 2)[0]
 	bundle, _ := NativeImageAssets()
-	payload, _ := json.Marshal(map[string]any{"bundle": bundle, "config": json.RawMessage(config), "qualificationVerification": nativeQualificationVerification()})
+	payload, _ := json.Marshal(map[string]any{"bundle": bundle, "config": json.RawMessage(config), "qualificationVerification": nativeQualificationVerification(version), "qualificationVersion": version})
 	cmd := exec.Command("python3", "-B", "testdata/native-qualification.py")
 	cmd.Stdin = bytes.NewReader(payload)
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -81,6 +94,17 @@ func TestNativeQualificationMaximumBootstrapFitsWithoutChangingImage(t *testing.
 	script, err := RenderBootstrap(s)
 	if err != nil || len(script) > 16384 {
 		t.Fatal("maximum qualification payload exceeds EC2", len(script), err)
+	}
+}
+
+func TestNativeV1QualificationBootstrapStaysByteIdentical(t *testing.T) {
+	script, err := RenderBootstrap(qualifiedNativeVersion(t, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Computed from this synthetic spec at the live-qualified 5593a5f renderer.
+	if got := fmt.Sprintf("%x", sha256.Sum256([]byte(script))); got != "97568e0a06fde4d5e571a9b7ae53f2512ee281e9ebfb67c0d23ec47b9e7dfc6c" {
+		t.Fatal("accepted v1 qualification bootstrap changed", got)
 	}
 }
 
@@ -114,13 +138,13 @@ func TestQualificationImageRequiresSeparateVersionAndRootOnlyAsset(t *testing.T)
 	if raw, err := cmd.CombinedOutput(); err != nil {
 		t.Fatal("qualification installer", err, string(raw))
 	}
-	asset := filepath.Join(output, "v1.py")
+	asset := filepath.Join(output, "v2.py")
 	info, err := os.Stat(asset)
 	if err != nil || info.Mode().Perm() != 0500 {
 		t.Fatal("qualification helper mode differs", err)
 	}
 	text, err := os.ReadFile(asset)
-	if err != nil || string(text) != nativeQualificationV1 {
+	if err != nil || string(text) != nativeQualificationV2 {
 		t.Fatal("qualification helper differs from dispatcher", err)
 	}
 	if err := exec.Command("python3", "../../infrastructure/spot-native-image/install-runtime.py", "--qualification", "--bundle", input, "--output", output).Run(); err == nil {

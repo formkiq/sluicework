@@ -10,7 +10,17 @@ import (
 	"time"
 )
 
-const NativeQualificationVersion = "native-qualification-v1"
+const NativeQualificationVersion = "native-qualification-v2"
+
+func QualificationVersion(version int) string {
+	if version == 1 {
+		return "native-qualification-v1"
+	}
+	if version == 2 {
+		return NativeQualificationVersion
+	}
+	return ""
+}
 
 // NativeQualification is a default-off, administrator-only fault fixture, not
 // evidence that authorizes retry. Never populate it from workflow inputs.
@@ -26,7 +36,7 @@ type NativeQualification struct {
 }
 
 func (q NativeQualification) Validate() error {
-	if q.Version != 1 || (q.Mode != "listener_loss" && q.Mode != "delivery_probe") || !regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`).MatchString(q.RequestID) ||
+	if QualificationVersion(q.Version) == "" || (q.Mode != "listener_loss" && q.Mode != "delivery_probe") || !regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$`).MatchString(q.RequestID) ||
 		q.ParentRunID <= 0 || !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(q.SourceSHA) || !regexp.MustCompile(`^[a-f0-9]{40}$`).MatchString(q.WorkflowSHA) ||
 		q.Until.IsZero() || q.Until.Nanosecond() != 0 || q.AfterReadySeconds < 10 || q.AfterReadySeconds > 120 {
 		return errors.New("native qualification requires an exact request, parent, revisions, absolute deadline and 10–120 second delay")
@@ -43,7 +53,7 @@ func AllocationToken(backend string, j Job) string {
 	}
 	if j.NativeQualification != nil {
 		raw, _ := json.Marshal(j.NativeQualification)
-		identity += fmt.Sprintf(":native-qualification-v1:%x", sha256.Sum256(raw))
+		identity += fmt.Sprintf(":%s:%x", QualificationVersion(j.NativeQualification.Version), sha256.Sum256(raw))
 	}
 	digest := sha256.Sum256([]byte(identity))
 	return hex.EncodeToString(digest[:])

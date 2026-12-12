@@ -20,7 +20,7 @@ directory = tempfile.TemporaryDirectory()
 root = Path(directory.name)
 for name, value in payload['bundle']['assets'].items(): (root/name).write_text(value)
 sys.path.insert(0, str(root))
-spec = importlib.util.spec_from_file_location('qualification', Path(__file__).resolve().parents[1]/'native-qualification-v1.py')
+spec = importlib.util.spec_from_file_location('qualification', Path(__file__).resolve().parents[1]/('native-qualification-v'+str(payload['qualificationVersion'])+'.py'))
 q = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(q)
 config = payload['config']
@@ -125,10 +125,13 @@ class Qualification(unittest.TestCase):
                 def close(self): pass
             with mock.patch.object(q.http.client,'HTTPSConnection',Connection):
                 result=q.probe(q.CloudWatch(grant), dict(timestamp=1,message='synthetic'))
-            self.assertEqual(result,(expected,status if status in (200,403) else 0))
+            if payload['qualificationVersion']==1:
+                self.assertEqual(result,(expected,status if status in (200,403) else 0))
+            else:
+                self.assertEqual(result[:2],(expected,status))
             self.assertNotIn('private-provider',str(result))
         def broken(*_): raise TimeoutError('private-do-not-export')
-        self.assertEqual(q.probe(broken,{}),('delivery_unavailable',0))
+        self.assertEqual(q.probe(broken,{}),('delivery_unavailable',0) if payload['qualificationVersion']==1 else ('delivery_unavailable',0,'timeout','none'))
 
     def test_private_status_quota_and_disk_failure_never_fabricate_ack(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -140,12 +143,62 @@ class Qualification(unittest.TestCase):
                 value=real(fd)
                 return SimpleNamespace(st_uid=0,st_mode=value.st_mode,st_nlink=value.st_nlink,st_size=value.st_size)
             with mock.patch.object(q,'ROOT',root), mock.patch.object(q.os,'fstat',side_effect=root_stat):
-                self.assertTrue(q.emit(grant,lambda *_: {},'delivery_denied',403))
+                self.assertTrue(q.emit(grant,lambda *_: {},'delivery_denied',403,*(() if payload['qualificationVersion']==1 else (None,'access_denied','AccessDeniedException'))))
                 self.assertEqual(status.stat().st_size,8192,'Private status exceeded its quota')
-                self.assertFalse(q.emit(grant,lambda *_: None,'delivery_denied',403))
+                self.assertFalse(q.emit(grant,lambda *_: None,'delivery_denied',403,*(() if payload['qualificationVersion']==1 else (None,'access_denied','AccessDeniedException'))))
             with mock.patch.object(q.os,'open',side_effect=OSError('synthetic disk full')):
                 self.assertTrue(q.emit(grant,lambda *_: {},'ready'))
                 self.assertFalse(q.emit(grant,lambda *_: None,'ready'))
+
+    @unittest.skipUnless(payload['qualificationVersion']==2,'v2 diagnostics only')
+    def test_probe_classifies_responses_without_exporting_arbitrary_data(self):
+        cases = [
+            (400,b'{"__type":"AccessDeniedException","message":"do-not-export"}',None,('delivery_denied',400,'access_denied','AccessDeniedException')),
+            (403,b'{"__type":"com.amazonaws.logs#AccessDeniedException"}',None,('delivery_denied',403,'access_denied','AccessDeniedException')),
+            (400,b'{"code":"ExpiredTokenException"}',None,('delivery_expired',400,'expired_credentials','ExpiredTokenException')),
+            (400,b'{"__type":"UnrecognizedClientException"}',None,('delivery_unavailable',400,'service_error','UnrecognizedClientException')),
+            (400,b'{"__type":"InvalidParameterException"}',None,('delivery_unavailable',400,'service_error','InvalidParameterException')),
+            (503,b'{"__type":"ServiceUnavailableException"}',None,('delivery_unavailable',503,'service_error','ServiceUnavailableException')),
+            (429,b'{"__type":"ThrottlingException"}',None,('delivery_unavailable',429,'service_error','ThrottlingException')),
+            (400,b'{"__type":"PrivateUnknownCode","message":"do-not-export"}',None,('delivery_unavailable',400,'unexpected_http_status','unknown')),
+            (418,b'{}',None,('delivery_unavailable',418,'unexpected_http_status','none')),
+            (400,b'not-json',None,('delivery_unavailable',400,'malformed_response','none')),
+            (200,b'[]',None,('delivery_unavailable',200,'malformed_response','none')),
+            (403,b'{"__type":"AccessDeniedException","__type":"AccessDeniedException"}',None,('delivery_unavailable',403,'malformed_response','none')),
+            (403,b'{"__type":"AccessDeniedException","code":"ExpiredTokenException"}',None,('delivery_unavailable',403,'malformed_response','none')),
+            (403,b'{"__type":"bad namespace#AccessDeniedException"}',None,('delivery_unavailable',403,'malformed_response','none')),
+            (403,b'x'*8193,None,('delivery_unavailable',403,'malformed_response','none')),
+            (403,b'{}',TimeoutError('do-not-export'),('delivery_unavailable',403,'timeout','none')),
+            (400,b'{}',ConnectionResetError('do-not-export'),('delivery_unavailable',400,'transport_error','none')),
+            (200,b'{"rejectedLogEventsInfo":{"tooNewLogEventStartIndex":0}}',None,('delivery_unavailable',200,'partial_rejection','none')),
+            (200,b'{"rejectedLogEventsInfo":{"tooNewLogEventStartIndex":false}}',None,('delivery_unavailable',200,'malformed_response','none')),
+            (200,b'{}',None,('delivery_accepted',200,'accepted','none')),
+        ]
+        for status,body,failure,expected in cases:
+            with self.subTest(status=status,expected=expected):
+                class Response:
+                    def __init__(self): self.status=status
+                    def read(self,n):
+                        if failure: raise failure
+                        return body
+                class Connection:
+                    def __init__(self,*args,**kwargs): pass
+                    def request(self,*args,**kwargs): pass
+                    def getresponse(self): return Response()
+                    def close(self): pass
+                with mock.patch.object(q.http.client,'HTTPSConnection',Connection):
+                    value=q.probe(q.CloudWatch(grant),dict(timestamp=1,message='synthetic'))
+                self.assertEqual(value,expected)
+                record=q.record(grant,*value)
+                self.assertEqual(set(record),{'version','allocationId','at','status','httpStatus','probeReason','serviceCode'})
+                self.assertEqual(record['version'],2)
+                self.assertNotIn('do-not-export',json.dumps(record))
+                self.assertNotIn('PrivateUnknownCode',json.dumps(record))
+        for failure,reason in ((TimeoutError('do-not-export'),'timeout'),(OSError('do-not-export'),'transport_error'),(RuntimeError('do-not-export'),'unexpected_error')):
+            def broken(*_): raise failure
+            self.assertEqual(q.probe(broken,{}),('delivery_unavailable',0,reason,'none'))
+        for value in (('delivery_denied',0,'access_denied','AccessDeniedException'),('delivery_denied',400,'timeout','AccessDeniedException'),('delivery_denied',400,'access_denied','unknown'),('delivery_accepted',200,'partial_rejection','none'),('delivery_unavailable',200,'accepted','none'),('ready',0,'not_probed','unknown')):
+            with self.assertRaises(ValueError): q.record(grant,*value)
 
     def test_one_shot_fault_requires_ack_and_keeps_original_deadline(self):
         class Clock:
@@ -166,7 +219,7 @@ class Qualification(unittest.TestCase):
                         if kind=='delivery-probe-recover': return sum(v[0]=='delivery_denied' for v in records)>=3
                     return kind!='unavailable'
                 def parent(): return 1 if kind=='parent-gone' and records else 100
-                with mock.patch.object(q,'ROOT',Path(temp)), mock.patch.object(q,'time',clock), mock.patch.object(q,'process',return_value=(0,1,'start','python')), mock.patch.object(q.os,'getppid',side_effect=parent), mock.patch.object(q.pwd,'getpwnam',return_value=type('User',(),{'pw_uid':999})()), mock.patch.object(q,'ready',return_value=True), mock.patch.object(q,'emit',side_effect=emit), mock.patch.object(q,'stop_listener',return_value=True) as stop, mock.patch.object(q,'probe',return_value=('delivery_denied',403)), mock.patch.object(q.os,'pidfd_open',create=True), mock.patch.object(q.signal,'pidfd_send_signal',create=True):
+                with mock.patch.object(q,'ROOT',Path(temp)), mock.patch.object(q,'time',clock), mock.patch.object(q,'process',return_value=(0,1,'start','python')), mock.patch.object(q.os,'getppid',side_effect=parent), mock.patch.object(q.pwd,'getpwnam',return_value=type('User',(),{'pw_uid':999})()), mock.patch.object(q,'ready',return_value=True), mock.patch.object(q,'emit',side_effect=emit), mock.patch.object(q,'stop_listener',return_value=True) as stop, mock.patch.object(q,'probe',return_value=('delivery_denied',403) if payload['qualificationVersion']==1 else ('delivery_denied',403,'access_denied','AccessDeniedException')), mock.patch.object(q.os,'pidfd_open',create=True), mock.patch.object(q.signal,'pidfd_send_signal',create=True):
                     original=copy.deepcopy(cfg)
                     q.run(cfg,grant,lambda *_: {})
                     if kind=='duplicate': q.run(cfg,grant,lambda *_: {})
@@ -175,7 +228,7 @@ class Qualification(unittest.TestCase):
                     if kind.startswith('delivery-probe'):
                         retained=[row[1] for row in records if row[0]=='delivery_denied']
                         self.assertTrue(retained)
-                        self.assertTrue(all(row==(403,1000000) for row in retained),'Replay changed observed denial or timestamp')
+                        self.assertTrue(all(row==((403,1000000) if payload['qualificationVersion']==1 else (403,1000000,'access_denied','AccessDeniedException')) for row in retained),'Replay changed observed denial or timestamp')
                         if kind=='delivery-probe-recover': self.assertEqual(len(retained),3)
                         self.assertLessEqual(len(retained),61)
                     self.assertLessEqual(clock.at,120)

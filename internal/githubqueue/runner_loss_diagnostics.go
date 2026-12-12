@@ -88,7 +88,8 @@ func (e *Engine) runnerLossDiagnostic(r Request, o Observation, a spot.PublicAll
 	if reason == "" {
 		switch {
 		case o.Conclusion == "cancelled" && !r.Attempt.CancelRequested:
-			reason = "explicit_cancellation"
+			// GitHub cancellation includes timeouts; this does not identify an actor.
+			reason = "cancellation"
 		case o.FailureConfirmed:
 			reason = "confirmed_job_failure"
 		case exit == "oom":
@@ -110,7 +111,7 @@ func (e *Engine) runnerLossDiagnostic(r Request, o Observation, a spot.PublicAll
 		}
 	}
 	switch reason {
-	case "explicit_cancellation", "confirmed_job_failure", "oom_veto", "exit_evidence_unavailable", "retry_exhausted", "reconciliation_expired", "unsupported_provider_evidence", "missing_exit_evidence", "oom_unknown", "unconfirmed_runner_loss", "retry_scheduled":
+	case "cancellation", "confirmed_job_failure", "oom_veto", "exit_evidence_unavailable", "retry_exhausted", "reconciliation_expired", "unsupported_provider_evidence", "missing_exit_evidence", "oom_unknown", "unconfirmed_runner_loss", "retry_scheduled":
 	default:
 		reason = "unconfirmed_runner_loss"
 	}
