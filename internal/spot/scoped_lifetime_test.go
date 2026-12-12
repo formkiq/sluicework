@@ -29,6 +29,9 @@ func scopedController(t *testing.T) (*Controller, *memoryStore, *lifetimeCloud, 
 	t.Helper()
 	c, store, cloud, runners, now := fixture(t)
 	enableX64(c)
+	image := c.Infrastructure.Images["linux-x64"]
+	image.Version, image.OwnerID = NativeScopedImageVersion, c.Infrastructure.AccountID
+	c.Infrastructure.Images["linux-x64"] = image
 	provider := &lifetimeCloud{fakeCloud: cloud, now: c.now}
 	c.Cloud = provider
 	c.Infrastructure.WorkerLifecycleDelivery = true

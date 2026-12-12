@@ -63,7 +63,7 @@
       "Type": "String",
       "Default": "",
       "AllowedPattern": "(^$|^ami-[a-f0-9]{8,17}$)",
-      "Description": "Optional pinned Canonical Ubuntu 24.04 x86-64 EBS AMI. Blank preserves the ARM64-only permission set."
+      "Description": "Optional pinned Ubuntu 24.04 x86-64 EBS AMI. Full-lifetime native delivery requires a fresh account-owned native lifecycle v6 image and matching trusted version. Blank preserves the ARM64-only permission set."
     },
     "DockerImageId": {
       "Type": "String",

@@ -232,6 +232,9 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 				spec.HookDelivery = &config
 				if config.CredentialMode == ScopedSessionDelivery {
 					if profile.Capability == "" {
+						if image.Version != NativeScopedImageVersion || image.OwnerID != c.Infrastructure.AccountID {
+							return Allocation{}, errors.New("full-lifetime native delivery requires the reviewed account-owned runtime image")
+						}
 						spec.NativeLifecycleVersion = NativeScopedLifecycleVersion
 					}
 					if profile.Capability != "" && profile.ImageVersion != DockerImageVersion && profile.ImageVersion != ContainerImageVersion {
@@ -456,11 +459,12 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			if first && errors.Is(err, ErrLaunchRejected) {
 				a.State = "rejected"
 				a.LaunchUncertain = false
-				a.EndReason = "capacity-rejected"
+				a.EndReason = "launch-rejected"
 				if errors.Is(err, ErrNoCapacity) {
 					a.EndReason = "capacity-unavailable"
 				}
 				_ = c.update(ctx, a)
+				c.lifecycle(a, "launch_rejected", launchRejectionReason(err))
 				if errors.Is(err, ErrNoCapacity) {
 					return a.Public(), false, ErrNoCapacity
 				}

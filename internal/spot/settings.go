@@ -11,7 +11,9 @@ import (
 )
 
 const DefaultMaxConcurrent = 3
-const NativeScopedLifecycleVersion = "native-lifecycle-v5"
+const NativeScopedLifecycleVersion = "native-lifecycle-v6"
+const LegacyNativeScopedLifecycleVersion = "native-lifecycle-v5"
+const NativeScopedImageVersion = "ubuntu24.04-native-lifecycle-v6"
 const NativeWorkerLifecycleVersion = "native-lifecycle-v4"
 const NativeLifecycleVersion = "native-lifecycle-v3"
 const NativeLifecycleV1 = "native-lifecycle-v1"
@@ -64,21 +66,19 @@ func CompatibleImageVersion(profile, version string) bool {
 	case ContainerProfile:
 		return version == ContainerImageVersion || version == LegacyContainerImageVersion || version == PreviousContainerImageVersion
 	}
-	return version == ""
+	return version == "" || version == NativeScopedImageVersion
 }
 func ProfileForVersion(id, version string) (Profile, error) {
 	p, err := LookupProfile(id)
 	if err != nil || !CompatibleImageVersion(id, version) {
 		return Profile{}, errors.New("unsupported persisted runner image version")
 	}
-	if p.Capability != "" {
-		p.ImageVersion = version
-	}
+	p.ImageVersion = version
 	return p, nil
 }
 func ValidPlatform(platform string) bool { return platform == "linux-arm64" || platform == "linux-x64" }
 func validNativeLifecycleVersion(version string) bool {
-	return version == NativeScopedLifecycleVersion || version == NativeWorkerLifecycleVersion || version == NativeLifecycleVersion || version == NativeLifecycleV1 || version == NativeLifecycleV2
+	return version == NativeScopedLifecycleVersion || version == LegacyNativeScopedLifecycleVersion || version == NativeWorkerLifecycleVersion || version == NativeLifecycleVersion || version == NativeLifecycleV1 || version == NativeLifecycleV2
 }
 func (p Profile) ExecutionPlatform() string {
 	if p.Platform == "" {
@@ -184,6 +184,9 @@ func (c Infrastructure) Validate(approved []string) error {
 	for platform, image := range c.Images {
 		if !ValidPlatform(platform) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(image.ID) || (image.RootDeviceName != "/dev/sda1" && image.RootDeviceName != "/dev/xvda") || (image.OwnerID != c.AccountID && image.OwnerID != "099720109477") {
 			return errors.New("configure an approved owner, architecture and EBS root for each image")
+		}
+		if image.Version != "" && (image.Version != NativeScopedImageVersion || image.OwnerID != c.AccountID) {
+			return errors.New("native runtime image requires its reviewed version and fleet owner")
 		}
 	}
 	allowed := false

@@ -14,6 +14,8 @@ import (
 	"strings"
 )
 
+var ErrBootstrapSize = errors.New("runner bootstrap exceeds EC2 size limit")
+
 //go:embed bootstrap.sh
 var bootstrap string
 
@@ -69,14 +71,14 @@ func bootstrapUserData(script string) ([]byte, error) {
 		return data, nil
 	}
 	if len(data) > 128*1024 {
-		return nil, errors.New("runner bootstrap exceeds limits")
+		return nil, ErrBootstrapSize
 	}
 	var compressed bytes.Buffer
 	writer, _ := gzip.NewWriterLevel(&compressed, gzip.BestCompression)
 	_, _ = writer.Write(data)
 	_ = writer.Close()
 	if compressed.Len() > 16384 {
-		return nil, errors.New("runner bootstrap exceeds EC2 limits")
+		return nil, ErrBootstrapSize
 	}
 	return compressed.Bytes(), nil
 }
@@ -125,6 +127,7 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 		return "", e
 	}
 	payload := struct {
+		NativeAssets           map[string]string `json:"nativeAssets,omitempty"`
 		HookContext            map[string]any    `json:"hookContext,omitempty"`
 		HookGrant              *spot.HookGrant   `json:"hookGrant,omitempty"`
 		HookDiagnosticsConsole bool              `json:"hookDiagnosticsConsole,omitempty"`
@@ -141,6 +144,19 @@ func RenderBootstrap(s spot.LaunchSpec) (string, error) {
 	}{HookGrant: s.HookGrant, HookDiagnosticsConsole: s.HookDiagnosticsConsole, Capability: s.Profile.Capability, ImageVersion: s.ImageVersion, Platform: s.Job.ExecutionPlatform(), Job: s.Job, Label: s.Label, Package: s.Package, JIT: s.JIT, CPUs: s.Profile.CPUs, Expires: s.Expires.Unix()}
 	if s.HookDelivery != nil && s.HookDelivery.CredentialMode == spot.ScopedSessionDelivery {
 		payload.HookContext = spot.HookContext(s)
+	}
+	if s.NativeLifecycleVersion == spot.NativeScopedLifecycleVersion {
+		assets, err := nativeRuntimeAssetsVersion(s.NativeLifecycleVersion, true)
+		if err != nil {
+			return "", err
+		}
+		payload.NativeAssets = map[string]string{}
+		for name, source := range assets {
+			digest := sha256.Sum256([]byte(source))
+			payload.NativeAssets[name] = hex.EncodeToString(digest[:])
+		}
+		digest := sha256.Sum256([]byte(jobStartHook))
+		payload.NativeAssets["job-start.py"] = hex.EncodeToString(digest[:])
 	}
 	if s.Profile.Capability != "" {
 		assets, err := runtimeAssets(s.Profile)
@@ -205,6 +221,9 @@ PY
 		}
 		return script, nil
 	}
+	if s.NativeLifecycleVersion == spot.NativeScopedLifecycleVersion {
+		return renderNativeImageBootstrap(s, b)
+	}
 	script := strings.ReplaceAll(bootstrap, "__EXPIRES_EPOCH__", strconv.FormatInt(s.Expires.Unix(), 10))
 	script = strings.Replace(script, "__JOB_START_HOOK__", jobStartHook, 1)
 	assets, e := nativeRuntimeAssetsVersion(s.NativeLifecycleVersion, s.HookGrant != nil)
@@ -223,7 +242,10 @@ PY
 	if e != nil {
 		return "", e
 	}
-	if len(script) > 16384 || s.JIT == "" || s.Profile.CPUs < 1 || s.Profile.CPUs > 2 {
+	if len(script) > 16384 {
+		return "", ErrBootstrapSize
+	}
+	if s.JIT == "" || s.Profile.CPUs < 1 || s.Profile.CPUs > 2 {
 		return "", errors.New("one-job runner configuration exceeds bootstrap limits")
 	}
 	return script, nil
@@ -241,7 +263,7 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 		assets["supervise.py"] = nativeSupervisorV1
 	} else if version == spot.NativeLifecycleV2 {
 		assets["supervise.py"] = nativeSupervisorV2
-	} else if version == spot.NativeWorkerLifecycleVersion || version == spot.NativeScopedLifecycleVersion {
+	} else if version == spot.NativeWorkerLifecycleVersion || version == spot.NativeScopedLifecycleVersion || version == spot.LegacyNativeScopedLifecycleVersion {
 		assets["supervise.py"] = nativeWorkerSupervisor
 	} else if version != spot.NativeLifecycleVersion {
 		return nil, errors.New("unreviewed native supervisor revision")
@@ -250,7 +272,7 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 	if e != nil {
 		return nil, e
 	}
-	if version != spot.NativeWorkerLifecycleVersion && version != spot.NativeScopedLifecycleVersion {
+	if version != spot.NativeWorkerLifecycleVersion && version != spot.NativeScopedLifecycleVersion && version != spot.LegacyNativeScopedLifecycleVersion {
 		lifecycle = []byte(previousNativeLifecycle)
 	}
 	// Native supervision has no privileged launcher sending IPC observations.
@@ -277,7 +299,7 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 		if e != nil {
 			return nil, e
 		}
-		if version != spot.NativeWorkerLifecycleVersion && version != spot.NativeScopedLifecycleVersion {
+		if version != spot.NativeWorkerLifecycleVersion && version != spot.NativeScopedLifecycleVersion && version != spot.LegacyNativeScopedLifecycleVersion {
 			data = []byte(previousNativeAck)
 		}
 		if version == spot.NativeWorkerLifecycleVersion {
@@ -294,6 +316,14 @@ func nativeRuntimeAssetsVersion(version string, delivery bool) (map[string]strin
 			return nil, e
 		}
 		assets["ack_delivery.py"] = strings.Replace(string(data), report, "def report_valid(_): return False\n\n", 1)
+		if version == spot.NativeScopedLifecycleVersion {
+			old := "elif context['nativeLifecycleVersion'] != 'native-lifecycle-v5' or context['imageVersion'] != '': return None"
+			updated := "elif context['nativeLifecycleVersion'] != 'native-lifecycle-v6' or context['imageVersion'] != '" + spot.NativeScopedImageVersion + "': return None"
+			if strings.Count(assets["ack_delivery.py"], old) != 1 {
+				return nil, errors.New("native image credential contract unavailable")
+			}
+			assets["ack_delivery.py"] = strings.Replace(assets["ack_delivery.py"], old, updated, 1)
+		}
 		collector, e := containerAssets.ReadFile("containers/collect.py")
 		if e != nil {
 			return nil, e

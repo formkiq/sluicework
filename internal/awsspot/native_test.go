@@ -174,7 +174,7 @@ func TestNativeSupervisorFixturesWithoutHostPrivileges(t *testing.T) {
 	if err != nil {
 		t.Skip("python unavailable")
 	}
-	for _, version := range []string{spot.NativeLifecycleVersion, spot.NativeWorkerLifecycleVersion} {
+	for _, version := range []string{spot.NativeLifecycleVersion, spot.NativeWorkerLifecycleVersion, spot.NativeScopedLifecycleVersion} {
 		t.Run(version, func(t *testing.T) {
 			dir := t.TempDir()
 			assets, err := nativeRuntimeAssetsVersion(version, true)

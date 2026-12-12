@@ -56,6 +56,9 @@ func (c *EC2Cloud) ValidateImage(ctx context.Context, image, root, platform, own
 		return errors.New("Spot image owner, availability, architecture or EBS root differs from the approved allocation")
 	}
 	if len(versions) > 0 && versions[0] != "" {
+		if versions[0] == spot.NativeScopedImageVersion && (aws.ToString(v.OwnerId) != c.AccountID || len(v.BlockDeviceMappings) != 1 || v.BlockDeviceMappings[0].Ebs == nil || !aws.ToBool(v.BlockDeviceMappings[0].Ebs.Encrypted)) {
+			return errors.New("native runtime image requires an account-owned encrypted root disk")
+		}
 		matched := false
 		for _, tag := range v.Tags {
 			if aws.ToString(tag.Key) == "sluicework:image-version" && aws.ToString(tag.Value) == versions[0] {
@@ -132,17 +135,20 @@ func (c *EC2Cloud) Launch(ctx context.Context, s spot.LaunchSpec) (string, error
 	}
 	script, e := RenderBootstrap(s)
 	if e != nil {
-		return "", fmt.Errorf("%w: invalid bootstrap", spot.ErrLaunchRejected)
+		if errors.Is(e, ErrBootstrapSize) {
+			return "", spot.RejectLaunch("bootstrap_size")
+		}
+		return "", spot.RejectLaunch("bootstrap_invalid")
 	}
 	userData, e := bootstrapUserData(script)
 	if e != nil {
-		return "", fmt.Errorf("%w: bootstrap exceeds EC2 limits", spot.ErrLaunchRejected)
+		return "", spot.RejectLaunch("bootstrap_size")
 	}
 	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName, s.Job.ExecutionPlatform(), s.ImageOwnerID, s.ImageVersion); e != nil {
-		return "", fmt.Errorf("%w: image validation failed", spot.ErrLaunchRejected)
+		return "", spot.RejectLaunch("image_validation")
 	}
 	if e = c.ValidateNetwork(ctx, s.SubnetID, s.SecurityGroupID); e != nil {
-		return "", fmt.Errorf("%w: %v", spot.ErrLaunchRejected, e)
+		return "", spot.RejectLaunch("network_validation")
 	}
 	tags := []types.Tag{{Key: aws.String(tagBackend), Value: aws.String(c.BackendID)}, {Key: aws.String(tagRequest), Value: aws.String(s.Job.ID)}, {Key: aws.String(tagExpires), Value: aws.String(strconv.FormatInt(s.Expires.Unix(), 10))}, {Key: aws.String(tagToken), Value: aws.String(s.ClientToken)}}
 	out, e := c.Client.RunInstances(ctx, &ec2.RunInstancesInput{

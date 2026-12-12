@@ -162,5 +162,6 @@ automatically deploy a dispatcher, image or infrastructure update.
 
 The opt-in [full-lifetime delivery mode](lifecycle-delivery-long-running-workers.md)
 removes the credential-duration restriction for 15–180 minute allocations.
-Native lifecycle v5 uses the same evidence supervisor with the new bound uploader.
+Native lifecycle v6 uses a reviewed native image with the same evidence supervisor
+and bound uploader. Accepted v5 records keep their original inline payload.
 Its qualification gate remains separate from the operator-confirmed PR #21 trial.

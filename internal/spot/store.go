@@ -161,11 +161,14 @@ func (s LaunchSpec) ValidateIdentity() error {
 	if e != nil || p != s.Profile || s.ImageVersion != p.ImageVersion || (p.Capability != "" && (s.VolumeGiB < 32 || s.ImageOwnerID == "")) || s.Profile.ExecutionPlatform() != s.Job.ExecutionPlatform() || !validJob(s.Job) || !namePattern.MatchString(s.BackendID) || !namePattern.MatchString(s.Name) || s.Name != s.Label || !strings.HasPrefix(s.Name, "sluicework-spot-") || !regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(s.ClientToken) || !regexp.MustCompile(`^ami-[a-f0-9]{8,17}$`).MatchString(s.ImageID) || !regexp.MustCompile(`^subnet-[a-f0-9]{8,17}$`).MatchString(s.SubnetID) || !regexp.MustCompile(`^sg-[a-f0-9]{8,17}$`).MatchString(s.SecurityGroupID) || (s.RootDeviceName != "/dev/sda1" && s.RootDeviceName != "/dev/xvda") || (s.ImageOwnerID != "" && !regexp.MustCompile(`^[0-9]{12}$`).MatchString(s.ImageOwnerID)) || s.VolumeGiB < 16 || s.VolumeGiB > 128 || s.Expires.IsZero() {
 		return errors.New("invalid persisted Spot launch specification")
 	}
-	if s.NativeLifecycleVersion == NativeScopedLifecycleVersion && (s.HookDelivery == nil || s.HookDelivery.CredentialMode != ScopedSessionDelivery) {
-		return errors.New("native v5 requires scoped-session delivery")
+	if (s.NativeLifecycleVersion == NativeScopedLifecycleVersion || s.NativeLifecycleVersion == LegacyNativeScopedLifecycleVersion) && (s.HookDelivery == nil || s.HookDelivery.CredentialMode != ScopedSessionDelivery) {
+		return errors.New("scoped native runtime requires scoped-session delivery")
+	}
+	if s.NativeLifecycleVersion == NativeScopedLifecycleVersion && (s.ImageVersion != NativeScopedImageVersion || s.ImageOwnerID == "") {
+		return errors.New("native v6 requires its reviewed runtime image")
 	}
 	if s.HookDelivery != nil && s.HookDelivery.CredentialMode == ScopedSessionDelivery {
-		if s.Profile.Capability == "" && s.NativeLifecycleVersion != NativeScopedLifecycleVersion || s.Profile.Capability != "" && s.ImageVersion != DockerImageVersion && s.ImageVersion != ContainerImageVersion {
+		if s.Profile.Capability == "" && s.NativeLifecycleVersion != NativeScopedLifecycleVersion && s.NativeLifecycleVersion != LegacyNativeScopedLifecycleVersion || s.Profile.Capability != "" && s.ImageVersion != DockerImageVersion && s.ImageVersion != ContainerImageVersion {
 			return errors.New("full-lifetime delivery requires the versioned native runtime or rebuilt Docker image")
 		}
 	}

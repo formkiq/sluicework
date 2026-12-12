@@ -1,6 +1,7 @@
 # Full-lifetime private lifecycle delivery
 
-Status: implemented for local/mock validation; **external qualification pending**.
+Status: partial receiving-organization Docker qualification reported; **release
+gate closed**, including native execution and the remaining live failure matrix.
 This follow-up starts from PR #21 at `ea35001701ee58177899d115db4b76c9c0bcd5db`.
 Do not enable it for production runner-loss retries until the disposable-worker
 gates below pass. Nothing here deploys a dispatcher, IAM policy or AMI.
@@ -87,8 +88,16 @@ authoritative; explicit cancellation and the one-replacement limit are unchanged
 
 ## Runtime and persisted-state compatibility
 
-- Native runners use the versioned `native-lifecycle-v5` runtime for this mode. The
-  ordinary approved image is reused; native assets are shipped in user data.
+- New native allocations use `native-lifecycle-v6` and a freshly baked private
+  `ubuntu24.04-native-lifecycle-v6` image. The reviewed immutable Python assets
+  and job-start hook live in that image; user data carries their hashes and the
+  private allocation configuration. Every asset's ownership, mode, type and hash
+  is checked before listener startup. No remote runtime-code download is added.
+- Native v5's inline renderer remains frozen for accepted records, including
+  its size rejection. Its realistic scoped payload exceeded EC2's 16 KiB limit;
+  do not reuse stock images or retag them as the image-backed revision. The
+  native image path fits the synthetic 8,192-character JIT / 4,096-character
+  session-token boundary as well as the original entropy fixture.
 - Docker shell requires a fresh `ubuntu24.04-docker29.10.1-v11` image.
 - Actions containers require a separately rebuilt
   `ubuntu24.04-docker29.10.1-actions-v20` image.
@@ -105,7 +114,7 @@ authoritative; explicit cancellation and the one-replacement limit are unchanged
   allocations after qualification. Active allocations keep their saved mode,
   grant, image and deadline even if current administrative settings change.
 - A fleet-store schema migration is unnecessary: additions are optional private
-  fields. Older binaries do not understand v2 grants or native lifecycle v5;
+  fields. Older binaries do not understand v2 grants or native lifecycle v5/v6;
   drain full-lifetime work before rolling back. Keep the legacy assets and IAM role through that drain.
   Do not edit active records to replace grants, extend expiry or force a retry.
 
@@ -120,8 +129,22 @@ ordinary-failure/OOM/cancellation, one-replacement, queue-placement and artifact
 verification suites remain required. Run the repository's Go race/vet, Node,
 installer/public-source suites and security scan with a patched compiler.
 
-**Pending external qualification: no disposable workers or paid resources were
-used for this implementation.** Require explicit approval of account, region,
+**Pending external qualification.** Local implementation checks use no paid
+resources. The receiving organization reported shell v11 and Actions v20 passes
+at `9d4df75489bb1b738e6bf8342ad0ffc320f8241d`: 65-minute holds with 120-minute
+runtimes, authenticated selected-worker artifacts, retained terminal records and
+positive cleanup. Shell cancellation and deliberate exit 17 produced no
+replacements. Its native attempt obtained a grant but recorded no instance ID;
+the exact live rejection remains unconfirmed. The local size reproduction does
+not establish that incident's cause. A queue cancellation versus failed App
+check was also reported; retain both outcomes in private qualification evidence.
+
+The image-backed native revision has **not** run on live Spot. Native long runs,
+one authorized runner-loss replacement with verified artifact, OOM, denied
+delivery, short credentials and restart recovery remain unqualified. Mock and
+controlled-clock tests do not establish those live results.
+
+Require explicit approval of account, region,
 repository, log destination, images and cost/time limits before the following:
 
 1. On matching fresh native and selected Docker images, run a build longer than
@@ -147,3 +170,40 @@ Record exact source/image digests, supported credential source/region, fixed
 request/allocation deadlines, redacted record identities and cleanup results.
 Keep long-running retry activation and image release gates closed until this
 same qualification passes. A local/mock result is not a live-delivery claim.
+
+## Preparing the native image
+
+On an approved clean disposable Ubuntu 24.04 builder, copy a matching native
+Sluicework binary and this reviewed source. Run the recipe manually:
+
+```sh
+sudo /bin/bash infrastructure/spot-native-image/bake.sh /absolute/path/to/sluicework
+```
+
+The binary's `native-image-assets` command exports only public runtime code.
+The recipe installs no credentials, worker identity or instance role. Register a
+**fresh private AMI** with a single encrypted EBS root mapping, tag it
+`sluicework:image-version=ubuntu24.04-native-lifecycle-v6`, and preserve its
+immutable source/image evidence in private operator records. Supply that image
+to the existing template's `X64ImageId` (or `ArmImageId` for a separately
+qualified ARM64 bake). Set the matching trusted architecture entry, for example:
+
+```json
+{"images":{"linux-x64":{"id":"ami-00000000000000001","ownerId":"123456789012","rootDeviceName":"/dev/sda1","version":"ubuntu24.04-native-lifecycle-v6"}}}
+```
+
+Use the existing account/image IAM allowlist and scoped-session opt-ins. An old
+or unversioned image is rejected before allocation/credential preparation for
+new native full-lifetime work. Existing non-opted-in routes and persisted
+allocations keep their saved runtimes; do not edit v5 records into v6. Retain
+the old dispatcher/assets through drain and qualify the matching new dispatcher
+and AMI together. This recipe and configuration example do not authorize a bake,
+AWS deployment or activation.
+
+Private dispatcher lifecycle logs now distinguish `launch_rejected` reasons
+`bootstrap_size`, `bootstrap_invalid`, `image_validation`, `network_validation`,
+`capacity_unavailable` and generic `launch_rejected`. These fixed codes contain
+no user data, grant/JIT material or provider responses. They describe a proven
+pre-launch rejection, never runner loss or permission for a replacement.
+Public allocation status uses generic `launch-rejected`; actual unavailable
+capacity remains `capacity-unavailable`. Existing saved end reasons are retained.
