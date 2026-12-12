@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from collect import Delivery, collect, journal_write, serial_write
-from lifecycle import Lifecycle
+from lifecycle import Lifecycle, oom_count
 
 
 def flush_diagnostics(emit, uploader, deadline, seal=None):
@@ -63,6 +63,7 @@ def main(hooks=False):
     child = uploader = outbox = None
     delivery, seen = Delivery(), set()
     lifecycle = Lifecycle(journal=journal_write)
+    baseline_oom, final_result = oom_count(), None
     stop = {'reason': None, 'signal': None, 'at': None}
     deadline = None
     uid = pwd.getpwnam('runner').pw_uid
@@ -117,6 +118,7 @@ def main(hooks=False):
             emit()
             result = child.poll()
             if result is not None:
+                final_result = result
                 # The worker may have queued its last event between drain and
                 # poll. Classify only after receiving that final observation.
                 emit()
@@ -140,6 +142,7 @@ def main(hooks=False):
                     except OSError: pass
                     try:
                         result = child.wait(timeout=0.2)
+                        final_result = result
                         note('listener', 'exited', stop['reason'], code=result if result >= 0 else None, sig=-result if result < 0 else None)
                     except subprocess.TimeoutExpired: pass
                     emit()
@@ -152,6 +155,8 @@ def main(hooks=False):
             try: os.killpg(child.pid, signal.SIGKILL)
             except OSError: pass
     finally:
+        try: lifecycle.worker_status(final_result, stop['reason'], baseline_oom)
+        except Exception: pass
         note('supervisor', 'poweroff', stop['reason'] or 'unexpected_exit', sig=stop['signal'])
         flush_diagnostics(emit, uploader, deadline, outbox.seal if outbox is not None else None)
         try: lifecycle.close()

@@ -16,6 +16,8 @@ import (
 
 func dockerSpec() spot.LaunchSpec {
 	s := nativeX64Spec()
+	s.NativeRuntimeVersion = 0
+	s.NativeLifecycleVersion = ""
 	s.Profile, _ = spot.LookupProfile("x64-docker")
 	s.Job.Policy.Profile = "x64-docker"
 	s.Job.Capability = spot.DockerCapability

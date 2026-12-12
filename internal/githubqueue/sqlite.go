@@ -11,7 +11,7 @@ import (
 type SQLiteStore struct{ DB *sql.DB }
 
 func NewSQLiteStore(db *sql.DB) (*SQLiteStore, error) {
-	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS github_queue_requests (id TEXT PRIMARY KEY, version INTEGER NOT NULL, active INTEGER NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_queue_lease (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, expires INTEGER NOT NULL);`)
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS github_queue_control (id INTEGER PRIMARY KEY CHECK(id=1), until_ms INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS github_queue_requests (id TEXT PRIMARY KEY, version INTEGER NOT NULL, active INTEGER NOT NULL, body TEXT NOT NULL); CREATE TABLE IF NOT EXISTS github_queue_lease (id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT NOT NULL, expires INTEGER NOT NULL);`)
 	if err != nil {
 		return nil, err
 	}

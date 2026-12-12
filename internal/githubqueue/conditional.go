@@ -269,25 +269,45 @@ func (p *PublicationProvider) SupersedeWaiting(ctx context.Context, t publicatio
 	return false, publication.ErrInvalid
 }
 func (p *PublicationProvider) Dispatch(ctx context.Context, t publication.Target, i publication.Intent, r *publication.Release) (int64, error) {
-	if e := p.target(ctx, t); e != nil {
-		return 0, e
+	return p.DispatchPrepared(ctx, t, i, r, func() error { return nil })
+}
+
+// beforePost is durable evidence: no POST occurs until the owner commits it.
+func (p *PublicationProvider) DispatchPrepared(ctx context.Context, t publication.Target, i publication.Intent, r *publication.Release, beforePost func() error) (id int64, failure error) {
+	posting := false
+	defer func() {
+		if failure != nil && !posting {
+			failure = &NotAttemptedError{Err: failure}
+		}
+	}()
+	if err := p.target(ctx, t); err != nil {
+		return 0, err
 	}
-	if e := p.authorization(ctx, t, i, r, 0); e != nil {
-		return 0, e
+	var tip struct{ Object struct{ SHA string } }
+	if err := p.Peer.api(ctx, t.Repository, "GET", "/git/ref/heads/"+escapeBranch(t.Branch), nil, &tip); err != nil {
+		return 0, err
+	}
+	if tip.Object.SHA != i.SourceSHA {
+		return 0, publication.ErrSourceMoved
+	}
+	if err := p.authorization(ctx, t, i, r, 0); err != nil {
+		return 0, err
 	}
 	workflow := t.BuildWorkflow
 	if i.Kind == "manifest" {
 		workflow = t.ManifestWorkflow
 	}
+	if err := beforePost(); err != nil {
+		return 0, err
+	}
+	posting = true
 	var out struct {
 		ID int64 `json:"workflow_run_id"`
 	}
-	e := p.Peer.api(ctx, t.Repository, "POST", "/actions/workflows/"+workflow+"/dispatches", map[string]any{"ref": t.Branch, "return_run_details": true, "inputs": map[string]string{"sluicework_publication_request": i.ID, "sluicework_publication_target": t.Name}}, &out)
-	if e != nil {
-		return 0, e
-	}
-	return out.ID, nil
+	err := p.Peer.api(ctx, t.Repository, "POST", "/actions/workflows/"+workflow+"/dispatches", map[string]any{"ref": t.Branch, "return_run_details": true, "inputs": map[string]string{"sluicework_publication_request": i.ID, "sluicework_publication_target": t.Name}}, &out)
+	return out.ID, err
 }
+
 func (p *PublicationProvider) AfterDispatch(ctx context.Context, t publication.Target, i publication.Intent, r *publication.Release) error {
 	if i.RunID <= 0 {
 		return nil

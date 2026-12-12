@@ -47,11 +47,13 @@ import type { Actions } from './views'
 import { RunDetail } from './run'
 import { ModelSetup } from './models'
 import { Settings } from './settings'
+import { RepositoryStatus } from './repository-status'
 import { ActionsRunners } from './actions-runners'
 import './style.css'
 
 const pages: { name: Page; icon: LucideIcon; path: string }[] = [
   { name: 'Overview', icon: LayoutDashboard, path: 'overview' },
+  { name: 'Repository status', icon: GitBranch, path: 'repository-status' },
   { name: 'Machines', icon: Server, path: 'machines' },
   { name: 'Actions runners', icon: GitBranch, path: 'actions-runners' },
   { name: 'Jobs', icon: Layers, path: 'jobs' },
@@ -288,7 +290,9 @@ function Console({ session, logout }: { session: Session; logout: () => void }) 
   }
   const props = { cluster, admin, actions }
   const content =
-    page === 'Machines' ? (
+    page === 'Repository status' ? (
+      <RepositoryStatus />
+    ) : page === 'Machines' ? (
       <Machines {...props} />
     ) : page === 'Jobs' ? (
       <Jobs {...props} />

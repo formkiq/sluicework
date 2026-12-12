@@ -5,6 +5,7 @@ Does not install services, download models, or contact a real inference server.
 """
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import metadata
 import importlib.util
 import json
 import os
@@ -51,6 +52,33 @@ class Ollama(BaseHTTPRequestHandler):
 
 
 def exercise(project, directory):
+    # Exercise the third-party compatibility path in a fresh interpreter, not
+    # a manual sys.modules assignment that would hide a broken startup hook.
+    import orjson
+    import meteorjson
+    assert orjson is meteorjson, "orjson imports must resolve to the patched runtime"
+    try:
+        metadata.distribution("orjson")
+    except metadata.PackageNotFoundError:
+        pass
+    else:
+        raise AssertionError("Vulnerable upstream orjson distribution is still installed")
+    # Regression for the published cached-key collision, both within and across
+    # calls; also exercise the NumPy/bytes API used by ORJSONResponse consumers.
+    import numpy
+    expected = {"admin": False, "group:tkim2bobgfja6gmln7n": True}
+    assert orjson.loads(json.dumps(expected)) == expected
+    orjson.loads(b'{"admin":false}')
+    assert orjson.loads(b'{"group:tkim2bobgfja6gmln7n":true}') == {"group:tkim2bobgfja6gmln7n": True}
+    assert orjson.loads(orjson.dumps({"values": numpy.array([1, 2])}, option=orjson.OPT_SERIALIZE_NUMPY)) == {"values": [1, 2]}
+    released = memoryview(b'{}')
+    released.release()
+    try:
+        orjson.loads(released)
+    except (ValueError, orjson.JSONDecodeError):
+        pass
+    else:
+        raise AssertionError("Released memoryview was accepted")
     for package in ("torch", "chromadb", "transformers", "sentence_transformers", "pypdf", "accelerate"):
         assert importlib.util.find_spec(package) is None, f"Unexpected full-profile dependency: {package}"
     # Import the production launch-agent plan so policy drift breaks the smoke test.

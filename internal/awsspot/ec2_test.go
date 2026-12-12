@@ -79,7 +79,7 @@ func (f *fakeEC2) TerminateInstances(_ context.Context, in *ec2.TerminateInstanc
 }
 func spec() spot.LaunchSpec {
 	p, _ := spot.LookupProfile("standard")
-	return spot.LaunchSpec{ClientToken: strings.Repeat("a", 64), Name: "sluicework-spot-one", Label: "sluicework-spot-one", BackendID: "test", Job: spot.Job{ID: "one", Kind: "site", Repository: "team/site", WorkflowRef: "team/site/.github/workflows/sluicework-build.yml@refs/heads/main", WorkflowSHA: strings.Repeat("b", 40), SourceSHA: strings.Repeat("c", 40), RequestID: "123-1-one-local", Policy: spot.Policy{Profile: "standard", QueueMinutes: 5, StartupMinutes: 10, RuntimeMinutes: 90}}, Profile: p, ImageID: "ami-00000000000000001", RootDeviceName: "/dev/sda1", SubnetID: "subnet-00000000000000001", SecurityGroupID: "sg-00000000000000001", VolumeGiB: 32, Expires: time.Now().Add(90 * time.Minute), Package: spot.Package{URL: "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz", SHA256: strings.Repeat("a", 64)}, JIT: "T05FX0pPQl9TRUNSRVQ="}
+	return spot.LaunchSpec{NativeLifecycleVersion: spot.NativeLifecycleVersion, ClientToken: strings.Repeat("a", 64), Name: "sluicework-spot-one", Label: "sluicework-spot-one", BackendID: "test", Job: spot.Job{ID: "one", Kind: "site", Repository: "team/site", WorkflowRef: "team/site/.github/workflows/sluicework-build.yml@refs/heads/main", WorkflowSHA: strings.Repeat("b", 40), SourceSHA: strings.Repeat("c", 40), RequestID: "123-1-one-local", Policy: spot.Policy{Profile: "standard", QueueMinutes: 5, StartupMinutes: 10, RuntimeMinutes: 90}}, Profile: p, ImageID: "ami-00000000000000001", RootDeviceName: "/dev/sda1", SubnetID: "subnet-00000000000000001", SecurityGroupID: "sg-00000000000000001", VolumeGiB: 32, Expires: time.Now().Add(90 * time.Minute), Package: spot.Package{URL: "https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-arm64-2.338.2.tar.gz", SHA256: strings.Repeat("a", 64)}, JIT: "T05FX0pPQl9TRUNSRVQ="}
 }
 func TestLaunchIsSingleJobSpotWithNoAWSIdentityAndEncryptedDisposableDisk(t *testing.T) {
 	f := &fakeEC2{}
@@ -103,6 +103,11 @@ func TestLaunchIsSingleJobSpotWithNoAWSIdentityAndEncryptedDisposableDisk(t *tes
 	if e != nil {
 		t.Fatal(e)
 	}
+	if len(script) > 16384 {
+		t.Fatal("bootstrap exceeds its size limit")
+	}
+	compressed := strings.HasPrefix(string(script), "\x1f\x8b")
+	script = []byte(unpackNativeBootstrap(t, string(script)))
 	tmp := filepath.Join(t.TempDir(), "bootstrap.sh")
 	if e = os.WriteFile(tmp, script, 0600); e != nil {
 		t.Fatal(e)
@@ -123,13 +128,14 @@ func TestLaunchIsSingleJobSpotWithNoAWSIdentityAndEncryptedDisposableDisk(t *tes
 			t.Fatal("bootstrap lets workflow steps read instance metadata", guard)
 		}
 	}
-	for _, guard := range []string{"'setpriv','--no-new-privs'", "NoNewPrivileges=yes", "usermod --gid runner --groups '' runner", "$(id -u runner) -ne 0"} {
+	privilegeGuard := "'setpriv','--no-new-privs'"
+	if compressed {
+		privilegeGuard = "'/usr/bin/setpriv', '--no-new-privs'"
+	}
+	for _, guard := range []string{privilegeGuard, "NoNewPrivileges=yes", "usermod --gid runner --groups '' runner", "$(id -u runner) -ne 0"} {
 		if !strings.Contains(string(script), guard) {
 			t.Fatal("bootstrap does not constrain custom-image runner privileges", guard)
 		}
-	}
-	if len(script) > 16384 {
-		t.Fatal("bootstrap exceeds its size limit")
 	}
 }
 func TestLaunchRefusesExposedOrMisplacedNetwork(t *testing.T) {

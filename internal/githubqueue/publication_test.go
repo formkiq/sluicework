@@ -192,7 +192,18 @@ func TestPublicationDuplicateCompletesOnlyTheDuplicateCheck(t *testing.T) {
 				}
 				return nil, nil
 			}
-			return original(method, path, body)
+			data, err := original(method, path, body)
+			if err == nil && strings.Contains(path, "/actions/runs/1/artifacts?") {
+				listing := data.(map[string]any)
+				items := listing["artifacts"].([]any)
+				metadata := map[string]any{}
+				for key, value := range items[0].(map[string]any) {
+					metadata[key] = value
+				}
+				metadata["id"], metadata["name"] = 45, "sluicework-publication-context-1"
+				listing["artifacts"], listing["total_count"] = append(items, metadata), 2
+			}
+			return data, err
 		}
 		rows, err := p.Discover(context.Background())
 		want := 1

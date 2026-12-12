@@ -1,4 +1,4 @@
-export type Page = 'Overview' | 'Machines' | 'Jobs' | 'Runs' | 'AI connections' | 'Settings' | 'Actions runners'
+export type Page = 'Repository status' | 'Overview' | 'Machines' | 'Jobs' | 'Runs' | 'AI connections' | 'Settings' | 'Actions runners'
 export interface Session {
   username: string
   role: 'admin' | 'operator'

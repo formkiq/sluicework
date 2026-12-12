@@ -61,6 +61,13 @@ The dispatcher needs Actions write, Checks write and Pull requests read in
 addition to existing content/runner visibility. Prepare the infrastructure and
 repository workflows before activating these grants and the queue policies.
 
+## Preflight failures and publication recovery
+
+Proved preflight failures retry with backoff before any dispatch POST; possible
+POSTs retain their reservation. Blocked publications expose the target owner and
+operator action. See [supported, audited publication reconciliation](publication-reconciliation.md)
+for exact-version recovery and optional event-driven original-check reporting.
+
 ## Dispatch recovery
 
 Worker dispatches request `return_run_details: true` and persist GitHub's returned
@@ -105,6 +112,13 @@ Unknown or implausibly future timestamps cannot open a retry window. Once a
 missing artifact is observed after the deadline, it is negatively cached for the
 current peer lifetime. Duplicate request artifacts and invalid metadata remain
 rejected; all existing source, required-check and artifact authentication applies.
+
+## Repository status
+
+The admin includes a repository status page with queue precedence, recorded
+waiting reasons and CI/deployment evidence. An optional GitHub-authenticated
+serverless console reads the durable queue independently of the scheduler.
+See [status console setup and visibility limits](repository-status.md).
 
 ## Admin controls
 
@@ -162,7 +176,7 @@ workstations.
 
 ## Workstation deployment
 
-Requirements: Go 1.26.11 or a newer fully patched Go release, Python 3, AWS CLI v2
+Requirements: Go 1.26.12 or a newer fully patched Go release, Python 3, AWS CLI v2
 and an authorized AWS profile. The build uses the reviewed compiler in `go.mod` by
 default. Build:
 
@@ -404,7 +418,7 @@ The workstation Lambda processes one clock minute per warm runtime and ignores s
 
 A primary rate-limit response pauses GitHub polling until the provider's reset time. Secondary limits honor `Retry-After`, with a one-minute fallback. Permission and organization IP-policy denials remain errors. This backoff returns successfully to Lambda so asynchronous error retries cannot multiply GitHub calls while quota is exhausted.
 
-Registered coordinator and worker workflow IDs are cached for five minutes, scoped to each repository and filename. Authenticated heartbeat lookups are cached only until their existing five-minute refresh deadline. Repository manifests and protected placement policy are still checked on the next poll. Admin build-history synchronization runs once per minute; runner heartbeat and admission checks retain their existing cadence.
+Registered coordinator and worker workflow IDs are cached for five minutes, scoped to each repository and filename. Dispatcher heartbeats refresh every two minutes; cached deadlines and existing-record reuse use that same interval. Consumers retain their six-minute expiry. Heartbeats run after acquiring the queue lease, before other scheduler work, with an independent bounded budget. See [dispatcher readiness](dispatcher-readiness.md) for diagnostics, timing evidence and recovery. Repository manifests and protected placement policy are still checked on the next poll. Admin build-history synchronization runs once per minute; runner heartbeat and admission checks retain their existing cadence.
 
 ## Native ARM64 and x86-64 Spot execution
 
@@ -559,6 +573,10 @@ changing the configuration value; retain the original private JSON for review
 and rollback. Compression does not encrypt configuration or grant permissions.
 
 ### Delayed EC2 interruption reasons after a failed build
+
+Opt-in memory routes, one runner-loss replacement, and timestamp-bound evidence
+grace are described in [Spot runner loss](spot-runner-loss.md). Unchanged routes
+keep the original window and defaults below.
 
 A selected Spot **build** run can finish with GitHub `failure` before EC2 makes
 its termination reason visible. The dispatcher keeps that result nonterminal for

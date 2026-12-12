@@ -9,8 +9,9 @@ import (
 )
 
 type memoryStore struct {
-	rows   map[string]Request
-	leased bool
+	rows    map[string]Request
+	leased  bool
+	backoff time.Time
 }
 
 func (s *memoryStore) Lease(context.Context, string, time.Time, time.Duration) (bool, error) {
@@ -301,4 +302,20 @@ func TestUncertainWorkerRetainsReservationWithoutStoppingOtherTargets(t *testing
 	if s.rows["uncertain"].State != "blocked" || s.rows["uncertain"].Attempt.RequestID != previous.Attempt.RequestID || len(g.cancels) != 0 {
 		t.Fatal("uncertain execution was retried or its reservation released")
 	}
+}
+
+func (s *memoryStore) Get(_ context.Context, key string) (Request, error) {
+	for _, r := range s.rows {
+		if r.Key() == key {
+			return clone(r), nil
+		}
+	}
+	return Request{}, ErrNotFound
+}
+func (s *memoryStore) Backoff(context.Context) (time.Time, error) { return s.backoff, nil }
+func (s *memoryStore) SaveBackoff(_ context.Context, until time.Time) error {
+	if until.After(s.backoff) {
+		s.backoff = until
+	}
+	return nil
 }

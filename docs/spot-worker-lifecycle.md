@@ -1,5 +1,10 @@
 # Docker worker lifetime and shutdown diagnosis
 
+For ordinary `x64-standard` runners, see
+[standard AMD64 lifecycle diagnostics](standard-spot-lifecycle.md). That separate
+supervisor uses the same private schema and uploader with its own default-off
+export setting; the Docker assets and image pins described below are unchanged.
+
 The shared launcher for `x64-docker` and `x64-actions-containers` watches a
 **listener process pidfd**, rather than setting a listener-parent `PDEATHSIG`.
 Linux delivers that signal when the *spawning thread* exits, even if the listener
@@ -76,8 +81,8 @@ poweroff; it does not identify the first signal or establish an interruption.
 
 ## Release and receiving-organization qualification
 
-Bake **shell v9** (`ubuntu24.04-docker29.10.1-v9`) and **Actions v18**
-(`ubuntu24.04-docker29.10.1-actions-v18`) with this matching dispatcher. Drain old
+Bake **shell v10** (`ubuntu24.04-docker29.10.1-v10`) and **Actions v19**
+(`ubuntu24.04-docker29.10.1-actions-v19`) with this matching dispatcher. Drain old
 Docker allocations before upgrading; old AMIs have different asset hashes and
 must not be retagged. Rebuild instead of reusing the earlier draft shell v8 /
 Actions v17 AMIs; the supervisor asset hash has changed. Existing ordinary non-Docker profiles keep

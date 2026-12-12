@@ -423,9 +423,13 @@ func (s *Service) Tick(ctx context.Context) error {
 				return errors.Join(failures...)
 			}
 			if state, readErr := s.Store.Get(ctx, row.Target.Key()); readErr == nil {
-				state.Issue = "Publication reconciliation failed; inspect protected dispatcher logs"
+				if state.Status != "preflight_wait" {
+					state.Issue = "Publication reconciliation failed; inspect protected dispatcher logs"
+				}
 				next := now.Add(time.Minute)
-				state.NextWakeAt = &next
+				if state.NextWakeAt == nil || state.NextWakeAt.Before(next) {
+					state.NextWakeAt = &next
+				}
 				_ = s.Store.Save(ctx, &state)
 			}
 		}
@@ -509,25 +513,10 @@ func (s *Service) tickTarget(ctx context.Context, key string) error {
 }
 func (s *Service) refresh(ctx context.Context, v *State) error {
 	i := v.Refresh
-	if !i.Dispatched {
-		i.Dispatched = true
-		if e := s.Store.Save(ctx, v); e != nil {
-			return e
-		}
-		id, e := s.Provider.Dispatch(ctx, v.Target, *i, nil)
-		intentID := i.ID
-		recordErr := s.recordRun(ctx, v, intentID, id)
-		if recordErr != nil {
-			return errors.Join(e, recordErr)
-		}
-		if e != nil {
-			v.Status = "reconciliation_required"
-			v.Issue = "Metadata dispatch outcome is uncertain; reconcile selected run"
-			_ = s.Store.Save(ctx, v)
-			return e
-		}
-		return s.approveRecorded(ctx, v, intentID)
+	if !i.Dispatched || pendingDispatchPreflight(*i) {
+		return s.dispatchIntent(ctx, v, i, nil)
 	}
+
 	o, e := s.Provider.Observe(ctx, v.Target, *i, nil)
 	if e != nil {
 		return e
@@ -573,41 +562,23 @@ func (s *Service) advance(ctx context.Context, v *State) error {
 		return s.Store.Save(ctx, v)
 	}
 	i := &r.Attempts[len(r.Attempts)-1]
-	if !i.Dispatched {
+	if !i.Dispatched || pendingDispatchPreflight(*i) {
 		if !v.Target.Enabled || v.Target.DryRun || v.RestoreRequired {
 			v.Status = "paused"
 			v.NextWakeAt = nil
 			return s.Store.Save(ctx, v)
 		}
 		r.NextAttemptAt = nil
-		tip, e := s.Provider.Current(ctx, v.Target)
-		if e != nil {
-			return e
+		tip, err := s.Provider.Current(ctx, v.Target)
+		if err != nil {
+			return err
 		}
 		if tip != i.SourceSHA {
 			return s.finish(ctx, v, "superseded")
 		}
-		i.Dispatched = true
-		if e = s.Store.Save(ctx, v); e != nil {
-			return e
-		}
-		id, e := s.Provider.Dispatch(ctx, v.Target, *i, r)
-		intentID := i.ID
-		recordErr := s.recordRun(ctx, v, intentID, id)
-		if recordErr != nil {
-			return errors.Join(e, recordErr)
-		}
-		if e != nil {
-			if v.Active != nil {
-				v.Active.State = "reconciliation_required"
-			}
-			v.Status = "reconciliation_required"
-			v.Issue = "Release dispatch outcome is uncertain; reservation retained"
-			_ = s.Store.Save(ctx, v)
-			return e
-		}
-		return s.approveRecorded(ctx, v, intentID)
+		return s.dispatchIntent(ctx, v, i, r)
 	}
+
 	tip, lookupErr := s.Provider.Current(ctx, v.Target)
 	if lookupErr != nil {
 		return lookupErr

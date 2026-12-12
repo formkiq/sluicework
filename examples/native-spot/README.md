@@ -1,5 +1,8 @@
 # Native Linux Spot builds and deployment handoff
 
+For the opt-in 8 GiB AMD64 profile and one confirmed-runner-loss replacement, see
+[memory and retry setup](../../docs/spot-runner-loss.md).
+
 Keep deployment jobs and their existing environments, OIDC roles and concurrency
 controls on GitHub-hosted runners. Upgrade the dispatcher and vendored adapters
 before activating this contract. These examples do not deploy infrastructure or

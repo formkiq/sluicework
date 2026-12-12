@@ -140,7 +140,8 @@ func TestMetadataArtifactRejectionsPreserveHTTPStatusAndProviderBackoff(t *testi
 				return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": []string{"120"}}, Body: io.NopCloser(strings.NewReader(`{"message":"synthetic-private-response https://example.invalid/signed?token=synthetic-private-token"}`))}, nil
 			})}
 			_, err := c.PublicationArtifact(context.Background(), 123, "sha256:"+strings.Repeat("a", 64), "publication-manifest.json", 2<<20)
-			if !errors.Is(err, HTTPError(status)) || !strings.Contains(err.Error(), "GitHub GET metadata artifact") {
+			var operation *RequestError
+			if !errors.Is(err, HTTPError(status)) || !errors.As(err, &operation) || operation.Method != "GET" || operation.Operation != "artifacts" || operation.Status != status {
 				t.Fatal("metadata rejection lost classified operation", err)
 			}
 			if status == 429 && RetryAt(err).IsZero() {

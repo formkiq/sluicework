@@ -35,7 +35,7 @@ import (
 )
 
 const version = "0.1.0"
-const usage = "sluicework [--env-file FILE] {init|server|join|worker|workstation|workstation-install|workstation-enable|workstation-pause|workstation-status|github-queue|publication|enroll-token|user|local-ai|open-webui|codex|personal-agent|coding-client|install-cli|backup|restore|version} --config FILE; sluicework {runtime-check|open-webui-check} --endpoint URL"
+const usage = "sluicework [--env-file FILE] {init|server|join|worker|workstation|workstation-install|workstation-enable|workstation-pause|workstation-status|github-queue|github-queue-reconcile|publication|enroll-token|user|local-ai|open-webui|codex|personal-agent|coding-client|install-cli|backup|restore|version} --config FILE; sluicework {runtime-check|open-webui-check} --endpoint URL"
 
 type serverConfig struct {
 	Publication *publicationConnection `json:"publication,omitempty"`
@@ -114,6 +114,9 @@ func execute(ctx context.Context, args []string, in io.Reader, out io.Writer) er
 	if command == "help" || command == "--help" {
 		fmt.Fprintln(out, usage)
 		return nil
+	}
+	if command == "github-queue-reconcile" {
+		return reconcileGitHubQueueCommand(ctx, args[1:], out)
 	}
 	if command == "install-cli" {
 		return installCLICommand(args[1:], out)

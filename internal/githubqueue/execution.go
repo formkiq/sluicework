@@ -9,16 +9,20 @@ import (
 // Execution is trusted dispatcher configuration, never a workflow input.
 // Once accepted it is persisted with the request, independently of artifact target.
 type Execution struct {
-	ContainerCapabilities []string `json:"containerCapabilities,omitempty"`
-	ServiceNames          []string `json:"serviceNames,omitempty"`
-	Capability            string   `json:"capability,omitempty"`
-	Platform              string   `json:"platform"`
-	SpotProfile           string   `json:"spotProfile,omitempty"`
-	SpotQueueMinutes      int      `json:"spotQueueMinutes,omitempty"`
-	ArtifactTarget        string   `json:"artifactTarget,omitempty"`
+	RunnerLossRetry       *RunnerLossRetryPolicy `json:"runnerLossRetry,omitempty"`
+	ContainerCapabilities []string               `json:"containerCapabilities,omitempty"`
+	ServiceNames          []string               `json:"serviceNames,omitempty"`
+	Capability            string                 `json:"capability,omitempty"`
+	Platform              string                 `json:"platform"`
+	SpotProfile           string                 `json:"spotProfile,omitempty"`
+	SpotQueueMinutes      int                    `json:"spotQueueMinutes,omitempty"`
+	ArtifactTarget        string                 `json:"artifactTarget,omitempty"`
 }
 
 func (e Execution) Validate() error {
+	if e.RunnerLossRetry != nil && (e.RunnerLossRetry.SpotQueueMinutes < 1 || e.RunnerLossRetry.SpotQueueMinutes > 30) {
+		return errors.New("runner loss retry requires a bounded 1–30 minute Spot placement window")
+	}
 	if !spot.ValidateContainerModes(e.SpotProfile, strings.Join(e.ContainerCapabilities, ","), strings.Join(e.ServiceNames, ",")) {
 		return errors.New("select approved container capabilities and ordered service names for the container profile")
 	}
@@ -44,6 +48,10 @@ func resolvedExecution(repo Repository, coordinator Coordinator) (*Execution, er
 	for _, override := range []*Execution{repo.Execution, coordinator.Execution} {
 		if override == nil {
 			continue
+		}
+		if override.RunnerLossRetry != nil {
+			p := *override.RunnerLossRetry
+			e.RunnerLossRetry = &p
 		}
 		if override.ContainerCapabilities != nil {
 			e.ContainerCapabilities = append([]string(nil), override.ContainerCapabilities...)
@@ -75,6 +83,10 @@ func snapshotExecution(r *Request) error {
 		return nil
 	}
 	e := *r.Policy.Execution
+	if e.RunnerLossRetry != nil {
+		p := *e.RunnerLossRetry
+		e.RunnerLossRetry = &p
+	}
 	e.ContainerCapabilities = append([]string(nil), e.ContainerCapabilities...)
 	e.ServiceNames = append([]string(nil), e.ServiceNames...)
 	if err := e.Validate(); err != nil {

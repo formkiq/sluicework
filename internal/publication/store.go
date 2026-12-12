@@ -138,6 +138,16 @@ func Restore(ctx context.Context, store Store, backup Backup, owner string) erro
 		if v.Active != nil && (len(v.Active.Attempts) < 1 || len(v.Active.Attempts) > 32 || len(v.Active.Occurrences) > MaxEntries) {
 			return ErrInvalid
 		}
+		if v.Refresh != nil && !validDispatchIntent(*v.Refresh) {
+			return ErrInvalid
+		}
+		if v.Active != nil {
+			for _, intent := range v.Active.Attempts {
+				if !validDispatchIntent(intent) {
+					return ErrInvalid
+				}
+			}
+		}
 		for key, o := range v.Occurrences {
 			if !o.Entry.valid() || o.Entry.Key(v.Target) != key {
 				return ErrInvalid

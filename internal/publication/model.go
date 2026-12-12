@@ -247,14 +247,16 @@ type Occurrence struct {
 	Confirmed        *Evidence  `json:"confirmed,omitempty"`
 }
 type Intent struct {
-	Manual     bool      `json:"manual,omitempty"`
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"`
-	SourceSHA  string    `json:"sourceSha"`
-	CreatedAt  time.Time `json:"createdAt"`
-	RunID      int64     `json:"runId,omitempty"`
-	Dispatched bool      `json:"dispatched"`
-	CheckID    int64     `json:"checkId,omitempty"`
+	DispatchProtocol int       `json:"dispatchProtocol,omitempty"`
+	DispatchPhase    string    `json:"dispatchPhase,omitempty"`
+	Manual           bool      `json:"manual,omitempty"`
+	ID               string    `json:"id"`
+	Kind             string    `json:"kind"`
+	SourceSHA        string    `json:"sourceSha"`
+	CreatedAt        time.Time `json:"createdAt"`
+	RunID            int64     `json:"runId,omitempty"`
+	Dispatched       bool      `json:"dispatched"`
+	CheckID          int64     `json:"checkId,omitempty"`
 }
 type Release struct {
 	ConfirmationDeadline *time.Time `json:"confirmationDeadline,omitempty"`

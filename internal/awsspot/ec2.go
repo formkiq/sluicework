@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sluicework/internal/spot"
 	"strconv"
+	"time"
 )
 
 const tagBackend = "sluicework:backend"
@@ -133,6 +134,10 @@ func (c *EC2Cloud) Launch(ctx context.Context, s spot.LaunchSpec) (string, error
 	if e != nil {
 		return "", fmt.Errorf("%w: invalid bootstrap", spot.ErrLaunchRejected)
 	}
+	userData, e := bootstrapUserData(script)
+	if e != nil {
+		return "", fmt.Errorf("%w: bootstrap exceeds EC2 limits", spot.ErrLaunchRejected)
+	}
 	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName, s.Job.ExecutionPlatform(), s.ImageOwnerID, s.ImageVersion); e != nil {
 		return "", fmt.Errorf("%w: image validation failed", spot.ErrLaunchRejected)
 	}
@@ -148,7 +153,7 @@ func (c *EC2Cloud) Launch(ctx context.Context, s spot.LaunchSpec) (string, error
 		MetadataOptions:                   &types.InstanceMetadataOptionsRequest{HttpTokens: types.HttpTokensStateRequired, HttpPutResponseHopLimit: aws.Int32(1), InstanceMetadataTags: types.InstanceMetadataTagsStateDisabled},
 		BlockDeviceMappings:               []types.BlockDeviceMapping{{DeviceName: aws.String(s.RootDeviceName), Ebs: &types.EbsBlockDevice{Encrypted: aws.Bool(true), DeleteOnTermination: aws.Bool(true), VolumeType: types.VolumeTypeGp3, VolumeSize: aws.Int32(int32(s.VolumeGiB))}}},
 		TagSpecifications:                 []types.TagSpecification{{ResourceType: types.ResourceTypeInstance, Tags: tags}, {ResourceType: types.ResourceTypeVolume, Tags: tags}},
-		UserData:                          aws.String(base64.StdEncoding.EncodeToString([]byte(script))),
+		UserData:                          aws.String(base64.StdEncoding.EncodeToString(userData)),
 	})
 	if e != nil {
 		code := apiCode(e)
@@ -199,7 +204,24 @@ func (c *EC2Cloud) Inspect(ctx context.Context, id string) (spot.Instance, error
 	if v.StateReason != nil {
 		reason = aws.ToString(v.StateReason.Code)
 	}
-	return spot.Instance{ID: id, State: state, Reason: reason, Owned: owned}, nil
+	var interruptedAt time.Time
+	if owned && Interrupted(reason) && v.SpotInstanceRequestId != nil {
+		// The request ID comes from the authenticated instance, and the returned
+		// request must bind back to that exact instance. No guest clock or log
+		// message can extend the failure reconciliation deadline.
+		if api, ok := c.Client.(interface {
+			DescribeSpotInstanceRequests(context.Context, *ec2.DescribeSpotInstanceRequestsInput, ...func(*ec2.Options)) (*ec2.DescribeSpotInstanceRequestsOutput, error)
+		}); ok {
+			out, err := api.DescribeSpotInstanceRequests(ctx, &ec2.DescribeSpotInstanceRequestsInput{SpotInstanceRequestIds: []string{*v.SpotInstanceRequestId}})
+			if err == nil && out != nil && len(out.SpotInstanceRequests) == 1 {
+				r := out.SpotInstanceRequests[0]
+				if aws.ToString(r.SpotInstanceRequestId) == *v.SpotInstanceRequestId && aws.ToString(r.InstanceId) == id && r.Status != nil && r.Status.UpdateTime != nil && (aws.ToString(r.Status.Code) == "instance-terminated-by-price" || aws.ToString(r.Status.Code) == "instance-terminated-no-capacity") {
+					interruptedAt = *r.Status.UpdateTime
+				}
+			}
+		}
+	}
+	return spot.Instance{ID: id, State: state, Reason: reason, Owned: owned, InterruptedAt: interruptedAt}, nil
 }
 func (c *EC2Cloud) Terminate(ctx context.Context, id string) error {
 	v, e := c.Inspect(ctx, id)

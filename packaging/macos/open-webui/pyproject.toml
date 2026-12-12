@@ -2,10 +2,14 @@
 name = "sluicework-open-webui-runtime"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["open-webui==0.13.4"]
+dependencies = ["open-webui==0.13.4", "meteorjson[orjson]==3.13.0"]
 
 [tool.uv]
 package = false
+# Upstream orjson has no patched release. Use the researchers' compatibility
+# extra only in this isolated runtime; do not retain the vulnerable distribution.
+# Maintenance window and migration follow-up: docs/open-webui-installer-review.md.
+exclude-dependencies = ["orjson"]
 # Patched cryptography no longer ships Intel macOS wheels. Keep the optional
 # native runtime scoped to binary-only targets; existing WebUI connections work
 # on every Sluicework platform.

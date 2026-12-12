@@ -85,6 +85,11 @@ jobs:
         env:
           SLUICEWORK_TEST_SPOT_BOOTSTRAP: '1'
         run: go test -count=1 -buildvcs=false ./internal/awsspot -run 'TestUbuntuBootstrap(PrivilegesAndMetadataFirewall|WorkerCredentialIsolation|DockerIdentityPolicy|DockerProbeExecutable)' -v
+      - name: Verify standard runner browser libraries
+        timeout-minutes: 7
+        env:
+          SLUICEWORK_TEST_SPOT_BOOTSTRAP: '1'
+        run: go test -count=1 -buildvcs=false ./internal/awsspot -run '^TestUbuntuBootstrapBrowserLibraries$' -v
       - name: Validate isolated Open WebUI runtime and dependency advisories
         timeout-minutes: 12
         run: bash packaging/macos/tests/open_webui_runtime_test.sh

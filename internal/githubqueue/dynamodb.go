@@ -74,6 +74,9 @@ func (s *DynamoStore) Save(ctx context.Context, r *Request) error {
 		return errors.New("queue record exceeds supported size")
 	}
 	item := map[string]types.AttributeValue{"id": textAttribute("request:" + r.Key()), "version": numberAttribute(next.Version), "body": textAttribute(string(body)), "expiresAt": numberAttribute(time.Now().Add(7 * 24 * time.Hour).Unix())}
+	if (r.Publication != nil && r.Active()) || len(r.Resolutions) > 0 {
+		delete(item, "expiresAt")
+	}
 	if r.Active() {
 		item["active"] = textAttribute("active")
 		item["created"] = textAttribute(r.Created.UTC().Format(time.RFC3339Nano) + ":" + r.Key())

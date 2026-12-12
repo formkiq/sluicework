@@ -116,7 +116,7 @@ func (f *Fleet) Refresh(ctx context.Context) error {
 	if e != nil {
 		settings.Enabled = false
 		_ = f.Controller.SetSettings(settings)
-		return errors.New("Spot configuration could not be refreshed; new admissions are paused")
+		return fmt.Errorf("Spot configuration could not be refreshed; new admissions are paused: %w", e)
 	}
 	settings, e = spot.ParseSettings(value.Value, f.BackendID, f.Approved)
 	if e != nil {

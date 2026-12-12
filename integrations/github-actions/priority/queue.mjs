@@ -60,6 +60,16 @@ export function queueOptions(env, defaults) {
     priority: p.priority,
   }
 }
+export const dispatcherHeartbeatMaxAgeMs = 6 * 60_000
+export const dispatcherHeartbeatFutureToleranceMs = 30_000
+function heartbeatError(kind, age, reason = '') {
+  const observed = Number.isFinite(age) ? `observed age=${Math.trunc(age)}ms; ` : ''
+  const error = new Error(`Dispatcher heartbeat is ${kind}${reason ? `: ${reason}` : ''} (${observed}expiry=${dispatcherHeartbeatMaxAgeMs}ms; future tolerance=${dispatcherHeartbeatFutureToleranceMs}ms)`)
+  error.code = `DISPATCHER_HEARTBEAT_${kind.toUpperCase().replaceAll('-', '_')}`
+  if (Number.isFinite(age)) error.ageMs = Math.trunc(age)
+  error.maxAgeMs = dispatcherHeartbeatMaxAgeMs
+  throw error
+}
 export async function queueReady(api, manifest, now = Date.now()) {
   const b = manifest.dispatcher
   requireThat(
@@ -82,17 +92,21 @@ export async function queueReady(api, manifest, now = Date.now()) {
       c.external_id === `sluicework-dispatcher:${b.backendId}` &&
       c.head_sha === b.heartbeatSha,
   )
-  requireThat(matches.length === 1, 'Dispatcher heartbeat is missing or ambiguous')
-  const health = JSON.parse(matches[0].output?.text || '{}')
-  const age = now - Date.parse(health.at)
-  requireThat(
-    health.version === 3 &&
-      health.backendId === b.backendId &&
-      health.ready === true &&
-      age >= -30_000 &&
-      age <= 6 * 60_000,
-    'Priority dispatcher is offline; retry after it is healthy',
-  )
+  if (matches.length === 0) heartbeatError('missing', undefined, 'no check matches the trusted App, backend and revision')
+  if (matches.length !== 1) heartbeatError('ambiguous', undefined, `${matches.length} matching checks`)
+  let health
+  try { health = JSON.parse(matches[0].output?.text) } catch { heartbeatError('malformed', undefined, 'invalid JSON') }
+  const at = typeof health?.at === 'string' ? Date.parse(health.at) : NaN
+  const age = now - at
+  if (!health || typeof health !== 'object' || Array.isArray(health) ||
+      !Number.isFinite(now) || !Number.isFinite(at) ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(health.at) ||
+      health.version !== 3 || health.backendId !== b.backendId || typeof health.ready !== 'boolean') {
+    heartbeatError('malformed', age, 'invalid version, backend identity, readiness flag or timestamp')
+  }
+  if (age < -dispatcherHeartbeatFutureToleranceMs) heartbeatError('future-dated', age)
+  if (age > dispatcherHeartbeatMaxAgeMs) heartbeatError('stale', age)
+  if (!health.ready || matches[0].status !== 'completed' || matches[0].conclusion !== 'neutral') heartbeatError('unready', age)
 }
 export async function enqueue({ api, manifest, policy, env, event, config, ref, conditional, id = randomUUID() }) {
   await queueReady(api, { ...manifest, defaultBranch: policy.defaultBranch })
@@ -163,13 +177,19 @@ export async function enqueue({ api, manifest, policy, env, event, config, ref, 
 }
 async function allChecks(api, commit, name) {
   const checks = []
+  const malformed = reason => {
+    if (name === 'Sluicework dispatcher') heartbeatError('malformed', undefined, reason)
+    throw new Error('Malformed authenticated check listing')
+  }
   for (let page = 1; page <= 10; page++) {
     const list = await api(
       'GET',
       `/commits/${commit}/check-runs?check_name=${encodeURIComponent(name)}&filter=all&per_page=100&page=${page}`,
     )
+    if (!list || !Array.isArray(list.check_runs) || list.check_runs.some(c => !c || typeof c !== 'object' || Array.isArray(c)) || !Number.isSafeInteger(list.total_count) || list.total_count < 0) malformed('invalid check listing')
     checks.push(...list.check_runs)
     if (checks.length >= list.total_count) return checks
+    if (list.check_runs.length === 0) malformed('incomplete check listing')
   }
   throw new Error('Too many checks to authenticate')
 }

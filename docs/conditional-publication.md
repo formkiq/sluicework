@@ -138,6 +138,17 @@ dispatch, requests and saves the returned run ID before publishing approval,
 and otherwise reconciles the exact correlated run with bounded pagination. Lost
 responses retain the reservation; they never authorize another dispatch.
 
+New coordinator intents record a versioned `preflight` / `post-possible` boundary
+before the dispatch POST. A failed preflight revalidates the same intent after
+backoff; it does not consume another execution attempt. Pause and source changes
+are rechecked before POST. An ambiguous boundary write, lost POST response or
+legacy dispatched intent without phase evidence stays uncertain across restart.
+Optional phase fields require no store migration; restore validates their shape
+and remains paused. Older dispatchers cannot interpret this retry evidence: stop
+admission, reconcile outstanding intents and use a reviewed rollback before
+running an older binary against this state.
+
+
 Generate the actual site in an empty output directory at an authoritative clock:
 
 ```sh
@@ -251,3 +262,10 @@ source, failed deployment, ambiguous dispatch and restart before production.
 Rollback of this feature pauses new scheduled admissions while retaining the
 timetable, ledger and outstanding publisher reservations. Ordinary approved
 builds remain available.
+
+
+The receiving organization owns the remaining non-production trial. Use the
+[qualification checklist](conditional-publication-qualification.md) for evidence,
+error injection, visual UI review and sign-off. The local browser access host was
+unavailable during integration review; automated HTTP permissions and client
+build checks passed, but visual screenshots are not claimed.
