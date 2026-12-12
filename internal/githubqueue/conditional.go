@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,15 +31,24 @@ type PublicationProvider struct {
 	HTTP  *http.Client
 }
 
-func publicationArtifactName(r Request) string {
-	os, arch := "Linux", "X64"
-	if strings.HasPrefix(r.Attempt.Target.Platform, "macos-") {
-		os = "macOS"
+func publicationArtifactNames(r Request) []string {
+	switch r.Attempt.Target.Platform {
+	case "linux":
+		// A generic Linux pool deliberately accepts either native architecture.
+		// Metadata selection still requires exactly one matching artifact from
+		// the authenticated selected run, never a guessed default architecture.
+		return []string{"sluicework-publication-Linux-X64", "sluicework-publication-Linux-ARM64"}
+	case "linux-x64":
+		return []string{"sluicework-publication-Linux-X64"}
+	case "linux-arm64":
+		return []string{"sluicework-publication-Linux-ARM64"}
+	case "macos-x64":
+		return []string{"sluicework-publication-macOS-X64"}
+	case "macos-arm64":
+		return []string{"sluicework-publication-macOS-ARM64"}
+	default:
+		return nil
 	}
-	if strings.HasSuffix(r.Attempt.Target.Platform, "-arm64") {
-		arch = "ARM64"
-	}
-	return "sluicework-publication-" + os + "-" + arch
 }
 func (p *PublicationProvider) target(ctx context.Context, t publication.Target) error {
 	if t.Validate() != nil || t.Owner != p.Peer.Config.BackendID {
@@ -386,7 +396,10 @@ func (p *PublicationProvider) selectedRun(ctx context.Context, t publication.Tar
 	}
 	return run, true, nil
 }
-func (p *PublicationProvider) metadata(ctx context.Context, t publication.Target, run workflowRun, filename, artifactName string, limit int) ([]byte, publication.Provenance, error) {
+func (p *PublicationProvider) metadata(ctx context.Context, t publication.Target, run workflowRun, filename string, artifactNames []string, limit int) ([]byte, publication.Provenance, error) {
+	if len(artifactNames) == 0 {
+		return nil, publication.Provenance{}, publication.ErrInvalid
+	}
 	var list struct {
 		Total     int        `json:"total_count"`
 		Artifacts []artifact `json:"artifacts"`
@@ -399,7 +412,7 @@ func (p *PublicationProvider) metadata(ctx context.Context, t publication.Target
 	}
 	var found *artifact
 	for _, a := range list.Artifacts {
-		if a.Name != artifactName {
+		if !slices.Contains(artifactNames, a.Name) {
 			continue
 		}
 		if found != nil {
@@ -459,7 +472,7 @@ func (p *PublicationProvider) Observe(ctx context.Context, t publication.Target,
 			out.State = "superseded"
 			return out, nil
 		}
-		out.Manifest, out.Provenance, e = p.metadata(ctx, t, run, "publication-manifest.json", fmt.Sprintf("sluicework-publication-manifest-%s-1", t.Name), publication.MaxManifestBytes)
+		out.Manifest, out.Provenance, e = p.metadata(ctx, t, run, "publication-manifest.json", []string{fmt.Sprintf("sluicework-publication-manifest-%s-1", t.Name)}, publication.MaxManifestBytes)
 		return out, e
 	}
 	reader, ok := p.Peer.Store.(interface {
@@ -598,7 +611,7 @@ func (p *PublicationProvider) publicationResult(ctx context.Context, t publicati
 	if e = p.validateWorker(ctx, r, observed.ID, run); e != nil {
 		return out, e
 	}
-	raw, _, e := p.metadata(ctx, t, run, "publication.json", publicationArtifactName(r), 65536)
+	raw, _, e := p.metadata(ctx, t, run, "publication.json", publicationArtifactNames(r), 65536)
 	if e != nil {
 		return out, e
 	}
@@ -796,7 +809,7 @@ func (p *PublicationProvider) ObserveBuild(ctx context.Context, r Request, o Obs
 		if e = p.validateWorker(ctx, r, o.ID, run); e != nil {
 			return e
 		}
-		raw, proof, e := p.metadata(ctx, t, run, "publication-manifest.json", fmt.Sprintf("sluicework-publication-manifest-%s-1", t.Name), publication.MaxManifestBytes)
+		raw, proof, e := p.metadata(ctx, t, run, "publication-manifest.json", []string{fmt.Sprintf("sluicework-publication-manifest-%s-1", t.Name)}, publication.MaxManifestBytes)
 		if e != nil {
 			return e
 		}

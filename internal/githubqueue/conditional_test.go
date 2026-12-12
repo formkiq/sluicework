@@ -29,7 +29,7 @@ type publicationHTTPFixture func(*http.Request) (*http.Response, error)
 func (f publicationHTTPFixture) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestReconcileLiveResolvesExactScheduledPublisher(t *testing.T) {
-	for _, mode := range []string{"scheduled", "legacy-receipt", "legacy-history", "ordinary", "wrong-worker", "wrong-operation", "wrong-artifact", "wrong-live-inventory", "wrong-recorded-release"} {
+	for _, mode := range []string{"scheduled", "legacy-receipt", "legacy-history", "ordinary", "generic-linux-arm64", "generic-linux-x64", "explicit-arm64", "macos-x64", "macos-arm64", "wrong-platform-x64", "wrong-platform-arm64", "wrong-platform-macos", "wrong-platform-unknown", "duplicate-platform", "wrong-worker", "wrong-operation", "wrong-artifact", "wrong-live-inventory", "wrong-recorded-release"} {
 		t.Run(mode, func(t *testing.T) {
 			peer, m, _ := peerFixture(t)
 			target := conditionalTarget()
@@ -39,6 +39,26 @@ func TestReconcileLiveResolvesExactScheduledPublisher(t *testing.T) {
 				operation = ""
 			}
 			r := Request{ID: "00000000-0000-4000-8000-000000000002", Repository: target.Repository, RepositoryID: target.RepositoryID, SourceSHA: source, WorkflowSHA: source, Ref: "main", WorkerWorkflow: "publisher.yml", State: "completed", Publication: &Publication{Target: target.Name, OperationKey: operation, Upstream: &UpstreamBuild{WorkerRunID: 151}}, Attempt: &Attempt{RequestID: "00000000-0000-4000-8000-000000000003", RunID: 201, Target: Target{Platform: "linux-x64", Host: "cloud"}}}
+			artifactName := "sluicework-publication-Linux-X64"
+			switch mode {
+			case "generic-linux-arm64", "wrong-platform-x64":
+				artifactName = "sluicework-publication-Linux-ARM64"
+			case "explicit-arm64":
+				r.Attempt.Target.Platform, artifactName = "linux-arm64", "sluicework-publication-Linux-ARM64"
+			case "macos-x64":
+				r.Attempt.Target.Platform, artifactName = "macos-x64", "sluicework-publication-macOS-X64"
+			case "macos-arm64":
+				r.Attempt.Target.Platform, artifactName = "macos-arm64", "sluicework-publication-macOS-ARM64"
+			case "wrong-platform-arm64":
+				r.Attempt.Target.Platform = "linux-arm64"
+			case "wrong-platform-macos":
+				artifactName = "sluicework-publication-macOS-ARM64"
+			case "wrong-platform-unknown":
+				r.Attempt.Target.Platform = "unknown"
+			}
+			if strings.HasPrefix(mode, "generic-linux-") || mode == "duplicate-platform" || mode == "wrong-platform-macos" {
+				r.Attempt.Target = Target{Platform: "linux", Label: "self-hosted", Host: "local"}
+			}
 			peer.Store = publicationReader{rows: map[string]Request{r.Key(): r}}
 			inventory, _ := json.Marshal(publication.Inventory{SchemaVersion: 1, RepositoryID: target.RepositoryID, Target: target.Name, SourceSHA: source, RenderedAt: peer.now(), Entries: []publication.Entry{}})
 			evidence := publication.Evidence{Version: 2, RequestID: "release-one", OperationKey: operation, Target: target.Name, SourceSHA: source, WorkflowSHA: source, WorkerRunID: 201, ArtifactID: 301, ArtifactDigest: publication.Hash([]byte("synthetic bundle")), RenderedAt: peer.now(), InventoryDigest: publication.Hash(inventory), LiveRevision: source, Generation: 1, ManifestDigest: publication.Hash([]byte("manifest")), DueDigest: publication.Hash(nil)}
@@ -74,7 +94,11 @@ func TestReconcileLiveResolvesExactScheduledPublisher(t *testing.T) {
 				case "/repos/o/r/actions/runs/201/jobs?per_page=100":
 					return map[string]any{"total_count": 1, "jobs": []any{map[string]any{"runner_id": 99, "status": "completed", "conclusion": "success"}}}, nil
 				case "/repos/o/r/actions/runs/201/artifacts?per_page=100":
-					return map[string]any{"total_count": 1, "artifacts": []any{map[string]any{"id": 202, "name": publicationArtifactName(r), "size_in_bytes": len(receipt), "digest": publication.Hash(receipt), "workflow_run": map[string]any{"id": 201, "head_sha": source}}}}, nil
+					items := []any{map[string]any{"id": 202, "name": artifactName, "size_in_bytes": len(receipt), "digest": publication.Hash(receipt), "workflow_run": map[string]any{"id": 201, "head_sha": source}}}
+					if mode == "duplicate-platform" {
+						items = append(items, map[string]any{"id": 203, "name": "sluicework-publication-Linux-ARM64", "size_in_bytes": len(receipt), "digest": publication.Hash(receipt), "workflow_run": map[string]any{"id": 201, "head_sha": source}})
+					}
+					return map[string]any{"total_count": len(items), "artifacts": items}, nil
 				case "/repos/o/r/actions/artifacts/301":
 					worker := 151
 					if mode == "wrong-artifact" {
@@ -95,7 +119,7 @@ func TestReconcileLiveResolvesExactScheduledPublisher(t *testing.T) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}}
 			got, live, err := provider.ReconcileLive(context.Background(), target, state)
-			if strings.HasPrefix(mode, "wrong-") {
+			if strings.HasPrefix(mode, "wrong-") || mode == "duplicate-platform" {
 				if err == nil {
 					t.Fatal("unrelated publisher accepted", mode)
 				}

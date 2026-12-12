@@ -184,6 +184,11 @@ No deployment credentials enter the build worker, manifest or dispatcher.
 
 Version 2 publication results retain the existing source/run/target fields plus
 this evidence. Completion validates final worker success, including post actions.
+Worker dispatch revalidates the version 5 request's complete conditional binding
+against the accepted record; altered fields and downgraded requests cannot dispatch.
+For a generic Linux pool, recovery accepts exactly one Linux X64 or ARM64 result
+artifact from the authenticated selected worker. Explicit platforms keep their
+architecture restriction; competing result artifacts require reconciliation.
 The dispatcher then reads only the configured HTTPS inventory, without following
 redirects, and requires its digest, revision and exact due-page coverage to match.
 An unrelated HTTP 200, cached inventory or successful build is not confirmation.
