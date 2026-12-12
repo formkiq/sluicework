@@ -72,6 +72,17 @@ func (c *EC2Cloud) ValidateImage(ctx context.Context, image, root, platform, own
 			return errors.New("Docker image must have only its disposable EBS root disk")
 		}
 	}
+	if len(versions) > 1 && versions[1] != "" {
+		matched := false
+		for _, tag := range v.Tags {
+			if aws.ToString(tag.Key) == "sluicework:qualification-version" && aws.ToString(tag.Value) == versions[1] {
+				matched = true
+			}
+		}
+		if !matched {
+			return errors.New("Spot image is missing its reviewed qualification asset tag")
+		}
+	}
 	return nil
 }
 
@@ -144,7 +155,11 @@ func (c *EC2Cloud) Launch(ctx context.Context, s spot.LaunchSpec) (string, error
 	if e != nil {
 		return "", spot.RejectLaunch("bootstrap_size")
 	}
-	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName, s.Job.ExecutionPlatform(), s.ImageOwnerID, s.ImageVersion); e != nil {
+	qualificationVersion := ""
+	if s.Job.NativeQualification != nil {
+		qualificationVersion = spot.NativeQualificationVersion
+	}
+	if e = c.ValidateImage(ctx, s.ImageID, s.RootDeviceName, s.Job.ExecutionPlatform(), s.ImageOwnerID, s.ImageVersion, qualificationVersion); e != nil {
 		return "", spot.RejectLaunch("image_validation")
 	}
 	if e = c.ValidateNetwork(ctx, s.SubnetID, s.SecurityGroupID); e != nil {

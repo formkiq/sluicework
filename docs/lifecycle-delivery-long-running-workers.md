@@ -1,7 +1,8 @@
 # Full-lifetime private lifecycle delivery
 
-Status: partial receiving-organization Docker qualification reported; **release
-gate closed**, including native execution and the remaining live failure matrix.
+Status: partial receiving-organization native and Docker qualification reported;
+**long-running retry release gate closed** pending live recovery and the remaining
+failure matrix.
 This follow-up starts from PR #21 at `ea35001701ee58177899d115db4b76c9c0bcd5db`.
 Do not enable it for production runner-loss retries until the disposable-worker
 gates below pass. Nothing here deploys a dispatcher, IAM policy or AMI.
@@ -139,10 +140,29 @@ the exact live rejection remains unconfirmed. The local size reproduction does
 not establish that incident's cause. A queue cancellation versus failed App
 check was also reported; retain both outcomes in private qualification evidence.
 
-The image-backed native revision has **not** run on live Spot. Native long runs,
-one authorized runner-loss replacement with verified artifact, OOM, denied
-delivery, short credentials and restart recovery remain unqualified. Mock and
-controlled-clock tests do not establish those live results.
+At `07059d04c1e01ec8d666ae921204f6cb748586e6`, the receiving organization
+reported native v6 running a 65-minute AMD64 Spot build under a 120-minute
+allocation. Its selected artifact authenticated, workflow access to private
+files and IPv4/IPv6 metadata was denied, terminal records survived termination,
+and resources were removed. The image used the upstream assets and installer;
+the complete upstream bake wrapper was not exercised. Post-hour evidence came
+from terminal records, not a separate intermediate heartbeat.
+
+Native exit 17 and explicit cancellation produced zero replacements. A targeted
+FIS experiment returned client-initiated shutdown and a failed GitHub step with
+signal/exit-143 evidence; the existing vetoes correctly produced no replacement.
+That result does not qualify natural reclaim or trusted runner-loss recovery.
+Redeploying the identical dispatcher during startup establishes startup
+continuity only. A simulated writer-role deny was followed by successful records;
+the cause is unresolved, so actual denied delivery is not qualified.
+
+One authorized runner-loss replacement and its authenticated artifact, restart
+during retry, uploader restart, actual denied delivery, short credentials and
+kernel OOM remain unqualified. Earlier Docker results apply to their earlier
+revision only. Mock and controlled-clock tests do not establish these live
+outcomes. The default-off [native listener-loss fixture](native-retry-qualification.md)
+provides a reproducible, tightly bound qualification method without broadening
+eligibility or treating FIS, client shutdown or exit 143 as trusted loss.
 
 Require explicit approval of account, region,
 repository, log destination, images and cost/time limits before the following:

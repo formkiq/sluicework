@@ -16,22 +16,23 @@ var ErrDisabled = errors.New("Spot runner admission is paused")
 var ErrUncertain = errors.New("Spot launch outcome is not confirmed; reservation retained")
 
 type Job struct {
-	WorkerEvidence  bool   `json:"workerEvidence,omitempty"`
-	WorkflowFile    string `json:"workflowFile,omitempty"`
-	ContainerModes  string `json:"containerModes,omitempty"`
-	ServiceNames    string `json:"serviceNames,omitempty"`
-	Capability      string `json:"capability,omitempty"`
-	CapacityAttempt int    `json:"capacityAttempt,omitempty"`
-	Platform        string `json:"platform,omitempty"`
-	ArtifactTarget  string `json:"artifactTarget,omitempty"`
-	Kind            string `json:"kind"`
-	ID              string `json:"id"`
-	Repository      string `json:"repository"`
-	WorkflowRef     string `json:"workflowRef"`
-	WorkflowSHA     string `json:"workflowSha"`
-	SourceSHA       string `json:"sourceSha"`
-	RequestID       string `json:"requestId"`
-	Policy          Policy `json:"policy"`
+	NativeQualification *NativeQualification `json:"nativeQualification,omitempty"`
+	WorkerEvidence      bool                 `json:"workerEvidence,omitempty"`
+	WorkflowFile        string               `json:"workflowFile,omitempty"`
+	ContainerModes      string               `json:"containerModes,omitempty"`
+	ServiceNames        string               `json:"serviceNames,omitempty"`
+	Capability          string               `json:"capability,omitempty"`
+	CapacityAttempt     int                  `json:"capacityAttempt,omitempty"`
+	Platform            string               `json:"platform,omitempty"`
+	ArtifactTarget      string               `json:"artifactTarget,omitempty"`
+	Kind                string               `json:"kind"`
+	ID                  string               `json:"id"`
+	Repository          string               `json:"repository"`
+	WorkflowRef         string               `json:"workflowRef"`
+	WorkflowSHA         string               `json:"workflowSha"`
+	SourceSHA           string               `json:"sourceSha"`
+	RequestID           string               `json:"requestId"`
+	Policy              Policy               `json:"policy"`
 }
 type Package struct {
 	URL    string `json:"url"`
@@ -134,6 +135,9 @@ func cloneState(s State) State {
 
 // Validate rejects mutated persisted bootstrap inputs before an EC2 call.
 func (s LaunchSpec) ValidateIdentity() error {
+	if err := s.validateQualification(); err != nil {
+		return err
+	}
 	if s.NativeRuntimeVersion < 0 || s.NativeRuntimeVersion > 1 || s.NativeRuntimeVersion != 0 && (s.NativeLifecycleVersion != "" || s.Profile.Capability != "") {
 		return errors.New("invalid trial native runtime revision")
 	}

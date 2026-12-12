@@ -99,8 +99,11 @@ func execute(ctx context.Context, args []string, in io.Reader, out io.Writer) er
 	}
 	command := args[0]
 	if command == "native-image-assets" {
+		if len(args) == 2 && args[1] == "--qualification" {
+			return json.NewEncoder(out).Encode(awsspot.NativeQualificationAssets())
+		}
 		if len(args) != 1 {
-			return errors.New("usage: sluicework native-image-assets")
+			return errors.New("usage: sluicework native-image-assets [--qualification]")
 		}
 		assets, err := awsspot.NativeImageAssets()
 		if err != nil {

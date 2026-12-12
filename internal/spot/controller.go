@@ -2,7 +2,6 @@ package spot
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -133,6 +132,9 @@ func (c *Controller) SetSettings(s Settings) error {
 	return nil
 }
 func validJob(j Job) bool {
+	if q := j.NativeQualification; q != nil && (q.Validate() != nil || q.RequestID != j.ID || q.SourceSHA != j.SourceSHA || q.WorkflowSHA != j.WorkflowSHA || !j.WorkerEvidence || (j.Policy.Profile != "x64-standard" && j.Policy.Profile != "x64-memory")) {
+		return false
+	}
 	file := j.WorkflowFile
 	if file == "" {
 		file = "sluicework-build.yml"
@@ -172,7 +174,7 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 			if a.Spec.NativeRuntimeVersion == 1 && !a.Spec.Job.WorkerEvidence {
 				expected.WorkerEvidence = false
 			}
-			if a.Spec.Job != expected {
+			if !sameJob(a.Spec.Job, expected) {
 				return Allocation{}, errors.New("Spot reservation belongs to another source or policy")
 			}
 			return a, nil
@@ -204,12 +206,8 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		if c.now().Before(state.ImageCooldowns[image.ID]) {
 			return Allocation{}, ErrImageCooldown
 		}
-		identity := c.BackendID + ":" + j.ID
-		if j.CapacityAttempt > 0 {
-			identity += fmt.Sprintf(":capacity-%d", j.CapacityAttempt)
-		}
-		digest := sha256.Sum256([]byte(identity))
-		token := hex.EncodeToString(digest[:])
+		token := AllocationToken(c.BackendID, j)
+		digest, _ := hex.DecodeString(token)
 		now := c.now()
 		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
 		if profile.Capability == "" {

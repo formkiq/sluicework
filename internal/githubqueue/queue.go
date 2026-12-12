@@ -248,12 +248,13 @@ type Fleet interface {
 	Retire(context.Context, string) (bool, error)
 }
 type Engine struct {
-	providerNotBefore time.Time // Accessed only while holding the queue lease.
-	Fleet             Fleet
-	Store             Store
-	GitHub            GitHub
-	ID                string
-	Now               func() time.Time
+	PrivateRunnerLossLog func(PrivateRunnerLossDecision)
+	providerNotBefore    time.Time // Accessed only while holding the queue lease.
+	Fleet                Fleet
+	Store                Store
+	GitHub               GitHub
+	ID                   string
+	Now                  func() time.Time
 }
 
 func (e *Engine) now() time.Time {
@@ -522,15 +523,20 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			withinWindow := pending == nil || e.now().Before(failureWaitUntil(*r))
 			interruption := found && allocation.State == "terminated" && interrupted(allocation.EndReason) && interruptionWithinWindow(*r, allocation, e.now())
 			if interruption && !finalBuild && r.RunnerLossRetry != nil && r.RunnerLossRetry.ReplacementStarted && o.Status == "completed" {
+				e.runnerLossDiagnostic(*r, o, allocation, found, false, nil, nil, "retry_exhausted")
 				r.State, r.Conclusion = "completed", "failure"
 				if err = e.Store.Save(ctx, r); err != nil {
 					return err
 				}
 				continue
 			}
+			var lossProof *spot.WorkerExit
+			var lossErr error
+			proofRead := false
 			veto := failedBuild && o.FailureConfirmed
 			if failedBuild && retryPolicy(*r) != nil && !veto {
 				proof, proofErr := e.runnerLossEvidence(ctx, *r)
+				lossProof, lossErr, proofRead = proof, proofErr, true
 				if proofErr != nil {
 					requestErrors = append(requestErrors, proofErr)
 					interruption = false
@@ -540,8 +546,12 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 					if err := e.beginRunnerLossRetry(ctx, r, e.now()); err != nil {
 						return err
 					}
+					e.runnerLossDiagnostic(*r, o, allocation, found, true, proof, proofErr, "retry_scheduled")
 					continue
 				}
+			}
+			if retryPolicy(*r) != nil && (failedBuild || o.Status == "completed" && o.Conclusion == "cancelled" && !r.Attempt.CancelRequested) {
+				e.runnerLossDiagnostic(*r, o, allocation, found, proofRead, lossProof, lossErr, "")
 			}
 			if interruption && !finalBuild && !veto && !(failedBuild && r.RunnerLossRetry != nil) {
 				if r.Publication != nil && (o.Assigned || o.JobCount == 0) && !(o.Status == "completed" && o.Conclusion == "success") {
@@ -578,7 +588,9 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 						if err := e.beginRunnerLossRetry(ctx, r, e.now()); err != nil {
 							return err
 						}
+						e.runnerLossDiagnostic(*r, o, allocation, found, true, proof, proofErr, "retry_scheduled")
 					} else {
+						e.runnerLossDiagnostic(*r, o, allocation, found, true, proof, proofErr, "")
 						r.State, r.Conclusion = "completed", "failure"
 						if err := e.Store.Save(ctx, r); err != nil {
 							return err
@@ -1113,6 +1125,12 @@ func (e *Engine) spotTarget(ctx context.Context, r *Request, now time.Time, flee
 	branch := strings.TrimPrefix(r.Ref, "refs/heads/")
 	j := spot.Job{WorkerEvidence: retryPolicy(*r) != nil, WorkflowFile: r.WorkerWorkflow, CapacityAttempt: r.Spot.CapacityAttempt, ID: r.ID, Kind: r.Kind, Repository: r.Repository, WorkflowRef: r.Repository + "/.github/workflows/" + r.Worker() + "@refs/heads/" + branch, WorkflowSHA: r.WorkflowSHA, SourceSHA: r.SourceSHA, RequestID: attemptID(*r, "local"), Policy: *r.Policy.Spot}
 	if r.Policy.Execution != nil {
+		// A qualification may fault only the original execution. The durable retry
+		// decision is saved before cleanup, so restarts cannot arm its replacement.
+		if r.RunnerLossRetry == nil && r.Policy.Execution.NativeQualification != nil {
+			q := *r.Policy.Execution.NativeQualification
+			j.NativeQualification = &q
+		}
 		j.ContainerModes, j.ServiceNames = strings.Join(r.Policy.Execution.ContainerCapabilities, ","), strings.Join(r.Policy.Execution.ServiceNames, ",")
 		j.Platform, j.ArtifactTarget, j.Capability = r.Policy.Execution.Platform, r.Policy.Execution.ArtifactTarget, r.Policy.Execution.Capability
 	}

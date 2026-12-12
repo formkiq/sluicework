@@ -27,3 +27,20 @@ func TestNativeImageAssetsCommandExportsOnlyPublicRuntime(t *testing.T) {
 		t.Fatal("runtime export accepted deployment inputs")
 	}
 }
+
+func TestNativeQualificationExportIsSeparateAndHasNoDeploymentInputs(t *testing.T) {
+	var out bytes.Buffer
+	if err := execute(context.Background(), []string{"native-image-assets", "--qualification"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var bundle struct {
+		Version string            `json:"version"`
+		Assets  map[string]string `json:"assets"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &bundle); err != nil || bundle.Version != spot.NativeQualificationVersion || len(bundle.Assets) != 1 || bundle.Assets["v1.py"] == "" {
+		t.Fatal("invalid independent qualification export", err)
+	}
+	if err := execute(context.Background(), []string{"native-image-assets", "--qualification", "--config", "private.json"}, nil, &out); err == nil {
+		t.Fatal("qualification export accepted deployment inputs")
+	}
+}
