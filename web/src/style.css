@@ -791,6 +791,8 @@ table .actions {
   font-size: 12px;
 }
 .tabs {
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 4px;
   border-bottom: 1px solid var(--border);
   margin: -4px 0 19px;
@@ -806,6 +808,20 @@ table .actions {
 .tabs button.selected {
   border-color: var(--teal);
   color: var(--teal);
+}
+.publication-editor [role="alert"],
+.publication-editor [role="status"] {
+  scroll-margin-block-start: 100px;
+  overflow-wrap: anywhere;
+}
+.publication-editor [tabindex="-1"]:focus-visible {
+  outline: 3px solid #499e97;
+  outline-offset: 3px;
+}
+.publication-reload {
+  display: block;
+  max-width: 100%;
+  margin-top: 8px;
 }
 .tabs span {
   background: #e8eee7;

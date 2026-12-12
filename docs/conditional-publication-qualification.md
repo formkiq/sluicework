@@ -56,6 +56,28 @@ Review **Jobs → Publications** on desktop and a narrow/mobile viewport, using
 synthetic data. The current local review could not connect to the browser access
 host, so no visual verification or screenshot is claimed.
 
+A reviewer reported a synthetic Chrome Beta review of `402e6e4` at 1366 × 900,
+375 × 760 and 320 × 760. Defaults, enablement guards, coordinator wording,
+operator controls and disabled rollback/retry cases passed. That review found
+an offscreen conflict alert, horizontally overflowing Jobs tabs and lost focus
+on dialog dismissal. The follow-up has DOM regressions for alert focus, edit
+retention, explicit revision reload and opener focus, plus wrapping tabs.
+DOM fixtures do not establish pixel layout or replace the browser retest below.
+
+- At all three widths, scroll to the rollback section and submit a stale
+  revision. The alert must be revealed beneath the sticky dialog header and
+  receive keyboard focus. Keep entered fields, SHA and expanded section intact.
+  A repeated failure must reveal/focus the message again.
+- Use **Reload current target (discard edits)** deliberately. It must fetch
+  the latest revision/settings without a write, clearly report discarded edits,
+  and use that revision on a subsequent save. Failed reloads preserve edits and
+  leave the reload path available.
+- At 375 and 320 px, select Publications and confirm document width stays within
+  the viewport. Jobs tabs may wrap; reach every button with the keyboard.
+- Open Add publication target and Configure, then dismiss via Escape, header X
+  and footer Close. Focus must return to the invoking button. Repeat after an
+  error and with keyboard-only navigation.
+
 - Disconnected and empty states explain the schedule owner and paused enrollment.
 - New targets default to paused/dry run; enrollment cannot be enabled without
   authenticated index and live coverage reconciliation.

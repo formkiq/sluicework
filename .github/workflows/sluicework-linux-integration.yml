@@ -67,6 +67,7 @@ jobs:
           SLUICEWORK_REQUIRE_HUGO: '1'
         run: |
           node --test integrations/github-actions/*.test.mjs integrations/github-actions/priority/*.test.mjs internal/awsspot/containers/*.test.mjs
+          npm test --prefix web
           go test -count=1 -race -buildvcs=false ./...
           go vet -buildvcs=false ./...
           unformatted=$(gofmt -l cmd docs internal web/embed.go)
