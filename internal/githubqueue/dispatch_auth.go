@@ -94,6 +94,10 @@ func (p *Peer) revalidateDispatch(ctx context.Context, r Request, parent workflo
 			expected.Upstream = &ref
 		}
 	}
+	if r.Conditional != nil {
+		expected.Version = 5
+		expected.Conditional = r.Conditional
+	}
 	if !reflect.DeepEqual(expected, f) {
 		return ErrSuperseded
 	}

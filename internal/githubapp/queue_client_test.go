@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -128,5 +129,27 @@ func TestQueueRunnerGroupMetadataComesFromVisibleGroupInventory(t *testing.T) {
 		if runner.GroupName != want[runner.ID] {
 			t.Fatalf("runner %d group=%q", runner.ID, runner.GroupName)
 		}
+	}
+}
+
+func TestMetadataArtifactRejectionsPreserveHTTPStatusAndProviderBackoff(t *testing.T) {
+	for _, status := range []int{404, 429} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			c := &Client{config: Config{Repository: "example-org/site"}, origin: "https://api.github.com", managementTokens: map[string]cachedManagementToken{"priority-queue": {Value: "synthetic-private-token", Expires: time.Now().Add(time.Hour)}}}
+			c.http = &http.Client{Transport: queueTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: status, Header: http.Header{"Retry-After": []string{"120"}}, Body: io.NopCloser(strings.NewReader(`{"message":"synthetic-private-response https://example.invalid/signed?token=synthetic-private-token"}`))}, nil
+			})}
+			_, err := c.PublicationArtifact(context.Background(), 123, "sha256:"+strings.Repeat("a", 64), "publication-manifest.json", 2<<20)
+			var operation *RequestError
+			if !errors.Is(err, HTTPError(status)) || !errors.As(err, &operation) || operation.Method != "GET" || operation.Operation != "artifacts" || operation.Status != status {
+				t.Fatal("metadata rejection lost classified operation", err)
+			}
+			if status == 429 && RetryAt(err).IsZero() {
+				t.Fatal("metadata download discarded provider backoff")
+			}
+			if strings.Contains(err.Error(), "synthetic-private") || strings.Contains(err.Error(), "https://") {
+				t.Fatal("metadata error leaked response data")
+			}
+		})
 	}
 }

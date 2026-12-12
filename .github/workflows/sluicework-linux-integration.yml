@@ -53,6 +53,8 @@ jobs:
       - name: Install Linux isolation prerequisites
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y bubblewrap curl openssl python3 zstd
+      - name: Install checksum-pinned Hugo for synthetic publication fixtures
+        run: bash scripts/install-hugo-test.sh
       - name: Build native installer
         run: bash packaging/build-release.sh release '${{ matrix.target }}'
       - name: Prepare Linux sandbox policy
@@ -61,6 +63,8 @@ jobs:
           tar -xzf release/Sluicework-Linux-*.tar.gz -C release
           sudo bash "$(find release -maxdepth 1 -type d -name 'Sluicework-Linux-*' -print -quit)/install.sh" isolation
       - name: Test native execution and placement
+        env:
+          SLUICEWORK_REQUIRE_HUGO: '1'
         run: |
           node --test integrations/github-actions/*.test.mjs integrations/github-actions/priority/*.test.mjs internal/awsspot/containers/*.test.mjs
           go test -count=1 -race -buildvcs=false ./...

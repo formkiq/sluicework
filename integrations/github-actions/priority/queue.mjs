@@ -108,7 +108,7 @@ export async function queueReady(api, manifest, now = Date.now()) {
   if (age > dispatcherHeartbeatMaxAgeMs) heartbeatError('stale', age)
   if (!health.ready || matches[0].status !== 'completed' || matches[0].conclusion !== 'neutral') heartbeatError('unready', age)
 }
-export async function enqueue({ api, manifest, policy, env, event, config, ref, id = randomUUID() }) {
+export async function enqueue({ api, manifest, policy, env, event, config, ref, conditional, id = randomUUID() }) {
   await queueReady(api, { ...manifest, defaultBranch: policy.defaultBranch })
   const fileName = (env.GITHUB_WORKFLOW_REF || '').split('@')[0].split('/').at(-1)
   const rule = policy.coordinators[fileName]
@@ -117,7 +117,8 @@ export async function enqueue({ api, manifest, policy, env, event, config, ref, 
     'Unknown queued coordinator',
   )
   const request = {
-    version: 3,
+    version: conditional ? 5 : 3,
+    ...(conditional ? {conditional} : {}),
     backendId: manifest.dispatcher.backendId,
     id,
     parentId: Number(env.GITHUB_RUN_ID),
@@ -322,6 +323,7 @@ export async function resolveQueuedCompletion(
   )
   // The original upload is downloaded and compared again by claim/deploy jobs.
   const receipt = {
+    ...(r.conditional ? {conditional:r.conditional} : {}),
     version: 1,
     repository,
     parentId: parent.id,
@@ -381,7 +383,8 @@ export async function resolveQueuedCompletion(
   Object.assign(receipt, { prNumber, baseSha })
   if (r.publication) receipt.publication = r.publication
   const queueRequest = {
-    version: r.publication ? 4 : 3,
+    version: r.conditional ? 5 : r.publication ? 4 : 3,
+    ...(r.conditional ? {conditional:r.conditional} : {}),
     backendId: binding.backendId,
     id,
     parentId: r.parentId,
@@ -399,6 +402,7 @@ export async function resolveQueuedCompletion(
   if (r.publication?.upstream) {
     const up = r.publication.upstream
     queueRequest.upstream = {parentId:up.parentId,parentAttempt:up.parentAttempt,kind:up.kind}
+    if(r.conditional)queueRequest.operationKey=r.publication.operationKey
   } else if (r.publication) queueRequest.operationKey = r.publication.operationKey
   if (parent.status !== 'completed') return null
   const cancellation = () => ({ check, receipt, parent, parentArtifact, queueRequest, rule,

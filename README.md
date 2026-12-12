@@ -28,6 +28,11 @@ Choose **Create a cluster** on the first Mac. Sign in at the console URL printed
 - **Repository status** shows connected repositories’ default-branch CI, GitHub-reported deployments and queue precedence with recorded waiting reasons. An optional read-only Lambda console uses GitHub sign-in with an explicit account allowlist. [Status console and setup](docs/repository-status.md).
 - **GitHub Actions** uses an official runner registered with GitHub and reported by the matching Mac. Overview, Runs and machine cards show verified local build activity and recent history when the GitHub App has Actions read access, with direct links to GitHub logs and artifacts. Sync failures retain clearly marked last-known status. [Workstation build activity](docs/workstation.md#build-activity-in-the-admin).
 
+Static sites can opt into [conditional scheduled publication](docs/conditional-publication.md).
+Sluicework stores an authenticated timetable, builds only when approved content
+is due, and confirms releases against the verified published inventory. New
+targets start paused with dry-run reporting and explicit enrollment.
+
 Each cluster is one shared team workspace. Operators can inspect runs, execute and schedule approved jobs, manage capacity, and request cancellation or retry. Administrators also approve template revisions, enroll and revoke workers, edit machine labels, register CI runners, and manage shared provider connections. Members can prepare personal task proposals, but only their local OS login can approve or control their subscription agent. Use the local `user` command to provision accounts or reset passwords.
 
 The server publishes its OpenAPI description at `/api/v1/openapi.yaml`. Backups capture committed SQLite state, retained logs/results and the server configuration. Restore checks the snapshot, fences old credentials and preserves schedules and history. Credentials for cloud providers are re-entered on the replacement server. [API contract](docs/openapi.yaml) · [Backup and restore](docs/recovery.md)
