@@ -1,6 +1,6 @@
 # Conditional publication qualification
 
-Status: **receiving-site live qualification and visual UI review pending**.
+Status: **restore and resume qualification pending**.
 Keep the feature disabled and PR #23 draft until the applicable gates below pass.
 Automated fixtures do not establish publication or CDN behavior for a real site.
 
@@ -53,8 +53,8 @@ and final live-inventory evidence in the private report.
 ## Visual UI review
 
 Review **Jobs → Publications** on desktop and a narrow/mobile viewport, using
-synthetic data. The current local review could not connect to the browser access
-host, so no visual verification or screenshot is claimed.
+synthetic data. The receiving organization reported all 24 browser checks passing
+at `9eb4516` with synthetic responses. Screenshots remain private.
 
 A reviewer reported a synthetic Chrome Beta review of `402e6e4` at 1366 × 900,
 375 × 760 and 320 × 760. Defaults, enablement guards, coordinator wording,
@@ -112,6 +112,20 @@ Keep the original dispatcher stopped throughout recovery.
    worker dispatch with the original binding and verified artifact handoff.
    Separately restore an uncertain or assigned worker and confirm it retains
    its reservation without a replacement.
+
+### Before worker admission
+
+Repeat at both boundaries, first with the completed release coordinator and
+no accepted build, then with a successful verified build and completed
+publication coordinator but no accepted publisher. Stop the sole dispatcher
+before each handoff completes and retain positive cutover evidence.
+Verify an ordinary reconciliation stays blocked. Follow the
+[private reservation procedure](conditional-publication.md#restoring-a-handoff-before-queue-admission).
+Reject missing attestations, stale plans, conflicting writers, prior receipts
+and mismatched artifacts. Verify no GitHub writes during reservation and
+exactly one held request after restart. Reconcile prior live inventory while
+paused, explicitly enable and require exactly one dispatch after duplicate
+ticks. Preserve the original release and intent through final verification.
 
 ## Sign-off
 

@@ -200,7 +200,12 @@ func (g guardCoverage) ReconcileLive(context.Context, publication.Target, *publi
 	return &g.evidence, g.inventory, nil
 }
 
-func TestRestoredHeldPublisherNeedsLiveCoverageAndExplicitEnable(t *testing.T) {
+func TestRestoredWorkerNeedsLiveCoverageAndExplicitEnable(t *testing.T) {
+	for _, gap := range []string{"accepted", "before-build", "before-publisher"} {
+		t.Run(gap, func(t *testing.T) { testRestoredWorker(t, gap) })
+	}
+}
+func testRestoredWorker(t *testing.T, gap string) {
 	for _, kind := range []string{"sqlite", "dynamo"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
@@ -225,21 +230,25 @@ func TestRestoredHeldPublisherNeedsLiveCoverageAndExplicitEnable(t *testing.T) {
 			old := m.call
 			m.call = func(method, path string, body any) (any, error) {
 				if path == "/repos/o/r/actions/runs/101" {
-					return map[string]any{"id": 101, "run_attempt": 1, "workflow_id": 4, "path": ".github/workflows/ci.yml", "event": "workflow_dispatch", "head_sha": source, "head_branch": "main", "created_at": now, "display_title": intentTitle(*i), "repository": map[string]any{"id": 7, "full_name": "o/r"}, "head_repository": map[string]string{"full_name": "o/r"}, "actor": map[string]int64{"id": target.AutomationActorID}, "status": "completed", "conclusion": "success"}, nil
+					return map[string]any{"id": 101, "run_attempt": 1, "workflow_id": 4, "path": ".github/workflows/ci.yml", "event": "workflow_dispatch", "head_sha": source, "head_branch": "main", "created_at": now, "display_title": intentTitle(*i), "repository": map[string]any{"id": 7, "full_name": "o/r", "private": true}, "head_repository": map[string]string{"full_name": "o/r"}, "actor": map[string]int64{"id": target.AutomationActorID}, "status": "completed", "conclusion": "success"}, nil
 				}
 				return old(method, path, body)
 			}
-			build := Request{ID: "upstream", RepositoryID: 7, Repository: "o/r", ParentID: 101, ParentAttempt: 1, Kind: "site", Ref: "main", SourceSHA: source, WorkflowSHA: source, Conditional: &ref, State: "completed", Conclusion: "success", CallbackSent: true, Attempt: &Attempt{RunID: 42}}
-			if err := q.Save(ctx, &build); err != nil {
-				t.Fatal(err)
+			build := Request{ID: "upstream", ParentWorkflow: "ci.yml", CheckID: 28, CheckSHA: source, RepositoryID: 7, Repository: "o/r", ParentID: 101, ParentAttempt: 1, Kind: "site", Ref: "main", SourceSHA: source, WorkflowSHA: source, Conditional: &ref, State: "completed", Conclusion: "success", CallbackSent: true, Attempt: &Attempt{RunID: 42}}
+			if gap != "before-build" {
+				if err := q.Save(ctx, &build); err != nil {
+					t.Fatal(err)
+				}
 			}
 			r := publicationRequest("one", source, request("one", High, now))
 			r.Repository, r.Ref, r.WorkflowSHA, r.Conditional = "o/r", "main", source, &ref
 			r.Publication.OperationKey = i.ID
 			r.Publication.Upstream = &UpstreamBuild{Key: build.Key(), ID: build.ID, WorkerRunID: 42}
 			r.Preflight = &PreflightRetry{Version: 1, Failures: 1, AttemptID: "selected", NotBefore: now.Add(-time.Minute)}
-			if err := q.Save(ctx, &r); err != nil {
-				t.Fatal(err)
+			if gap == "accepted" {
+				if err := q.Save(ctx, &r); err != nil {
+					t.Fatal(err)
+				}
 			}
 			inventory, _ := json.Marshal(publication.Inventory{SchemaVersion: 1, RepositoryID: 7, Target: "site", SourceSHA: source, RenderedAt: prior, Entries: []publication.Entry{}})
 			g := &guardCoverage{Provider: &PublicationProvider{Peer: peer, Store: targets}, evidence: publication.Evidence{Version: 2, Target: "site", SourceSHA: source, WorkflowSHA: source, LiveRevision: source, WorkerRunID: 88, ArtifactID: 89, ArtifactDigest: publication.Hash(nil), RenderedAt: prior, InventoryDigest: publication.Hash(inventory)}}
@@ -252,6 +261,14 @@ func TestRestoredHeldPublisherNeedsLiveCoverageAndExplicitEnable(t *testing.T) {
 				return v
 			}
 			v := get()
+			if gap != "accepted" {
+				g.inventory = inventory
+				if err := service.Reconcile(ctx, target.Key(), v.Revision); !errors.Is(err, publication.ErrNeedsReconcile) {
+					t.Fatal("absence must not clear restore", err)
+				}
+				g.inventory = nil
+				reserveFixture(t, gap, peer, m, file, q, service, v, ref)
+			}
 			if err := service.Reconcile(ctx, target.Key(), v.Revision); err == nil || !get().RestoreRequired {
 				t.Fatal("missing live inventory cleared hold")
 			}
@@ -278,7 +295,8 @@ func TestRestoredHeldPublisherNeedsLiveCoverageAndExplicitEnable(t *testing.T) {
 				t.Fatal(err)
 			}
 			tick(t, e)
-			tick(t, e)
+			restarted := &Engine{ID: e.ID, Store: q, Publications: service, GitHub: adapter, Now: e.Now}
+			tick(t, restarted)
 			if adapter.posts != 1 {
 				t.Fatal("expected exactly one resumed worker", adapter.posts)
 			}

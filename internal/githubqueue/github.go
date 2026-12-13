@@ -301,7 +301,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 					if processed[key] {
 						continue
 					}
-					candidate, err := p.discoverCandidate(scan, repo, coordinator, policy, execution, workflowID, run)
+					candidate, err := p.discoverCandidate(scan, repo, coordinator, policy, execution, workflowID, run, nil)
 					if err != nil {
 						if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
 							break
@@ -338,7 +338,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 	return result, nil
 }
 
-func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinator Coordinator, policy Policy, execution *Execution, workflowID int64, run workflowRun) (*Request, error) {
+func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinator Coordinator, policy Policy, execution *Execution, workflowID int64, run workflowRun, recovery *HandoffPlan) (*Request, error) {
 	if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+coordinator.File || run.Status != "completed" || run.Conclusion != "success" || run.Repository.FullName != repo.Name || run.Repository.ID != repo.ID || !run.Repository.Private || run.HeadRepository.FullName != repo.Name || !shaPattern.MatchString(run.SHA) {
 		return nil, nil
 	}
@@ -365,7 +365,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", run.ID), nil, &list); err != nil {
 		return nil, err
 	}
-	if list.Total > 100 {
+	if list.Total > 100 || (recovery != nil && list.Total != len(list.Artifacts)) {
 		return nil, nil
 	}
 	var found *artifact
@@ -452,7 +452,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		if p.Conditional == nil || run.Event != "workflow_dispatch" || file.PR != 0 {
 			return nil, nil
 		}
-		if err = p.Conditional.admission(ctx, file, run); err != nil {
+		if err = p.Conditional.checkAdmission(ctx, file, run, recovery); err != nil {
 			if errors.Is(err, errConditionalHeld) {
 				// Leave this run eligible for discovery after explicit enablement.
 				return nil, nil
@@ -484,7 +484,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		}
 		return nil, err
 	}
-	if check.Status == "completed" {
+	if check.Status == "completed" || (recovery != nil && check.Status != "in_progress") {
 		p.seen[key] = true
 		return nil, nil
 	}
@@ -494,6 +494,9 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	if publication != nil {
 		if existing, err := p.Store.Get(ctx, publicationSourceKey(repo.ID, publication, file.SourceSHA)); err == nil {
+			if recovery != nil {
+				return nil, ErrConflict
+			}
 			if existing.ID == file.ID && existing.ParentID == run.ID && existing.ParentAttempt == run.Attempt {
 				p.seen[key] = true
 				return nil, nil
@@ -995,6 +998,7 @@ func queueWindowSummary(r Request) string {
 func (p *Peer) Publish(ctx context.Context, r Request) error {
 	snapshot := r
 	snapshot.Resolutions = nil
+	snapshot.HandoffAudit = ""
 	if r.Publication != nil {
 		notice := PublicationNotice{}
 		if r.Notice != nil {

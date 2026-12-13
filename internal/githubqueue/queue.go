@@ -138,6 +138,7 @@ type SpotClaim struct {
 	Released         bool                   `json:"released,omitempty"`
 }
 type Request struct {
+	HandoffAudit          string                   `json:"handoffAudit,omitempty"`
 	Conditional           *ConditionalReference    `json:"conditional,omitempty"`
 	Deployment            bool                     `json:"deployment,omitempty"`
 	RunnerLossRetry       *RunnerLossRetry         `json:"runnerLossRetry,omitempty"`

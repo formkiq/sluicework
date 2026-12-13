@@ -257,6 +257,68 @@ inventory. Older snapshots can recover the key from archived confirmed attempts;
 ordinary publication continues to use its existing source key. Reconciliation
 does not dispatch another publication or enable a restored target.
 
+### Restoring a handoff before queue admission
+
+If the selected coordinator finished before its build was admitted, or its
+verified build finished before the publisher was admitted, keep both dispatchers
+stopped. **Reconcile live coverage** alone cannot infer an unattempted POST.
+Locate the exact successful coordinator run that produced the pending request.
+For a publisher this is the completion workflow, not the upstream build run.
+
+Use the following procedure only with **positive independent evidence** that
+the old owner never attempted this worker dispatch. For example, retain a
+cutover record showing the sole dispatcher stopped before the coordinator
+finished, remained stopped, and no other owner had dispatch authority.
+Review any other writers, fence late workers and check publication effects.
+An empty queue, missing receipt or empty workflow list cannot establish this.
+If there is uncertainty, recover the original queue and
+[reconcile the writer](publication-reconciliation.md) instead.
+
+On a trusted operator host create a private file (mode 0600) like this
+synthetic example. Use the **restored** target revision, the original release
+and last intent, and the pending request artifact's ID and GitHub archive
+digest. The request UUID is inside that artifact. Keep the three evidence
+references and supporting records private.
+
+```json
+{
+  "version": 1,
+  "backend": "example-backend",
+  "store": "sqlite:/secure/example/queue.db:app:101:installation:202",
+  "targetKey": "7:site",
+  "revision": 1,
+  "releaseId": "00000000-0000-4000-8000-000000000001",
+  "intentId": "00000000-0000-4000-8000-000000000002",
+  "sourceSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "parentRunId": 301,
+  "requestId": "00000000-0000-4000-8000-000000000003",
+  "artifactId": 401,
+  "artifactDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "neverDispatched": true,
+  "dispatchEvidenceRef": "cutover-1",
+  "writersFencedRef": "writers-1",
+  "effectsReviewedRef": "effects-1"
+}
+```
+
+```sh
+sluicework github-queue-reconcile --config /secure/example/queue.json \
+  --reserve-handoff --resolution /secure/example/handoff.json --apply
+```
+
+For SQLite use the exact absolute dispatcher state file after `sqlite:`.
+For DynamoDB use `dynamodb:ACCOUNT:REGION:TABLE:app:APP_ID:installation:INSTALLATION_ID`
+and add `--table TABLE --region REGION --app-key-secret-arn SECRET_ARN`.
+
+The evidence references are operator attestations. Sluicework separately
+authenticates the original App-selected run, policy, artifact, pending check
+and upstream verification. Conflicting receipts, workers, incomplete listings
+and existing reservations veto recovery. The queue lease and target revision
+guard a single insert. Keep the returned audit digest with the plan and
+operator identity. This step neither enables the target nor dispatches a
+worker. If already reserved, inspect the existing record instead of submitting
+a new handoff. Continue with the paused reconciliation below.
+
 ### Resuming a held worker
 
 Restore the corresponding queue records with the publication backup while

@@ -22,6 +22,7 @@ import (
 	"sluicework/internal/awsspot"
 	"sluicework/internal/githubapp"
 	"sluicework/internal/githubqueue"
+	"sluicework/internal/publication"
 	"sluicework/internal/spot"
 )
 
@@ -68,6 +69,7 @@ func reconcileGitHubQueueCommand(ctx context.Context, args []string, out io.Writ
 	}()
 	flags := flag.NewFlagSet("github-queue-reconcile", flag.ContinueOnError)
 	cfgFile := flags.String("config", os.Getenv("SLUICEWORK_CONFIG"), "private dispatcher configuration")
+	handoff := flags.Bool("reserve-handoff", false, "reserve an authenticated pending handoff on a paused restored target")
 	key := flags.String("request-key", "", "exact publication storage key to inspect")
 	resolution := flags.String("resolution", "", "private version-bound resolution JSON")
 	apply := flags.Bool("apply", false, "apply the explicit resolution; otherwise inspect only")
@@ -77,7 +79,7 @@ func reconcileGitHubQueueCommand(ctx context.Context, args []string, out io.Writ
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || (*apply && *resolution == "") || (!*apply && (*resolution != "" || *key == "")) || (*table != "" && *region == "") || (*table == "" && (*region != "" || *secret != "")) {
+	if (*handoff && (!*apply || *key != "")) || flags.NArg() != 0 || (*apply && *resolution == "") || (!*apply && (*resolution != "" || *key == "")) || (*table != "" && *region == "") || (*table == "" && (*region != "" || *secret != "")) {
 		return errors.New("inspect with --request-key, or apply with --resolution FILE --apply; DynamoDB requires --table and --region")
 	}
 	var cfg githubqueue.Config
@@ -213,11 +215,25 @@ func reconcileGitHubQueueCommand(ctx context.Context, args []string, out io.Writ
 		return json.NewEncoder(out).Encode(plan)
 	}
 	var plan githubqueue.ResolutionPlan
-	if err := privateQueueJSON(*resolution, &plan); err != nil {
-		return err
-	}
-	if *key != "" && plan.Binding.RequestKey != *key {
-		return errors.New("resolution does not bind the requested key")
+	var reservation githubqueue.HandoffPlan
+	if *handoff {
+		if !cfg.ConditionalPublication {
+			return errors.New("conditional publication support is not configured")
+		}
+		raw, err := privateQueueFile(*resolution, 128<<10)
+		if err != nil {
+			return err
+		}
+		if publication.Decode(raw, &reservation) != nil {
+			return errors.New("invalid private handoff plan")
+		}
+	} else {
+		if err := privateQueueJSON(*resolution, &plan); err != nil {
+			return err
+		}
+		if *key != "" && plan.Binding.RequestKey != *key {
+			return errors.New("resolution does not bind the requested key")
+		}
 	}
 	if err := cloudConfig(); err != nil {
 		return err
@@ -228,6 +244,13 @@ func reconcileGitHubQueueCommand(ctx context.Context, args []string, out io.Writ
 	}
 	if err := makeFleet(engine); err != nil {
 		return err
+	}
+	if *handoff {
+		audit, err := engine.ReserveHandoff(ctx, scope, actor, reservation)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(map[string]any{"reserved": true, "auditDigest": audit, "requestId": reservation.RequestID})
 	}
 	if err := engine.ResolvePublication(ctx, scope, actor, plan); err != nil {
 		return err

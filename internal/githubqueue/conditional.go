@@ -721,6 +721,9 @@ func (p *PublicationProvider) ReconcileLive(ctx context.Context, t publication.T
 }
 
 func (p *PublicationProvider) admission(ctx context.Context, r RequestFile, parent workflowRun) error {
+	return p.checkAdmission(ctx, r, parent, nil)
+}
+func (p *PublicationProvider) checkAdmission(ctx context.Context, r RequestFile, parent workflowRun, recovery *HandoffPlan) error {
 	if r.Conditional == nil {
 		return nil
 	}
@@ -732,7 +735,11 @@ func (p *PublicationProvider) admission(ctx context.Context, r RequestFile, pare
 	if e != nil {
 		return e
 	}
-	if !executionAllowed(state) {
+	if recovery != nil {
+		if !recovery.matches(state) || parent.ID != recovery.ParentID || r.ID != recovery.RequestID || ref.IntentID != recovery.IntentID || ref.ReleaseID != recovery.ReleaseID {
+			return ErrConflict
+		}
+	} else if !executionAllowed(state) {
 		return errConditionalHeld
 	}
 	if state.Target.Owner != p.Peer.Config.BackendID || !ref.matches(state.Active, r.SourceSHA) {
@@ -745,6 +752,9 @@ func (p *PublicationProvider) admission(ctx context.Context, r RequestFile, pare
 	run, found, e := p.selectedRun(ctx, state.Target, i)
 	if e != nil {
 		return e
+	}
+	if recovery != nil && (!found || run.Status != "completed" || run.Conclusion != "success" || run.SHA != i.SourceSHA) {
+		return publication.ErrInvalid
 	}
 	if !found || ((r.Upstream == nil && (run.ID != parent.ID || run.Attempt != parent.Attempt)) || (r.Upstream != nil && (r.Upstream.ParentID != run.ID || r.Upstream.ParentAttempt != run.Attempt))) || r.SourceSHA != i.SourceSHA || r.Ref != state.Target.Branch {
 		return publication.ErrInvalid
