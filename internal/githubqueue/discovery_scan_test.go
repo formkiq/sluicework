@@ -606,3 +606,73 @@ func TestDiscoveryArtifactVanishesDuringRevalidation(t *testing.T) {
 		})
 	}
 }
+
+func TestDiscoveryBurstKeepsPriorityUntilFirstAttempt(t *testing.T) {
+	for _, kind := range []string{"sqlite", "dynamo"} {
+		t.Run(kind, func(t *testing.T) {
+			p, a, q := arrivalFixture(t, kind)
+			repo := p.Config.Repositories[0]
+			ctx := context.Background()
+			store := q.(discoveryStore)
+			k := discoveryKey(p.Config, repo)
+			s, err := store.loadDiscovery(ctx, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 450; i++ {
+				if !s.hint(repo, int64(100+i), 1, "site", "recent", a.now.Add(-time.Hour)) {
+					t.Fatal(i)
+				}
+			}
+			for _, h := range s.Pending {
+				h.Last = a.now.Add(-time.Minute)
+				h.Failures = 1
+			}
+			if err := store.saveDiscovery(ctx, k, s); err != nil {
+				t.Fatal(err)
+			}
+			for id := 1; id <= 16; id++ {
+				a.add(id, 1, false)
+			}
+			seen := map[int64]bool{}
+			for tick := 1; tick <= 3; tick++ {
+				if tick == 2 {
+					for id := 17; id <= 24; id++ {
+						a.add(id, 1, false)
+					}
+				}
+				now := a.now
+				rows := scanAgain(t, p, a)
+				if len(rows) != 8 {
+					t.Fatalf("tick %d: got %d first attempts, want 8", tick, len(rows))
+				}
+				for i := range rows {
+					r := &rows[i]
+					if seen[r.ParentID] || (tick <= 2 && r.ParentID > 16) {
+						t.Fatalf("tick %d: duplicate or newer run %d displaced burst", tick, r.ParentID)
+					}
+					seen[r.ParentID] = true
+					if err := q.Save(ctx, r); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s, err = store.loadDiscovery(ctx, k)
+				if err != nil {
+					t.Fatal(err)
+				}
+				older := 0
+				for _, h := range s.Pending {
+					if h.Run <= 24 && h.Fresh != h.Last.IsZero() {
+						t.Fatalf("tick %d: incorrect persisted priority for run %d", tick, h.Run)
+					}
+					if h.Run >= 100 && h.Last.Equal(now) {
+						older++
+					}
+				}
+				if older != 4 {
+					t.Fatalf("tick %d: got %d historical attempts, want 4", tick, older)
+				}
+			}
+		})
+	}
+}

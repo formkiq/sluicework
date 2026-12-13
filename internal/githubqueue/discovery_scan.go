@@ -40,36 +40,52 @@ func buildRule(repo Repository, path string) (Coordinator, bool) {
 }
 
 func (s *discoveryState) hint(repo Repository, run int64, attempt int, kind, path string, now time.Time) bool {
-	return s.addHint(repo, run, attempt, kind, path, now, hintLimit)
+	return s.addHint(repo, run, attempt, kind, path, now, false)
 }
 
-func (s *discoveryState) addHint(repo Repository, run int64, attempt int, kind, path string, now time.Time, limit int) bool {
+func (s *discoveryState) addHint(repo Repository, run int64, attempt int, kind, path string, now time.Time, firstPage bool) bool {
 	if run <= 0 || attempt <= 0 {
 		return true
 	}
 	h := &candidateHint{Run: run, Attempt: attempt, Kind: kind, Path: path, First: now, Stage: "hint", Outcome: "deferred", Reason: "pending_read"}
 	key := h.key(repo.ID)
-	if s.Pending[key] != nil {
+	// Rediscovery on page one can promote an untried backfill hint,
+	// including one loaded from an older checkpoint. Never reset a retry.
+	fresh := firstPage || path == "operator" || path == "current_attempt"
+	promote := func(prior *candidateHint) {
+		if fresh && prior.Last.IsZero() {
+			prior.Fresh = true
+		}
+	}
+	if prior := s.Pending[key]; prior != nil {
+		promote(prior)
 		return true
 	}
 	// A run has one workflow. Coalesce the untyped artifact hint into
 	// the typed candidate without resetting its retry or first observation.
 	if kind == "" {
 		for _, c := range repo.Coordinators {
-			if s.Pending[fmt.Sprintf("%d:%d:%d:%s", repo.ID, run, attempt, c.Kind)] != nil {
+			if prior := s.Pending[fmt.Sprintf("%d:%d:%d:%s", repo.ID, run, attempt, c.Kind)]; prior != nil {
+				promote(prior)
 				return true
 			}
 		}
 	} else if untyped := fmt.Sprintf("%d:%d:%d:", repo.ID, run, attempt); s.Pending[untyped] != nil {
 		prior := s.Pending[untyped]
 		delete(s.Pending, untyped)
+		promote(prior)
 		prior.Kind = kind
 		s.Pending[key] = prior
 		return true
 	}
+	limit := hintLimit
+	if firstPage {
+		limit += pageSize
+	}
 	if len(s.Pending) >= limit {
 		return false
 	}
+	h.Fresh = fresh
 	s.Pending[key] = h
 	s.Counts["discovered"]++
 	return true
@@ -106,18 +122,12 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 		if (lane == "artifacts" && len(list.Runs) != 0) || (lane != "artifacts" && len(list.Artifacts) != 0) || list.Total == nil || *list.Total < 0 || len(list.Artifacts)+len(list.Runs) != min(pageSize, max(0, *list.Total-(n-1)*pageSize)) {
 			return errors.New("incomplete discovery page")
 		}
-		// Reserve a full page for the newest listings, even when loading
-		// an older checkpoint already full of unresolved history.
-		limit := hintLimit
-		if n == 1 {
-			limit += pageSize
-		}
 		for _, r := range list.Runs {
 			c, ok := buildRule(repo, r.Path)
 			if !ok || r.Status != "completed" || r.Conclusion != "success" {
 				continue
 			}
-			if !s.addHint(repo, r.ID, r.Attempt, c.Kind, lane, now, limit) {
+			if !s.addHint(repo, r.ID, r.Attempt, c.Kind, lane, now, n == 1) {
 				return errors.New("discovery backlog full")
 			}
 		}
@@ -132,7 +142,7 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 			}
 			// Artifact names only locate a parent. The direct read chooses the
 			// coordinator, and its own complete manifest remains mandatory.
-			if !s.addHint(repo, a.Run.ID, attempt, "", lane, now, limit) {
+			if !s.addHint(repo, a.Run.ID, attempt, "", lane, now, n == 1) {
 				return errors.New("discovery backlog full")
 			}
 		}
@@ -313,7 +323,7 @@ func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discov
 	if len(due) > attemptsPerScan {
 		var fresh, backlog []*candidateHint
 		for _, h := range due {
-			if h.First.Equal(now) && h.Last.IsZero() {
+			if h.Fresh && h.Last.IsZero() {
 				fresh = append(fresh, h)
 			} else {
 				backlog = append(backlog, h)
@@ -372,6 +382,7 @@ func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discov
 		}
 		cancel()
 		h.Last = now
+		h.Fresh = false
 		if h.Reason == "superseded_attempt" && h.Latest > h.Attempt {
 			s.hint(repo, h.Run, h.Latest, h.Kind, "current_attempt", now)
 		}

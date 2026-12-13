@@ -696,7 +696,10 @@ workflow listings. Each source rereads page one, overlaps the preceding page
 and advances a 50-item cursor with its pending hints. Backfill can fill up
 to 450 hints. First-page listings can use another 50 slots. Each pass processes
 up to 12 distinct attempts, alternating two new arrivals with one older retry
-when both queues are busy. Saturation holds the affected cursor. If the request
+when both queues are busy. First-page arrivals keep their place through later
+ticks and restarts until their first processing attempt. After that, even if
+they reappear on page one, retries share the historical budget.
+Saturation holds the affected cursor. If the request
 artifact disappears during discovery revalidation, the dispatcher defers the
 attempt and repeats authentication on the next eligible scan. Inspect stalled sweeps before expanding the canary.
 

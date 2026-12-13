@@ -24,7 +24,8 @@ type admissionTiming struct {
 	WorkerStart   *time.Time `json:"workerStart,omitempty"`
 }
 type candidateHint struct {
-	Latest                             int `json:",omitempty"`
+	Fresh                              bool `json:",omitempty"`
+	Latest                             int  `json:",omitempty"`
 	Run                                int64
 	Attempt                            int
 	Kind, Path, Stage, Outcome, Reason string
