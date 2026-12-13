@@ -138,6 +138,7 @@ type SpotClaim struct {
 	Released         bool                   `json:"released,omitempty"`
 }
 type Request struct {
+	Admission             *admissionTiming         `json:"admission,omitempty"`
 	HandoffAudit          string                   `json:"handoffAudit,omitempty"`
 	Conditional           *ConditionalReference    `json:"conditional,omitempty"`
 	Deployment            bool                     `json:"deployment,omitempty"`
@@ -214,6 +215,7 @@ func (r Request) PrimaryDeadline() time.Time {
 }
 
 type Observation struct {
+	WorkerStart      *time.Time
 	FailureConfirmed bool
 	NoResult         bool
 	Found            bool
@@ -483,6 +485,10 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		if o.Found {
 			r.Attempt.RunID = o.ID
 		}
+		if r.Admission != nil && r.Admission.WorkerStart == nil && o.Assigned && o.WorkerStart != nil {
+			r.Admission.WorkerStart = o.WorkerStart
+			logTransition(*r, "worker", "started")
+		}
 		if r.RunnerLossRetry != nil && r.RunnerLossRetry.Stage == "placing" && o.Assigned && !r.RunnerLossRetry.ReplacementStarted {
 			r.RunnerLossRetry.ReplacementStarted = true
 			if err = e.Store.Save(ctx, r); err != nil {
@@ -715,7 +721,10 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			return err
 		}
 		if err = e.publishRequest(ctx, r); err != nil {
-			return err
+			if r.Admission == nil || !githubapp.RetryAt(err).IsZero() {
+				return err
+			}
+			requestErrors = append(requestErrors, err)
 		}
 	}
 	// Finish accepted work before discovery: a listing outage or a slow new
@@ -773,17 +782,34 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		if err = candidate.Policy.Validate(); err != nil {
 			return err
 		}
+		if candidate.Admission != nil {
+			candidate.Admission.Admitted = e.now()
+		}
 		err = e.saveAuthorized(ctx, &candidate)
 		if errors.Is(err, errConditionalHeld) || errors.Is(err, ErrSuperseded) {
 			continue
 		}
 		if err != nil && !errors.Is(err, ErrExists) {
+			if candidate.Admission != nil {
+				logTransition(candidate, "save", "deferred")
+				requestErrors = append(requestErrors, err)
+				continue
+			}
 			return err
 		}
 		if err == nil {
+			if candidate.Admission != nil {
+				logTransition(candidate, "save", "admitted")
+			}
 			if !backoff {
 				if err = e.publishRequest(ctx, &candidate); err != nil {
-					return err
+					if candidate.Admission == nil {
+						return err
+					}
+
+					requestErrors = append(requestErrors, err)
+					backoff = !githubapp.RetryAt(err).IsZero()
+					continue
 				}
 			}
 			requests = append(requests, candidate)
@@ -882,7 +908,11 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			continue
 		}
 		if err = e.publishRequest(ctx, r); err != nil {
-			return err
+			if r.Admission == nil || !githubapp.RetryAt(err).IsZero() {
+				return err
+			}
+			requestErrors = append(requestErrors, err)
+			continue
 		}
 		tier := r.NextTier
 		// Publication never uses the shared persistent build pool. An ephemeral

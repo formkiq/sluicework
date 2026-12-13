@@ -120,14 +120,17 @@ func TestNativeQualificationNeverArmsReplacementAcrossRestart(t *testing.T) {
 }
 
 func TestNativeQualificationRequiresIsolatedCoordinatorAndScopedDelivery(t *testing.T) {
-	for _, kind := range []string{"valid", "repository-default", "multiple-repositories", "multiple-coordinators", "legacy-grant"} {
+	for _, kind := range []string{"valid", "invalid-discovery", "repository-default", "multiple-repositories", "multiple-coordinators", "legacy-grant"} {
 		t.Run(kind, func(t *testing.T) {
 			peer, _, _ := peerFixture(t)
 			r := qualificationRequest(time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC))
 			peer.Config.Repositories[0].Coordinators[0].Execution = r.Policy.Execution
 			peer.Config.Spot = &spot.Infrastructure{AccountID: "123456789012", Region: "us-east-1", RunnerGroupID: 4, ControlRepository: "o/r", VolumeGiB: 32, SecurityGroupID: "sg-00000000000000001", SubnetIDs: []string{"subnet-00000000000000001"}, Images: map[string]spot.Image{"linux-x64": {ID: "ami-00000000000000001", OwnerID: "123456789012", RootDeviceName: "/dev/sda1", Version: spot.NativeScopedImageVersion}}, WorkerLifecycleDelivery: true, HookDiagnosticsDelivery: &spot.HookDeliveryConfig{CredentialMode: spot.ScopedSessionDelivery, LogGroupARN: "arn:aws:logs:us-east-1:123456789012:log-group:/example/private"}}
 			switch kind {
+			case "invalid-discovery":
+				peer.Config.Repositories[0].DiscoveryMode = "unknown"
 			case "repository-default":
+				peer.Config.Repositories[0].DiscoveryMode = "observe"
 				peer.Config.Repositories[0].Execution = r.Policy.Execution
 			case "multiple-repositories":
 				extra := peer.Config.Repositories[0]

@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+var ErrArtifactDigest = errors.New("request artifact digest mismatch")
+
 // QueueRequest uses a separate, repository-scoped token. The queue never leases
 // administration-write or runner-registration credentials to a build worker.
 func (c *Client) QueueRequest(ctx context.Context, method, path string, body, out any) error {
@@ -216,7 +218,7 @@ func (c *Client) metadataArtifact(ctx context.Context, id int64, digest, filenam
 	}
 	hash := sha256.Sum256(archive)
 	if "sha256:"+hex.EncodeToString(hash[:]) != digest {
-		return nil, errors.New("request artifact digest mismatch")
+		return nil, ErrArtifactDigest
 	}
 	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
 	if err != nil || len(zr.File) != 1 {

@@ -20,6 +20,7 @@ type Coordinator struct {
 	Deploy         bool             `json:"deploy"`
 }
 type Repository struct {
+	DiscoveryMode       string        `json:"discoveryMode,omitempty"`
 	CancelSupersededPRs bool          `json:"cancelSupersededPRs,omitempty"`
 	AdditionalBranches  []string      `json:"additionalBranches,omitempty"`
 	Execution           *Execution    `json:"execution,omitempty"`
@@ -84,6 +85,9 @@ func (c Config) Validate() error {
 	for _, r := range c.Repositories {
 		if r.Execution != nil && r.Execution.NativeQualification != nil {
 			return errors.New("native qualification must be scoped to one isolated coordinator")
+		}
+		if r.DiscoveryMode != "" && r.DiscoveryMode != "observe" && r.DiscoveryMode != "admit" {
+			return errors.New("discoveryMode must be observe, admit or omitted")
 		}
 		parts := strings.Split(r.Name, "/")
 		if len(parts) != 2 || !namePattern.MatchString(parts[0]) || !namePattern.MatchString(parts[1]) || r.ID <= 0 || !branchPattern.MatchString(r.Branch) || strings.Contains(r.Branch, "..") || !shaPattern.MatchString(r.HeartbeatSHA) || seen[strings.ToLower(r.Name)] || len(r.Coordinators) == 0 {

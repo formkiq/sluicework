@@ -642,3 +642,89 @@ Terminal receipts are published before completion dispatch, including retries
 after a failed receipt update. Keep the producer, completion adapter and private
 configuration changes staged in that order; enable cancellation only once every
 applicable default and release branch has the new adapter.
+
+## Reliable build discovery
+
+**Submission and admission are separate.** The coordinator creates the required
+check, uploads an immutable request and exits. New adapters say “Awaiting
+dispatcher admission” and show the run and attempt. Older “Build queued”
+checks are valid too. The matching App-owned **Sluicework queue** receipt
+reports durable admission. A missing receipt can also mean status delivery
+failed. Check the store before drawing conclusions. The dispatcher retries
+receipt delivery using the same request. Only the existing completion workflow
+owns the required result.
+
+Set `discoveryMode` on an individual entry in the private dispatcher
+`repositories` list. The default is omitted. Both backends support the same modes.
+
+| Value | Behavior |
+| --- | --- |
+| Omitted | Ordinary discovery. Transient source and check 404s remain eligible for later polls. |
+| `observe` | Keep ordinary admission active. The extra scan records checkpoints and would-admit decisions only. It cannot dispatch or publish a check. |
+| `admit` | Use the checkpointed scan for builds in this repository. Publisher coordinators keep their existing discovery and target reservations. |
+
+Refresh the vendored `priority/queue.mjs` for the new submission text. Update
+the dispatcher before setting the mode. The local server initializes a
+`github_discovery` table. Lambda uses versioned `discovery:` items outside the
+active index in the existing queue table. Both stores retain the original
+request format with optional timing metadata. Preserve the queue and its
+checkpoints across updates. The dispatcher must have read/write access to
+those items. No additional runner or deployment permissions are needed.
+
+### Canary and rollback
+
+1. Use a synthetic repository with no publication, deployment credentials or
+   production routes. Establish a baseline with ordinary discovery. Record
+   artifact timestamps, first durable observations, provider request counts,
+   receipt and worker IDs and missing attempts. Record unknown times as unavailable.
+2. Set `discoveryMode` to `observe`. Compare `would_admit` events with ordinary
+   admissions for the same repository ID, run, attempt and coordinator kind.
+   Include reruns, a listing delay and simultaneous PR and branch builds.
+   Observation still uses GitHub read quota. Stop if backoff or sweep lag grows.
+3. Set only that repository to `admit`. Repeat the batch and restart the
+   dispatcher during backfill. Compare admission delays, API calls, missed
+   attempts and duplicate counts. Require one durable admission per eligible
+   attempt and no duplicate dispatch. Confirm worker checks and artifacts.
+4. To roll back, remove the field and reload the same dispatcher. Leave the
+   queue, reservations, receipts and backoff intact. Never run two independent
+   owners or replay work to compensate for uncertain status.
+
+The new scan shares the existing 20-second maximum discovery budget and takes
+at most half of it. It rotates repositories and listing sources. It considers
+repository artifacts, unfiltered runs and successful completions in configured
+workflow listings. Each source rereads page one, overlaps the preceding page
+and advances a 50-item cursor with its pending hints. Backfill can fill up
+to 450 hints. First-page listings can use another 50 slots. Each pass processes
+up to 12 distinct attempts, alternating two new arrivals with one older retry
+when both queues are busy. First-page arrivals keep their place through later
+ticks and restarts until their first processing attempt. After that, even if
+they reappear on page one, retries share the historical budget.
+Before listing again, each scan checks up to 12 outstanding saves against the
+durable queue. Confirmed admissions free pending slots even if a receipt failed.
+A separate cache remembers up to 150 admitted attempt keys for 15 minutes.
+After eviction the durable queue still prevents duplicate admission.
+Saturation holds the affected cursor. If the request
+artifact disappears during discovery revalidation, the dispatcher defers the
+attempt and repeats authentication on the next eligible scan. Inspect stalled sweeps before expanding the canary.
+
+Repository listings can temporarily disagree with `total_count`. The scanner
+keeps visible hints, retries the cursor page once with the usual overlap on
+the next eligible pass, then advances on a repeated discrepancy. It probes
+the next page even at the advertised end. A timeout leaves the cursor and
+retry state available for the next pass. A completed sweep records traversal
+of the visible listings and does not prove GitHub exposed every request.
+
+A hint grants no authority. The current parent attempt, repository, configured
+workflow, policy, source, PR ancestry when applicable, check, request archive and
+digest must pass the same admission checks. The later of the configured start
+and seven days ago remains the creation cutoff. The 15-minute optimization
+in ordinary discovery is not an expiry. A fresh artifact cannot override the
+parent cutoff. Extra artifacts, including older-attempt request files, fail the
+strict manifest check. Do not delete evidence to make an attempt pass.
+A prior receipt without its durable row requires investigation.
+
+The status view separates submission-to-admission delay from time waiting for
+a worker. Admission uses the timestamp written with the successful queue insert.
+Worker start comes from GitHub job data. Queue ordering and placement deadlines
+still use the original request artifact creation time. Legacy rows may have no
+timing data. See [diagnosis and rescan](dispatcher-readiness.md#diagnose-a-missing-build).

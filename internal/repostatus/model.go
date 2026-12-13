@@ -56,6 +56,11 @@ type Blocker struct {
 	URL        string `json:"url"`
 }
 type QueueItem struct {
+	ParentID         int64      `json:"parentId,omitempty"`
+	ParentAttempt    int        `json:"parentAttempt,omitempty"`
+	Admitted         *time.Time `json:"admittedAt,omitempty"`
+	WorkerStart      *time.Time `json:"workerStartedAt,omitempty"`
+	ReceiptPending   bool       `json:"receiptPending,omitempty"`
 	ID               string     `json:"id"`
 	Repository       string     `json:"repository"`
 	PR               int        `json:"pr,omitempty"`
