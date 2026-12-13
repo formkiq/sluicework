@@ -168,8 +168,12 @@ At `8703d94e023ba25a9f9d45142a30e15bad4c7140`, the receiving organization
 [qualified v2 denied delivery and bounded status replay](native-recovery-qualification.md#denied-delivery-and-bounded-status-replay-at-8703d94)
 on native AMD64 Spot. This supersedes the inconclusive probe at `1ecb7f8`.
 
-Uploader restart, short or expired credentials and bounded live kernel OOM remain
-unqualified, as do restart phases and provider-reclaim scenarios not exercised.
+At `4a39a0f`, the receiving organization [reported three scoped passes](native-recovery-qualification.md#additional-native-qualification-at-4a39a0f)
+for short-parent credential preflight, externally initiated uploader restart
+and bounded kernel OOM detection. Live checks still need to verify mid-job
+expiry and confirm that an OOM kill causing listener or build failure
+prevents replacement. The trials did not exercise automatic respawn or
+natural Spot reclamation.
 Earlier native long-duration and Docker results apply to their earlier revisions
 only. New helper builds require a fresh image and a separate live check.
 Accepted v1 allocations keep their exact helper and bootstrap. Mock and
@@ -189,12 +193,14 @@ repository, log destination, images and cost/time limits before the following:
    allocation after termination. Check the grant's exact action/stream/deadline,
    and prove listener, workflow, job container and action container identities
    cannot read its config. Confirm metadata remains inaccessible.
-3. Exercise short/expired credentials, denied delivery, cancellation and a
-   dispatcher/uploader restart. Unknown delivery or OOM status alone must authorize
+3. Test insufficient parent lifetime before launch and credential expiry during
+   execution separately. Exercise denied delivery, cancellation and dispatcher
+   and uploader restarts. Unknown delivery or OOM status alone must authorize
    zero replacements; records and cleanup must not wait for network recovery.
 4. Produce trusted runner-loss evidence, verify exactly one authorized fresh
    replacement across duplicate ticks/restart, and separately retain ordinary
-   test failure, OOM and explicit cancellation results without replacement.
+   test failure, an OOM-caused listener or build failure and explicit
+   cancellation results without replacement.
 5. Authenticate the selected replacement, source/workflow revision, artifact ID,
    digest and native target in the completion workflow; execute the verified
    artifact. Positively confirm VM, root volume, runner-registration and slot
