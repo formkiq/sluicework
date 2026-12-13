@@ -17,22 +17,24 @@ import (
 // HandoffPlan is private operator evidence. An absent queue row or an empty
 // GitHub listing cannot attest that the old owner never attempted dispatch.
 type HandoffPlan struct {
-	Version          int    `json:"version"`
-	Backend          string `json:"backend"`
-	Store            string `json:"store"`
-	TargetKey        string `json:"targetKey"`
-	Revision         int64  `json:"revision"`
-	ReleaseID        string `json:"releaseId"`
-	IntentID         string `json:"intentId"`
-	SourceSHA        string `json:"sourceSha"`
-	ParentID         int64  `json:"parentRunId"`
-	RequestID        string `json:"requestId"`
-	ArtifactID       int64  `json:"artifactId"`
-	Digest           string `json:"artifactDigest"`
-	NeverDispatched  bool   `json:"neverDispatched"`
-	DispatchEvidence string `json:"dispatchEvidenceRef"`
-	WritersFenced    string `json:"writersFencedRef"`
-	EffectsReviewed  string `json:"effectsReviewedRef"`
+	Version            int    `json:"version"`
+	Backend            string `json:"backend"`
+	Store              string `json:"store"`
+	TargetKey          string `json:"targetKey"`
+	Revision           int64  `json:"revision"`
+	ReleaseID          string `json:"releaseId"`
+	IntentID           string `json:"intentId"`
+	SourceSHA          string `json:"sourceSha"`
+	CompletionID       int64  `json:"completionRunId,omitempty"`
+	CompletionDispatch string `json:"completionDispatchRef,omitempty"`
+	ParentID           int64  `json:"parentRunId"`
+	RequestID          string `json:"requestId"`
+	ArtifactID         int64  `json:"artifactId"`
+	Digest             string `json:"artifactDigest"`
+	NeverDispatched    bool   `json:"neverDispatched"`
+	DispatchEvidence   string `json:"dispatchEvidenceRef"`
+	WritersFenced      string `json:"writersFencedRef"`
+	EffectsReviewed    string `json:"effectsReviewedRef"`
 }
 
 func (h HandoffPlan) matches(v publication.State) bool {
@@ -149,7 +151,7 @@ func (p *Peer) authenticateHandoff(ctx context.Context, v publication.State, h H
 	if err := p.api(ctx, t.Repository, "GET", fmt.Sprintf("/actions/runs/%d", h.ParentID), nil, &parent); err != nil {
 		return nil, err
 	}
-	if parent.ID != h.ParentID || parent.Attempt != 1 || parent.Event != "workflow_dispatch" || parent.Actor.ID != t.AutomationActorID ||
+	if parent.ID != h.ParentID || parent.Attempt != 1 || parent.Event != "workflow_dispatch" ||
 		parent.SHA != h.SourceSHA || parent.Branch != t.Branch || parent.Created.Before(p.discoverySince()) {
 		return nil, publication.ErrInvalid
 	}
@@ -171,6 +173,13 @@ func (p *Peer) authenticateHandoff(ctx context.Context, v publication.State, h H
 		for _, c := range repo.Coordinators {
 			if parent.Path != ".github/workflows/"+c.File {
 				continue
+			}
+			if c.Publication == nil {
+				if parent.Actor.ID != t.AutomationActorID || h.CompletionID != 0 || h.CompletionDispatch != "" {
+					return nil, publication.ErrInvalid
+				}
+			} else if err := reader.verifyCompletionDispatch(ctx, t, parent, h); err != nil {
+				return nil, err
 			}
 			id, err := reader.workflowID(ctx, repo.Name, c.File)
 			if err != nil {
@@ -213,6 +222,42 @@ func (p *Peer) authenticateHandoff(ctx context.Context, v publication.State, h H
 		}
 	}
 	return nil, publication.ErrInvalid
+}
+
+// The shared Actions bot cannot identify a calling workflow. For a separate
+// coordinator require independent dispatch evidence in the private plan and
+// authenticate the App callback that issued it, in addition to the upstream
+// check, selected root, request and publication bindings in authenticateHandoff.
+func (p *Peer) verifyCompletionDispatch(ctx context.Context, t publication.Target, parent workflowRun, h HandoffPlan) error {
+	const callback = "sluicework-complete.yml"
+	if parent.Path == ".github/workflows/"+callback {
+		// A callback that enqueues directly has no second workflow run.
+		if parent.Actor.ID != t.AutomationActorID || h.CompletionID != 0 || h.CompletionDispatch != "" {
+			return publication.ErrInvalid
+		}
+		return nil
+	}
+	if parent.Actor.ID != 41898282 || parent.Actor.Type != "Bot" || parent.Actor.Login != "github-actions[bot]" ||
+		h.CompletionID <= 0 || h.CompletionID == parent.ID || !namePattern.MatchString(h.CompletionDispatch) {
+		return publication.ErrInvalid
+	}
+	id, err := p.workflowID(ctx, t.Repository, callback)
+	if err != nil {
+		return err
+	}
+	var run workflowRun
+	if err := p.api(ctx, t.Repository, "GET", fmt.Sprintf("/actions/runs/%d", h.CompletionID), nil, &run); err != nil {
+		return err
+	}
+	if run.ID != h.CompletionID || run.WorkflowID != id || run.Path != ".github/workflows/"+callback ||
+		run.Event != "workflow_dispatch" || run.Attempt != 1 || run.Actor.ID != t.AutomationActorID ||
+		run.Repository.ID != t.RepositoryID || !run.Repository.Private || run.Repository.FullName != t.Repository ||
+		run.HeadRepository.FullName != t.Repository || run.SHA != h.SourceSHA || run.Branch != t.Branch ||
+		run.Status != "completed" || run.Conclusion != "success" || run.Created.IsZero() ||
+		parent.Created.Before(run.Created) || parent.Created.After(run.Updated) {
+		return publication.ErrInvalid
+	}
+	return nil
 }
 
 // These are vetoes only. Never derive positive no-POST evidence from listings.

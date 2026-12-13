@@ -110,8 +110,9 @@ type workflowRun struct {
 	Repository     repoName  `json:"repository"`
 	HeadRepository repoName  `json:"head_repository"`
 	Actor          struct {
-		Type string
-		ID   int64
+		Type  string
+		Login string
+		ID    int64
 	} `json:"actor"`
 	PRs []struct {
 		Number int `json:"number"`

@@ -121,6 +121,9 @@ publication coordinator but no accepted publisher. Stop the sole dispatcher
 before each handoff completes and retain positive cutover evidence.
 Verify an ordinary reconciliation stays blocked. Follow the
 [private reservation procedure](conditional-publication.md#restoring-a-handoff-before-queue-admission).
+For a separate publisher coordinator retain the App callback dispatch receipt,
+verify its returned run ID matches the bot coordinator and include both
+completion fields. Reject a substituted root actor, callback, bot or workflow.
 Reject missing attestations, stale plans, conflicting writers, prior receipts
 and mismatched artifacts. Verify no GitHub writes during reservation and
 exactly one held request after restart. Reconcile prior live inventory while

@@ -263,7 +263,24 @@ If the selected coordinator finished before its build was admitted, or its
 verified build finished before the publisher was admitted, keep both dispatchers
 stopped. **Reconcile live coverage** alone cannot infer an unattempted POST.
 Locate the exact successful coordinator run that produced the pending request.
-For a publisher this is the completion workflow, not the upstream build run.
+For a build, use the original App-dispatched release coordinator. For a
+publisher, use the run that uploaded the publication request as `parentRunId`.
+If the approved `sluicework-complete.yml` callback enqueues directly, this is
+the App callback itself.
+
+When the callback dispatches a **separate publication coordinator** with its
+workflow token, add two fields to the plan below. Set `completionRunId` to
+the App-dispatched callback run ID and `completionDispatchRef` to a private
+evidence reference. Independently match the callback's dispatch result to
+the exact publication coordinator run ID and upstream build before attesting.
+Keep the receipt private. If this link cannot be established, stop recovery.
+Omit both fields for builds and direct callbacks.
+
+Sluicework verifies the callback workflow ID, App, source, branch, repository,
+successful first attempt and timing. The downstream coordinator must be the
+approved workflow dispatched by GitHub Actions during that callback. The bot
+account is shared across workflows. The dispatch reference is an operator
+attestation because the bot identity cannot establish the caller.
 
 Use the following procedure only with **positive independent evidence** that
 the old owner never attempted this worker dispatch. For example, retain a

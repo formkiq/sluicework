@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"sluicework/internal/publication"
 )
@@ -28,6 +29,9 @@ func reserveFixture(t *testing.T, gap string, peer *Peer, m *mockRepository, fil
 	m.artifact, _ = json.Marshal(file)
 	digest := "sha256:" + strings.Repeat("d", 64)
 	h := HandoffPlan{Version: 1, Store: "test-store", Backend: "test", TargetKey: v.Target.Key(), Revision: v.Revision, ReleaseID: ref.ReleaseID, IntentID: ref.IntentID, SourceSHA: file.SourceSHA, ParentID: file.ParentID, RequestID: file.ID, ArtifactID: 44, Digest: digest, NeverDispatched: true, DispatchEvidence: "review-1", WritersFenced: "review-2", EffectsReviewed: "review-3"}
+	if gap == "before-publisher" {
+		h.CompletionID, h.CompletionDispatch = 55, "completion-receipt"
+	}
 	target := v.Target
 	old := m.call
 	fault := ""
@@ -42,10 +46,38 @@ func reserveFixture(t *testing.T, gap string, peer *Peer, m *mockRepository, fil
 			policy := map[string]any{"schemaVersion": 1, "targets": []any{map[string]any{"target": "site", "ref": "main", "timezone": target.Timezone, "hugoVersion": target.HugoVersion, "timezoneDataVersion": target.TimezoneDataVersion, "origin": target.Origin, "inventoryPath": target.InventoryPath, "buildWorkflow": "ci.yml", "manifestWorkflow": "index.yml", "stableIdParam": "publicationId", "sections": []string{"blog"}}}}
 			raw, _ := json.Marshal(policy)
 			return map[string]string{"encoding": "base64", "content": base64.StdEncoding.EncodeToString(raw)}, nil
+		case strings.HasSuffix(path, "/actions/runs/101") && fault == "wrong-root":
+			data, err := old(method, path, nil)
+			data.(map[string]any)["actor"] = map[string]any{"type": "Bot", "login": "github-actions[bot]", "id": 41898282}
+			return data, err
+		case strings.HasSuffix(path, "/actions/workflows/sluicework-complete.yml"):
+			return map[string]int{"id": 6}, nil
+		case strings.HasSuffix(path, "/actions/runs/55"):
+			data, err := old(method, "/repos/o/r/actions/runs/101", nil)
+			run := data.(map[string]any)
+			run["id"], run["workflow_id"], run["path"], run["updated_at"] = 55, 6, ".github/workflows/sluicework-complete.yml", peer.now()
+			switch fault {
+			case "wrong-completion":
+				run["workflow_id"] = 8
+			case "wrong-caller":
+				run["actor"] = map[string]int{"id": 41898282}
+			case "wrong-source":
+				run["head_sha"] = strings.Repeat("b", 40)
+			case "late":
+				run["created_at"] = peer.now().Add(time.Minute)
+			}
+			return run, err
 		case strings.HasSuffix(path, "/actions/runs/1"):
 			data, err := old(method, "/repos/o/r/actions/runs/101", nil)
 			parent := data.(map[string]any)
 			parent["id"], parent["path"], parent["workflow_id"] = 1, ".github/workflows/publish.yml", 5
+			parent["actor"] = map[string]any{"type": "Bot", "login": "github-actions[bot]", "id": 41898282}
+			if fault == "wrong-bot" {
+				parent["actor"].(map[string]any)["id"] = 123
+			}
+			if fault == "wrong-workflow" {
+				parent["workflow_id"] = 6
+			}
 			return parent, err
 		case strings.HasSuffix(path, "/actions/workflows/publish.yml"):
 			return map[string]int{"id": 5}, nil
@@ -93,9 +125,19 @@ func reserveFixture(t *testing.T, gap string, peer *Peer, m *mockRepository, fil
 	}
 	e := &Engine{ID: "test", Publications: service, GitHub: peer, Store: q, Now: peer.Now}
 	reserve := func(plan HandoffPlan) (string, error) { return e.ReserveHandoff(ctx, "test-store", "operator", plan) }
-	for _, fault = range []string{"no-proof", "no-fence", "store", "stale", "digest", "check", "receipt", "other-parent", "worker", "partial"} {
+	faults := []string{"wrong-root", "no-proof", "no-fence", "store", "stale", "digest", "check", "receipt", "other-parent", "worker", "partial"}
+	if gap == "before-publisher" {
+		faults = append(faults, "wrong-completion", "wrong-caller", "wrong-source", "late", "wrong-bot", "wrong-workflow", "no-link")
+	} else {
+		faults = append(faults, "extra-link")
+	}
+	for _, fault = range faults {
 		bad := h
 		switch fault {
+		case "no-link":
+			bad.CompletionDispatch = ""
+		case "extra-link":
+			bad.CompletionID = 55
 		case "store":
 			bad.Store = "other"
 		case "no-proof":
