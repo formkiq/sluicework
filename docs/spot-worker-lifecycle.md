@@ -52,7 +52,9 @@ Sequence orders **supervisor observations**, not events invisible to that VM.
 VM-local remains the default. The existing administrator opt-in
 `infrastructure.hookDiagnosticsDelivery` covers Actions. To also enable shell
 export, explicitly set `infrastructure.workerLifecycleDelivery: true` alongside
-that destination configuration (runtime at most 55 minutes). Existing global
+that destination configuration. Legacy delivery retains a 55-minute limit; the
+explicit [full-lifetime mode](lifecycle-delivery-long-running-workers.md) covers
+the existing 15–180 minute range without changing execution deadlines. Existing global
 hook-delivery settings alone do not change shell admission or its runtime.
 It delivers a separate `kind: lifecycle` envelope to the allocation's existing
 private CloudWatch stream, using the same root-only, short-lived, stream-scoped

@@ -24,7 +24,7 @@ func NewEngine(cfg Config, key []byte, store interface {
 		}
 		peer.Clients[repo.Name] = client
 	}
-	return configurePublication(&Engine{Store: store, GitHub: peer, ID: cfg.BackendID}, peer)
+	return configurePublication(&Engine{Store: store, GitHub: peer, ID: cfg.BackendID, PrivateRunnerLossLog: privateRunnerLossLog}, peer)
 }
 
 // NewLocalEngine preserves the private-file checks used by server installations.
@@ -43,7 +43,7 @@ func NewLocalEngine(cfg Config, store interface {
 		}
 		peer.Clients[repo.Name] = client
 	}
-	return configurePublication(&Engine{Store: store, GitHub: peer, ID: cfg.BackendID}, peer)
+	return configurePublication(&Engine{Store: store, GitHub: peer, ID: cfg.BackendID, PrivateRunnerLossLog: privateRunnerLossLog}, peer)
 }
 
 func configurePublication(engine *Engine, peer *Peer) (*Engine, error) {

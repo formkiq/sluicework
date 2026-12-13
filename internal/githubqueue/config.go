@@ -83,6 +83,9 @@ func (c Config) Validate() error {
 	seen := map[string]bool{}
 	owner := strings.Split(c.Repositories[0].Name, "/")[0]
 	for _, r := range c.Repositories {
+		if r.Execution != nil && r.Execution.NativeQualification != nil {
+			return errors.New("native qualification must be scoped to one isolated coordinator")
+		}
 		if r.DiscoveryMode != "" && r.DiscoveryMode != "observe" && r.DiscoveryMode != "admit" {
 			return errors.New("discoveryMode must be observe, admit or omitted")
 		}
@@ -125,6 +128,8 @@ func (c Config) Validate() error {
 				return errors.New("runner loss retry is restricted to build-only coordinators")
 			} else if execution != nil && execution.RunnerLossRetry != nil && (c.Spot == nil || !c.Spot.WorkerLifecycleDelivery || c.Spot.HookDiagnosticsDelivery == nil) {
 				return errors.New("runner loss retry requires opt-in private worker lifecycle delivery")
+			} else if execution != nil && execution.NativeQualification != nil && (len(c.Repositories) != 1 || len(r.Coordinators) != 1 || c.Spot.HookDiagnosticsDelivery.CredentialMode != spot.ScopedSessionDelivery) {
+				return errors.New("native qualification requires an isolated single-route scoped-session dispatcher")
 			}
 			if !strings.HasSuffix(coordinator.File, ".yml") || !namePattern.MatchString(coordinator.File) || !namePattern.MatchString(coordinator.Kind) || coordinator.Check == "" || len(coordinator.Check) > 100 {
 				return errors.New("invalid queue workflow integration")

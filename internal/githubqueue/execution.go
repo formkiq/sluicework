@@ -4,22 +4,27 @@ import (
 	"errors"
 	"sluicework/internal/spot"
 	"strings"
+	"time"
 )
 
 // Execution is trusted dispatcher configuration, never a workflow input.
 // Once accepted it is persisted with the request, independently of artifact target.
 type Execution struct {
-	RunnerLossRetry       *RunnerLossRetryPolicy `json:"runnerLossRetry,omitempty"`
-	ContainerCapabilities []string               `json:"containerCapabilities,omitempty"`
-	ServiceNames          []string               `json:"serviceNames,omitempty"`
-	Capability            string                 `json:"capability,omitempty"`
-	Platform              string                 `json:"platform"`
-	SpotProfile           string                 `json:"spotProfile,omitempty"`
-	SpotQueueMinutes      int                    `json:"spotQueueMinutes,omitempty"`
-	ArtifactTarget        string                 `json:"artifactTarget,omitempty"`
+	NativeQualification   *spot.NativeQualification `json:"nativeQualification,omitempty"`
+	RunnerLossRetry       *RunnerLossRetryPolicy    `json:"runnerLossRetry,omitempty"`
+	ContainerCapabilities []string                  `json:"containerCapabilities,omitempty"`
+	ServiceNames          []string                  `json:"serviceNames,omitempty"`
+	Capability            string                    `json:"capability,omitempty"`
+	Platform              string                    `json:"platform"`
+	SpotProfile           string                    `json:"spotProfile,omitempty"`
+	SpotQueueMinutes      int                       `json:"spotQueueMinutes,omitempty"`
+	ArtifactTarget        string                    `json:"artifactTarget,omitempty"`
 }
 
 func (e Execution) Validate() error {
+	if e.NativeQualification != nil && (e.NativeQualification.Validate() != nil || e.Platform != "linux-x64" || (e.SpotProfile != "x64-standard" && e.SpotProfile != "x64-memory") || e.RunnerLossRetry == nil) {
+		return errors.New("native qualification requires an explicit native AMD64 profile and runner-loss policy")
+	}
 	if e.RunnerLossRetry != nil && (e.RunnerLossRetry.SpotQueueMinutes < 1 || e.RunnerLossRetry.SpotQueueMinutes > 30) {
 		return errors.New("runner loss retry requires a bounded 1–30 minute Spot placement window")
 	}
@@ -48,6 +53,10 @@ func resolvedExecution(repo Repository, coordinator Coordinator) (*Execution, er
 	for _, override := range []*Execution{repo.Execution, coordinator.Execution} {
 		if override == nil {
 			continue
+		}
+		if override.NativeQualification != nil {
+			q := *override.NativeQualification
+			e.NativeQualification = &q
 		}
 		if override.RunnerLossRetry != nil {
 			p := *override.RunnerLossRetry
@@ -83,6 +92,13 @@ func snapshotExecution(r *Request) error {
 		return nil
 	}
 	e := *r.Policy.Execution
+	if e.NativeQualification != nil {
+		q := *e.NativeQualification
+		if r.Deployment || r.Publication != nil || r.Event != "workflow_dispatch" || r.PRNumber != 0 || q.RequestID != r.ID || q.ParentRunID != r.ParentID || q.SourceSHA != r.SourceSHA || q.WorkflowSHA != r.WorkflowSHA || !q.Until.After(r.Created) || q.Until.After(r.Created.Add(24*time.Hour)) {
+			return errors.New("qualification request differs from the approved run or bounded qualification deadline")
+		}
+		e.NativeQualification = &q
+	}
 	if e.RunnerLossRetry != nil {
 		p := *e.RunnerLossRetry
 		e.RunnerLossRetry = &p

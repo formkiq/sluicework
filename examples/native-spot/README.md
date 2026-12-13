@@ -8,6 +8,11 @@ controls on GitHub-hosted runners. Upgrade the dispatcher and vendored adapters
 before activating this contract. These examples do not deploy infrastructure or
 change any repository permissions.
 
+The separate [native listener-loss qualification](../../docs/native-retry-qualification.md)
+is a default-off, exact-request fixture for disposable recovery testing. It
+requires explicit trusted configuration and a separately versioned helper image;
+ordinary native profiles and workflows do not inject faults.
+
 1. Provision the optional x86-64 image using `X64ImageId` in the reviewed Spot
    template. Pin an available Canonical or account-owned Ubuntu 24.04 **x86_64**
    EBS image and record its exact owner/root. Keep AMI/account/network values in

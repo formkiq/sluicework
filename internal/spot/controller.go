@@ -2,7 +2,6 @@ package spot
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -133,6 +132,9 @@ func (c *Controller) SetSettings(s Settings) error {
 	return nil
 }
 func validJob(j Job) bool {
+	if q := j.NativeQualification; q != nil && (q.Validate() != nil || q.RequestID != j.ID || q.SourceSHA != j.SourceSHA || q.WorkflowSHA != j.WorkflowSHA || !j.WorkerEvidence || (j.Policy.Profile != "x64-standard" && j.Policy.Profile != "x64-memory")) {
+		return false
+	}
 	file := j.WorkflowFile
 	if file == "" {
 		file = "sluicework-build.yml"
@@ -172,7 +174,7 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 			if a.Spec.NativeRuntimeVersion == 1 && !a.Spec.Job.WorkerEvidence {
 				expected.WorkerEvidence = false
 			}
-			if a.Spec.Job != expected {
+			if !sameJob(a.Spec.Job, expected) {
 				return Allocation{}, errors.New("Spot reservation belongs to another source or policy")
 			}
 			return a, nil
@@ -204,12 +206,8 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		if c.now().Before(state.ImageCooldowns[image.ID]) {
 			return Allocation{}, ErrImageCooldown
 		}
-		identity := c.BackendID + ":" + j.ID
-		if j.CapacityAttempt > 0 {
-			identity += fmt.Sprintf(":capacity-%d", j.CapacityAttempt)
-		}
-		digest := sha256.Sum256([]byte(identity))
-		token := hex.EncodeToString(digest[:])
+		token := AllocationToken(c.BackendID, j)
+		digest, _ := hex.DecodeString(token)
 		now := c.now()
 		spec := LaunchSpec{HookDiagnosticsConsole: c.Infrastructure.HookDiagnosticsConsole && profile.ID == ContainerProfile, ImageVersion: image.Version, ClientToken: token, Name: "sluicework-spot-" + token[:24], Label: "sluicework-spot-" + token[:24], BackendID: c.BackendID, Job: j, Profile: profile, ImageID: image.ID, ImageOwnerID: image.OwnerID, RootDeviceName: image.RootDeviceName, SubnetID: c.Infrastructure.SubnetIDs[int(digest[0])%len(c.Infrastructure.SubnetIDs)], SecurityGroupID: c.Infrastructure.SecurityGroupID, VolumeGiB: c.Infrastructure.VolumeGiB, Expires: now.Add(time.Duration(j.Policy.RuntimeMinutes) * time.Minute)}
 		if profile.Capability == "" {
@@ -220,7 +218,7 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 		}
 		skipStandardDelivery := false
 		if c.Infrastructure.HookDiagnosticsDelivery != nil && (profile.ID == ContainerProfile || (c.Infrastructure.WorkerLifecycleDelivery && (profile.ID == "x64-docker" || j.WorkerEvidence)) || (profile.ID == "x64-standard" && c.Infrastructure.StandardLifecycleDelivery)) {
-			if j.Policy.RuntimeMinutes > 55 {
+			if j.Policy.RuntimeMinutes > 55 && c.Infrastructure.HookDiagnosticsDelivery.CredentialMode != ScopedSessionDelivery {
 				if profile.ID != "x64-standard" || j.WorkerEvidence {
 					return Allocation{}, errors.New("acknowledged hook delivery requires runtime of at most 55 minutes; longer grants need a reviewed refresh protocol")
 				}
@@ -230,6 +228,17 @@ func (c *Controller) reserve(ctx context.Context, j Job) (Allocation, error) {
 			} else {
 				config := *c.Infrastructure.HookDiagnosticsDelivery
 				spec.HookDelivery = &config
+				if config.CredentialMode == ScopedSessionDelivery {
+					if profile.Capability == "" {
+						if image.Version != NativeScopedImageVersion || image.OwnerID != c.Infrastructure.AccountID {
+							return Allocation{}, errors.New("full-lifetime native delivery requires the reviewed account-owned runtime image")
+						}
+						spec.NativeLifecycleVersion = NativeScopedLifecycleVersion
+					}
+					if profile.Capability != "" && profile.ImageVersion != DockerImageVersion && profile.ImageVersion != ContainerImageVersion {
+						return Allocation{}, errors.New("full-lifetime delivery requires a rebuilt reviewed Docker image")
+					}
+				}
 			}
 		}
 		a := Allocation{Spec: spec, State: "reserved", Created: now}
@@ -346,6 +355,30 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			return a.Public(), false, e
 		}
 	}
+	// Whole-lifetime preflight is mandatory before registration or stream/VM
+	// creation. A persisted successful grant is reused after every restart.
+	if a.State == "reserved" && a.Spec.HookDelivery != nil && a.Spec.HookDelivery.CredentialMode == ScopedSessionDelivery && !a.HookGrantPrepared {
+		issuer, ok := c.Cloud.(interface {
+			PrepareHookGrant(context.Context, LaunchSpec) (*HookGrant, error)
+		})
+		if !ok {
+			return a.Public(), false, errors.New("full-lifetime lifecycle credential provider is unavailable")
+		}
+		setup, cancel := context.WithTimeout(ctx, 2*time.Second)
+		grant, err := issuer.PrepareHookGrant(setup, a.Spec)
+		cancel()
+		if err != nil || grant == nil || !grant.Valid(a.Spec) {
+			return a.Public(), false, fmt.Errorf("%w: full-lifetime diagnostics require a temporary AWS session covering the original runtime plus delivery margin", ErrUnavailable)
+		}
+		a.Spec.HookGrant = grant
+		a.HookGrantPrepared = true
+		if err := c.update(ctx, a); err != nil {
+			return a.Public(), false, err
+		}
+		if c.PrivateHookGrantLog != nil {
+			c.PrivateHookGrantLog(HookGrantStatus{AllocationID: a.Spec.ClientToken, Status: "prepared"})
+		}
+	}
 	if a.State == "reserved" {
 		a.State = "registering"
 		if e = c.update(ctx, a); e != nil {
@@ -424,11 +457,12 @@ func (c *Controller) Ensure(ctx context.Context, j Job) (PublicAllocation, bool,
 			if first && errors.Is(err, ErrLaunchRejected) {
 				a.State = "rejected"
 				a.LaunchUncertain = false
-				a.EndReason = "capacity-rejected"
+				a.EndReason = "launch-rejected"
 				if errors.Is(err, ErrNoCapacity) {
 					a.EndReason = "capacity-unavailable"
 				}
 				_ = c.update(ctx, a)
+				c.lifecycle(a, "launch_rejected", launchRejectionReason(err))
 				if errors.Is(err, ErrNoCapacity) {
 					return a.Public(), false, ErrNoCapacity
 				}

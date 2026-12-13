@@ -17,7 +17,7 @@ func (c *Controller) lifecycle(a Allocation, event, reason string) {
 		return
 	}
 	switch reason {
-	case "cleanup", "capacity_fallback", "job_finished", "github_cancelled", "lifetime_expired", "aws_interruption", "guest_shutdown", "external_shutdown", "runner_loss", "unknown":
+	case "cleanup", "capacity_fallback", "job_finished", "github_cancelled", "lifetime_expired", "aws_interruption", "guest_shutdown", "external_shutdown", "runner_loss", "unknown", "bootstrap_invalid", "bootstrap_size", "image_validation", "network_validation", "capacity_unavailable", "launch_rejected":
 	default:
 		reason = "unknown"
 	}

@@ -18,6 +18,7 @@ import (
 )
 
 type fakeEC2 struct {
+	imageCalls  int
 	images      []types.Image
 	imageError  error
 	launch      *ec2.RunInstancesInput
@@ -62,6 +63,7 @@ func (f *fakeEC2) RunInstances(_ context.Context, in *ec2.RunInstancesInput, _ .
 	return &ec2.RunInstancesOutput{Instances: []types.Instance{{InstanceId: aws.String("i-00000000000000001")}}}, f.err
 }
 func (f *fakeEC2) DescribeImages(context.Context, *ec2.DescribeImagesInput, ...func(*ec2.Options)) (*ec2.DescribeImagesOutput, error) {
+	f.imageCalls++
 	if f.imageError != nil {
 		return nil, f.imageError
 	}

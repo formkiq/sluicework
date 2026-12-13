@@ -13,9 +13,11 @@ type evidenceFleet struct {
 	*fakeFleet
 	evidence *spot.WorkerExit
 	err      error
+	reads    int
 }
 
 func (f *evidenceFleet) FailureEvidence(context.Context, string) (*spot.WorkerExit, error) {
+	f.reads++
 	return f.evidence, f.err
 }
 func boolPointer(v bool) *bool { return &v }
