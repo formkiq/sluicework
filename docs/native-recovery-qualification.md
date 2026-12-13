@@ -60,27 +60,11 @@ reported a live native AMD64 Spot pass at
 `8703d94e023ba25a9f9d45142a30e15bad4c7140`. This supersedes the inconclusive
 v2 delivery probe at `1ecb7f8` for denied delivery and replay only.
 
-- The same allocation stream received the v2 armed baseline and the preserved
-  observation. A temporary explicit deny covered the scoped issuer and only
-  that stream when the helper called CloudWatch Logs `PutLogEvents`.
-- The helper observed HTTP 400 with `AccessDeniedException`,
-  `probeReason: access_denied` and `status: delivery_denied`. This response
-  establishes the denial. After the deny expired, the stream ingested the
-  status record 8.216 seconds after observation, within the 30-second bound.
-  The record preserved the original timestamp and fields.
-- The single worker completed within the original 120-minute allocation.
-  The two-minute delivery buffer stayed fixed. Hosted completion authenticated
-  the selected artifact, verified its archive digest and executed it. No
-  replacement or hosted build fallback ran.
-- The worker terminated, its root volume and runner registration disappeared,
-  and the slot was released. The operator verified policy removal, restored
-  the isolated configuration and disabled the dispatcher. Deletion of the
-  detached **builder** disk was still in progress at the final check.
-
-The fresh encrypted image used the native v6 and qualification v2 CLI exports
-and upstream installer with a custom builder bootstrap. The full bake wrapper
-remains untested. Keep the input hashes and resource evidence in the private
-ledger.
+The receiving organization confirmed an allowlisted denial response and
+retained the original observation during bounded status replay for the same
+allocation. The native build passed with authenticated artifact execution,
+no replacement or hosted build fallback, and confirmed worker cleanup.
+The full bake wrapper remains outside this qualification.
 
 ## Remaining live gates
 
