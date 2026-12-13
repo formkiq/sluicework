@@ -46,7 +46,16 @@ func noticeHash(r Request) string {
 }
 func (e *Engine) publishRequest(ctx context.Context, r *Request) error {
 	if err := e.GitHub.Publish(ctx, *r); err != nil {
+		logTransition(*r, "receipt", "deferred")
 		return err
+	}
+	if r.Admission != nil && r.Admission.Receipt == nil {
+		now := e.now()
+		r.Admission.Receipt = &now
+		if err := e.Store.Save(ctx, r); err != nil {
+			return err
+		}
+		logTransition(*r, "receipt", "delivered")
 	}
 	notifier, ok := e.GitHub.(statusNotifier)
 	if !ok || r.Publication == nil || r.Terminal() || notifier.PublicationStatusWorkflow(*r) == "" {

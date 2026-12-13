@@ -159,8 +159,8 @@ export async function enqueue({ api, manifest, policy, env, event, config, ref, 
     status: 'in_progress',
     external_id: `sluicework-v3:${request.parentId}:${request.parentAttempt}:${id}`,
     output: {
-      title: 'Build queued',
-      summary: `${config.priority} priority; shared dispatcher selects the runner. No hosted runner waits for capacity.`,
+      title: 'Awaiting dispatcher admission',
+      summary: `Run ${request.parentId} attempt ${request.parentAttempt} · ${config.priority} priority. The matching Sluicework queue receipt confirms admission and reports worker status.`,
     },
   })
   requireThat(positive(check.id), 'Missing queued build check')
@@ -171,7 +171,7 @@ export async function enqueue({ api, manifest, policy, env, event, config, ref, 
   if (env.GITHUB_STEP_SUMMARY)
     appendFileSync(
       env.GITHUB_STEP_SUMMARY,
-      `Build queued (${config.priority} priority). The **${rule.check}** check remains pending through worker completion and verification.\n`,
+      `Awaiting dispatcher admission for run ${request.parentId} attempt ${request.parentAttempt} (${config.priority} priority). Check the matching **Sluicework queue** receipt for admission and worker status. The **${rule.check}** check remains pending through worker completion and verification.\n`,
     )
   return request
 }

@@ -65,6 +65,12 @@ func DescribeQueue(cfg Config, rows []Request, now time.Time) repostatus.Queue {
 
 func describeRequest(r Request, now time.Time) repostatus.QueueItem {
 	i := repostatus.QueueItem{ID: r.ID, Repository: r.Repository, PR: r.PRNumber, Branch: r.Ref, SHA: r.SourceSHA, Kind: r.Kind, Priority: string(r.Policy.Priority), Created: r.Created, State: r.State, Conclusion: r.Conclusion, Blockers: []repostatus.Blocker{}, URL: fmt.Sprintf("https://github.com/%s/actions/runs/%d", r.Repository, r.ParentID)}
+	i.ParentID, i.ParentAttempt = r.ParentID, r.ParentAttempt
+	if a := r.Admission; a != nil && !a.Admitted.IsZero() {
+		i.Admitted = &a.Admitted
+		i.WorkerStart = a.WorkerStart
+		i.ReceiptPending = a.Receipt == nil
+	}
 	if r.Publication != nil {
 		i.DeploymentTarget = r.Publication.Target
 	} else if r.PRNumber > 0 {
@@ -195,6 +201,9 @@ func ReceiptQueue(report *repostatus.Report) {
 			r := receipt.Request
 			if r.Repository != repo.Name || r.RepositoryID != repo.ID || seen[r.Key()] {
 				continue
+			}
+			if r.Admission != nil { // This view exists only because the App receipt was received.
+				r.Admission.Receipt = &report.GeneratedAt
 			}
 			seen[r.Key()] = true
 			rows = append(rows, r)

@@ -42,6 +42,11 @@ type Item = {
   kind: string
   priority: string
   createdAt: string
+  parentId?: number
+  parentAttempt?: number
+  admittedAt?: string
+  workerStartedAt?: string
+  receiptPending?: boolean
   state: string
   conclusion?: string
   stage: string
@@ -78,6 +83,13 @@ const ago = (iso: string | undefined, now: number) => {
     : seconds < 3600
       ? `${Math.floor(seconds / 60)}m ago`
       : `${Math.floor(seconds / 3600)}h ago`
+}
+const interval = (from?: string, to?: string | number) => {
+  if (!from || !to) return 'unavailable'
+  const ms = (typeof to === 'number' ? to : Date.parse(to)) - Date.parse(from)
+  if (!Number.isFinite(ms) || ms < 0) return 'unavailable'
+  const seconds = Math.floor(ms / 1000)
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`
 }
 const stale = (iso: string | undefined, now: number) =>
   !iso || now - Date.parse(iso) > 180_000
@@ -339,7 +351,13 @@ export function RepositoryStatus({
                             <span>
                               {item.stage} · {item.target}
                             </span>
-                            <span>Queued {ago(item.createdAt, now)}</span>
+                            <span>Submitted {ago(item.createdAt, now)}</span>
+                            {item.parentId && item.parentAttempt && (
+                              <span>Run {item.parentId} · Attempt {item.parentAttempt}</span>
+                            )}
+                            <span>Admission delay {interval(item.createdAt, item.admittedAt)}</span>
+                            <span>Runner wait {interval(item.admittedAt, item.workerStartedAt ||
+                              (!item.conclusion && ['queued', 'dispatching', 'waiting-spot'].includes(item.state) ? now : undefined))}</span>
                             {item.ahead > 0 && (
                               <span>
                                 {item.ahead} earlier waiting request
@@ -347,6 +365,9 @@ export function RepositoryStatus({
                               </span>
                             )}
                           </div>
+                          {item.receiptPending && (
+                            <p className="status-caution">Admitted. GitHub receipt pending. Follow the dispatcher state here.</p>
+                          )}
                           {item.deadline && (
                             <p className="queue-deadline">
                               <Clock3 size={14} />

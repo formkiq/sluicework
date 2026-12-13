@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"sluicework/internal/githubapp"
@@ -50,6 +51,9 @@ func (p *Peer) heartbeat(ctx context.Context) error {
 		err := p.heartbeatRepository(refreshCtx, repo)
 		cancel()
 		if err != nil {
+			if repo.DiscoveryMode != "" {
+				slog.Info("dispatcher_discovery", "repository_id", repo.ID, "stage", "heartbeat", "outcome", "deferred", "reason", "heartbeat_failed", "retry_at", githubapp.RetryAt(err))
+			}
 			failures = append(failures, err)
 			if !githubapp.RetryAt(err).IsZero() {
 				return errors.Join(failures...)
