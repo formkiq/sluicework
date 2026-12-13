@@ -127,9 +127,11 @@ def ack_shape(body):
 
 
 class StrictChunkStream:
-    """HTTPResponse accepts EOF in place of the final empty trailer line."""
+    """Check chunk boundaries and trailer termination omitted by HTTPResponse."""
     def __init__(self, stream):
         self.stream = stream
+        self.payload_left = None
+        self.trailers = False
         self.remaining = 8192  # Separate bound on chunk metadata.
 
     def readline(self, limit):
@@ -137,11 +139,31 @@ class StrictChunkStream:
         self.remaining -= len(line)
         if self.remaining < 0 or not line.endswith(b'\r\n'):
             raise http.client.IncompleteRead(b'')
+        if not self.trailers:
+            size = line[:-2].partition(b';')[0]
+            if self.payload_left is not None or not re.fullmatch(rb'[0-9a-fA-F]+', size):
+                raise http.client.IncompleteRead(b'')
+            self.payload_left = int(size, 16)
+            self.trailers = self.payload_left == 0
         return line
 
     def read(self, size):
         if not 0 <= size <= 8193: raise http.client.IncompleteRead(b'')
-        return self.stream.read(size)
+        # HTTPResponse reads the payload and then discards two bytes. Track
+        # the declared size so a two-byte payload is never mistaken for CRLF.
+        if self.payload_left is None or self.trailers:
+            raise http.client.IncompleteRead(b'')
+        if self.payload_left == 0:
+            self.remaining -= 2
+            if size != 2 or self.remaining < 0 or self.stream.read(2) != b'\r\n':
+                raise http.client.IncompleteRead(b'')
+            self.payload_left = None
+            return b'\r\n'
+        if size > self.payload_left:
+            raise http.client.IncompleteRead(b'')
+        data = self.stream.read(size)
+        self.payload_left -= len(data)
+        return data
 
     def flush(self):
         self.stream.flush()
@@ -157,7 +179,7 @@ def framed_read(response, read, limit):
     if encodings:
         if lengths or len(encodings) != 1 or not response.chunked:
             raise http.client.IncompleteRead(b'')
-        # Delegate chunk decoding to http.client, but require the final CRLF.
+        # Delegate chunk decoding to http.client, checking every CRLF.
         response.fp = StrictChunkStream(response.fp)
     elif lengths:
         if len(lengths) != 1 or not re.fullmatch(r'[0-9]+', lengths[0]) or response.length is None:

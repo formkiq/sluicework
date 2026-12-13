@@ -197,7 +197,8 @@ timestamp, status and HTTP status fields:
 
 The probe checks framing before interpreting JSON. Even a valid denial or
 acknowledgment in a truncated response yields `delivery_unavailable`.
-A chunked response needs its final empty trailer line. A close-delimited body
+A chunked response requires an exact CRLF after each data chunk and the
+final empty trailer line. A close-delimited body
 may end at EOF when no length or transfer encoding was supplied. The probe
 keeps its 8,192-byte body limit and 0.5-second transport timeout.
 
