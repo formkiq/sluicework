@@ -475,16 +475,6 @@ func (p *PublicationProvider) Observe(ctx context.Context, t publication.Target,
 		out.Manifest, out.Provenance, e = p.metadata(ctx, t, run, "publication-manifest.json", []string{fmt.Sprintf("sluicework-publication-manifest-%s-1", t.Name)}, publication.MaxManifestBytes)
 		return out, e
 	}
-	reader, ok := p.Peer.Store.(interface {
-		Active(context.Context) ([]Request, error)
-	})
-	if !ok {
-		return out, publication.ErrInvalid
-	}
-	rows, e := reader.Active(ctx)
-	if e != nil {
-		return out, e
-	}
 	// The exact admitted build also remains addressable after queue TTL indexing.
 	for _, repo := range p.Peer.Config.Repositories {
 		if repo.ID != t.RepositoryID {
@@ -501,11 +491,13 @@ func (p *PublicationProvider) Observe(ctx context.Context, t publication.Target,
 			if e != nil {
 				return out, e
 			}
-			if build.SourceSHA != i.SourceSHA || build.Conditional == nil || build.Conditional.ReleaseID != r.ID {
+			if build.SourceSHA != i.SourceSHA || build.Conditional == nil || !build.Conditional.matches(r, i.SourceSHA) ||
+				build.Conditional.Target != t.Name || build.Conditional.IntentID != i.ID || build.ParentID != run.ID || build.ParentAttempt != run.Attempt || build.Publication != nil {
 				return out, publication.ErrInvalid
 			}
 			if !build.Terminal() {
 				out.State = "building"
+				out.Held = heldWorker(t, r, i, build)
 				return out, nil
 			}
 			if build.Conclusion != "success" {
@@ -517,22 +509,30 @@ func (p *PublicationProvider) Observe(ctx context.Context, t publication.Target,
 			}
 			// A verified build may fail publication later: retain its successful
 			// check while the target remains reserved for outcome reconciliation.
-			for _, candidate := range rows {
-				if candidate.Publication != nil && candidate.RepositoryID == t.RepositoryID && candidate.Publication.Target == t.Name && candidate.Conditional != nil && candidate.Conditional.ReleaseID == r.ID && candidate.Conditional.IntentID == i.ID {
-					result, e := p.publicationResult(ctx, t, candidate)
-					if e != nil {
-						return out, e
-					}
-					return result, nil
+			// The publisher has an intent-specific primary key. A secondary
+			// index can lag and must never prove that a worker is unassigned.
+			// Earlier integrations omitted the optional operation key. Match
+			// those only when the full conditional binding also matches.
+			for _, operation := range []string{i.ID, ""} {
+				key := publicationSourceKey(t.RepositoryID, &Publication{Target: t.Name, OperationKey: operation}, i.SourceSHA)
+				publisher, err := p.Peer.Store.Get(ctx, key)
+				if errors.Is(err, ErrNotFound) {
+					continue
 				}
-			}
-			key := publicationSourceKey(t.RepositoryID, &Publication{Target: t.Name, OperationKey: i.ID}, i.SourceSHA)
-			publisher, e := p.Peer.Store.Get(ctx, key)
-			if e == nil {
+				if err != nil {
+					return out, err
+				}
+				if publisher.Conditional == nil || *publisher.Conditional != *build.Conditional {
+					if operation == "" {
+						continue
+					}
+					return out, publication.ErrInvalid
+				}
+				if heldPublisher(t, r, i, publisher, build) {
+					out.State, out.Held = "publishing", true
+					return out, nil
+				}
 				return p.publicationResult(ctx, t, publisher)
-			}
-			if !errors.Is(e, ErrNotFound) {
-				return out, e
 			}
 			out.State = "publishing"
 			return out, nil
@@ -732,16 +732,16 @@ func (p *PublicationProvider) admission(ctx context.Context, r RequestFile, pare
 	if e != nil {
 		return e
 	}
+	if !executionAllowed(state) {
+		return errConditionalHeld
+	}
+	if state.Target.Owner != p.Peer.Config.BackendID || !ref.matches(state.Active, r.SourceSHA) {
+		return publication.ErrInvalid
+	}
 	if e = p.target(ctx, state.Target); e != nil {
 		return e
 	}
-	if state.Active == nil || state.Target.Owner != p.Peer.Config.BackendID || state.Active.ID != ref.ReleaseID || state.Active.Generation != ref.Generation || state.Active.ManifestDigest != ref.ManifestDigest || state.Active.DueDigest() != ref.DueDigest {
-		return publication.ErrInvalid
-	}
 	i := state.Active.Attempts[len(state.Active.Attempts)-1]
-	if ref.IntentID != i.ID {
-		return publication.ErrInvalid
-	}
 	run, found, e := p.selectedRun(ctx, state.Target, i)
 	if e != nil {
 		return e

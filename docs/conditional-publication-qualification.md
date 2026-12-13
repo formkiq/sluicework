@@ -94,6 +94,25 @@ DOM fixtures do not establish pixel layout or replace the browser retest below.
   Never publish private timetables, infrastructure details, credentials or real
   operational screenshots in the upstream PR.
 
+## Restored worker dispatch gate
+
+Repeat on SQLite and the isolated DynamoDB stack with the updated queue role.
+Keep the original dispatcher stopped throughout recovery.
+
+1. Back up an accepted scheduled publisher after a controlled preflight GET
+   failure. Retain the matching queue records and evidence of zero POSTs.
+2. Restore and tick beyond the retry deadline. Check for zero dispatches, no
+   new allocation, the same release and intent, and no new POST boundary.
+3. Verify stale inventory or a stale editor revision prevents reconciliation.
+   With valid prior coverage, reconcile explicitly. Confirm another tick still
+   makes no POST. Repeat with dry run enabled.
+4. Pause during worker preflight, including a target revision change immediately
+   before the queue write. Confirm no POST and no uncertain dispatch.
+5. Enable explicitly, restart and repeat ticks. Require exactly one selected
+   worker dispatch with the original binding and verified artifact handoff.
+   Separately restore an uncertain or assigned worker and confirm it retains
+   its reservation without a replacement.
+
 ## Sign-off
 
 Record pass/fail and a concrete blocker for each row, relevant source/adapter

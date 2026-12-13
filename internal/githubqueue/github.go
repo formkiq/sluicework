@@ -453,6 +453,10 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 			return nil, nil
 		}
 		if err = p.Conditional.admission(ctx, file, run); err != nil {
+			if errors.Is(err, errConditionalHeld) {
+				// Leave this run eligible for discovery after explicit enablement.
+				return nil, nil
+			}
 			if errors.Is(err, publication.ErrInvalid) || errors.Is(err, publication.ErrNotFound) {
 				p.seen[key] = true
 				return nil, nil
@@ -860,17 +864,8 @@ func (p *Peer) DispatchPrepared(ctx context.Context, r Request, beforePost func(
 			failure = &NotAttemptedError{Err: failure}
 		}
 	}()
-	if r.Conditional != nil {
-		if p.Conditional == nil {
-			return 0, ErrSuperseded
-		}
-		state, err := p.Conditional.Store.Get(ctx, fmt.Sprintf("%d:%s", r.RepositoryID, r.Conditional.Target))
-		if err != nil {
-			return 0, err
-		}
-		if state.Active == nil || state.Active.ID != r.Conditional.ReleaseID || len(state.Active.Attempts) == 0 || state.Active.Attempts[len(state.Active.Attempts)-1].ID != r.Conditional.IntentID {
-			return 0, ErrSuperseded
-		}
+	if err := p.checkConditional(ctx, r); err != nil {
+		return 0, err
 	}
 	if !p.publicationStillApproved(r) {
 		return 0, ErrSuperseded
@@ -891,6 +886,9 @@ func (p *Peer) DispatchPrepared(ctx context.Context, r Request, beforePost func(
 		return 0, ErrSuperseded
 	}
 	if err := p.revalidateDispatch(ctx, r, parent); err != nil {
+		return 0, err
+	}
+	if err := p.checkConditional(ctx, r); err != nil {
 		return 0, err
 	}
 	if beforePost == nil {

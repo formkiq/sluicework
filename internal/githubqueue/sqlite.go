@@ -50,6 +50,10 @@ func (s *SQLiteStore) Active(ctx context.Context) ([]Request, error) {
 	return result, rows.Err()
 }
 func (s *SQLiteStore) Save(ctx context.Context, r *Request) error {
+	return s.saveConditional(ctx, r, 0)
+}
+
+func (s *SQLiteStore) saveConditional(ctx context.Context, r *Request, revision int64) error {
 	next := *r
 	next.Version++
 	body, err := json.Marshal(next)
@@ -57,8 +61,37 @@ func (s *SQLiteStore) Save(ctx context.Context, r *Request) error {
 		return err
 	}
 	active := r.Active()
+	if revision > 0 {
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		var current int64
+		err = tx.QueryRowContext(ctx, "SELECT revision FROM publication_targets WHERE id=?", r.targetKey()).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && current != revision) {
+			return errConditionalHeld
+		}
+		if err != nil {
+			return err
+		}
+		copy := *r
+		if err = saveQueueRow(ctx, tx, &copy, next.Version, active, body); err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		r.Version = copy.Version
+		return nil
+	}
+	return saveQueueRow(ctx, s.DB, r, next.Version, active, body)
+}
+func saveQueueRow(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, r *Request, version int64, active bool, body []byte) error {
 	if r.Version == 0 {
-		result, err := s.DB.ExecContext(ctx, `INSERT INTO github_queue_requests(id,version,active,body) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING`, r.Key(), next.Version, active, body)
+		result, err := db.ExecContext(ctx, `INSERT INTO github_queue_requests(id,version,active,body) VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING`, r.Key(), version, active, body)
 		if err != nil {
 			return err
 		}
@@ -70,7 +103,7 @@ func (s *SQLiteStore) Save(ctx context.Context, r *Request) error {
 			return ErrExists
 		}
 	} else {
-		result, err := s.DB.ExecContext(ctx, `UPDATE github_queue_requests SET version=?,active=?,body=? WHERE id=? AND version=?`, next.Version, active, body, r.Key(), r.Version)
+		result, err := db.ExecContext(ctx, `UPDATE github_queue_requests SET version=?,active=?,body=? WHERE id=? AND version=?`, version, active, body, r.Key(), r.Version)
 		if err != nil {
 			return err
 		}
@@ -82,7 +115,7 @@ func (s *SQLiteStore) Save(ctx context.Context, r *Request) error {
 			return ErrConflict
 		}
 	}
-	r.Version = next.Version
+	r.Version = version
 	return nil
 }
 func (s *SQLiteStore) Get(ctx context.Context, key string) (Request, error) {

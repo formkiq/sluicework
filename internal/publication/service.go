@@ -13,6 +13,7 @@ import (
 )
 
 type Observation struct {
+	Held       bool   // Exact unassigned queue record, without a possible worker POST.
 	State      string // pending, building, publishing, failed, superseded, confirmed, uncertain
 	RunID      int64
 	Manifest   []byte
@@ -795,7 +796,14 @@ func (s *Service) Reconcile(ctx context.Context, key string, expected int64) err
 		if e != nil {
 			return e
 		}
-		if o.State != "confirmed" && o.State != "superseded" && o.State != "failed" {
+		if o.Held && v.RestoreRequired && !v.Target.Enabled && (o.State == "building" || o.State == "publishing") {
+			// Authenticate prior live coverage without completing, replacing
+			// or releasing the outstanding intent. Enablement is separate.
+			if v.Snapshot == nil || v.Refresh != nil || v.Active.ConfirmationDeadline != nil || v.Target.Owner != s.Owner || v.Active.Attempts[len(v.Active.Attempts)-1].SourceSHA != v.Snapshot.Manifest.SourceSHA {
+				return ErrNeedsReconcile
+			}
+			v.Status = "paused"
+		} else if o.State != "confirmed" && o.State != "superseded" && o.State != "failed" {
 			return ErrNeedsReconcile
 		}
 		if o.State == "failed" {
@@ -817,8 +825,10 @@ func (s *Service) Reconcile(ctx context.Context, key string, expected int64) err
 			}
 			alreadyConfirmed = true
 		}
-		s.archiveRelease(&v, o.State)
-		v.Active = nil
+		if !o.Held {
+			s.archiveRelease(&v, o.State)
+			v.Active = nil
+		}
 	}
 	if v.Refresh != nil {
 		o, e := s.Provider.Observe(ctx, v.Target, *v.Refresh, nil)

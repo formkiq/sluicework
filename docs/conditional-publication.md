@@ -257,6 +257,36 @@ inventory. Older snapshots can recover the key from archived confirmed attempts;
 ordinary publication continues to use its existing source key. Reconciliation
 does not dispatch another publication or enable a restored target.
 
+### Resuming a held worker
+
+Restore the corresponding queue records with the publication backup while
+the previous owner is stopped. A paused, dry-run or unreconciled target holds
+conditional builds and publishers even after a preflight retry becomes due.
+A run discovered during the hold remains eligible for discovery. The queue
+checks the target revision atomically with admission and again when recording
+that a dispatch POST may happen. A later pause cannot revoke a POST already
+authorized at that boundary. Keep observing the exact attempt.
+
+1. While paused, select **Reconcile live coverage**. For an outstanding release,
+   the dispatcher authenticates the coordinator and checks the exact queued
+   worker against its release, intent, source and upstream build where applicable.
+   Only an unassigned request or proven preflight can take this recovery path.
+   Missing records, unknown POST outcomes and assigned workers require their
+   normal outcome reconciliation. Never reconstruct them from an empty run list.
+2. Verify the previous publisher receipt and live inventory are still available.
+   Reconciliation checks them against the current source. A successful check
+   leaves the same release and intent paused. It does not confirm new coverage
+   for the outstanding release or reset the worker retry deadline.
+3. Review the latest revision, then explicitly enable the target with dry run
+   off. The queue revalidates the worker before dispatch. Do not submit a
+   duplicate coordinator or clear the reservation.
+
+SQLite uses the existing shared database. Before upgrading a DynamoDB
+dispatcher, update the queue role using the reviewed service template.
+It adds [DynamoDB transaction condition checks](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/transaction-apis-iam.html)
+on publication keys in the queue table. An unavailable transaction cannot
+authorize a worker. No schema migration is required.
+
 Synthetic Go/Node fixtures cover idle weeks, coalescing, concurrent evaluators,
 lost responses, retries, cancellation, expiry, index validation, timezone rules,
 artifact identity, large atomic DynamoDB snapshots and paused restores. Linux
@@ -271,6 +301,6 @@ builds remain available.
 
 The receiving organization owns the remaining non-production trial. Use the
 [qualification checklist](conditional-publication-qualification.md) for evidence,
-error injection, visual UI review and sign-off. The local browser access host was
-unavailable during integration review; automated HTTP permissions and client
-build checks passed, but visual screenshots are not claimed.
+error injection, visual UI review and sign-off. The receiving organization reported
+desktop and mobile browser checks passing on synthetic data at `9eb4516`.
+The live restore and resume checks remain required before enablement.

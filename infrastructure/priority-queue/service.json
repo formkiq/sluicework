@@ -191,6 +191,14 @@
               "Statement": [
                 {
                   "Effect": "Allow",
+                  "Action": "dynamodb:ConditionCheckItem",
+                  "Resource": { "Fn::GetAtt": ["Queue", "Arn"] },
+                  "Condition": {
+                    "ForAllValues:StringLike": { "dynamodb:LeadingKeys": ["publication:*"] }
+                  }
+                },
+                {
+                  "Effect": "Allow",
                   "Action": [
                     "dynamodb:GetItem",
                     "dynamodb:PutItem",

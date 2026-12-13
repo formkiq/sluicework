@@ -760,7 +760,11 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		if err = candidate.Policy.Validate(); err != nil {
 			return err
 		}
-		if err = e.Store.Save(ctx, &candidate); err != nil && !errors.Is(err, ErrExists) {
+		err = e.saveAuthorized(ctx, &candidate)
+		if errors.Is(err, errConditionalHeld) || errors.Is(err, ErrSuperseded) {
+			continue
+		}
+		if err != nil && !errors.Is(err, ErrExists) {
 			return err
 		}
 		if err == nil {
@@ -805,6 +809,22 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 					return err
 				}
 				continue
+			}
+		}
+		if r.Conditional != nil && r.Attempt == nil {
+			if e.Publications == nil {
+				continue
+			}
+			v, readErr := e.Publications.Store.Get(ctx, r.targetKey())
+			if readErr != nil {
+				requestErrors = append(requestErrors, readErr)
+				continue
+			}
+			if !executionAllowed(v) {
+				continue
+			}
+			if _, ok := e.GitHub.(preparedDispatcher); !ok {
+				return errors.New("conditional worker requires a durable dispatch barrier")
 			}
 		}
 		if r.Preflight != nil && now.Before(r.Preflight.NotBefore) {
@@ -951,13 +971,31 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		var dispatchErr error
 		if adapter, ok := e.GitHub.(preparedDispatcher); ok {
 			runID, dispatchErr = adapter.DispatchPrepared(ctx, *r, func() error {
-				r.Attempt.Phase = phasePostPossible
-				return e.Store.Save(ctx, r)
+				next := *r
+				attempt := *r.Attempt
+				attempt.Phase = phasePostPossible
+				next.Attempt = &attempt
+				if err := e.saveAuthorized(ctx, &next); err != nil {
+					return err
+				}
+				*r = next
+				return nil
 			})
 		} else {
 			runID, dispatchErr = e.GitHub.Dispatch(ctx, *r)
 		}
 		if dispatchErr != nil {
+			if errors.Is(dispatchErr, errConditionalHeld) && notAttempted(dispatchErr) && provenPreflight(r.Attempt) {
+				r.Attempt = nil
+				r.State = "queued"
+				if err = e.Store.Save(ctx, r); err != nil {
+					return err
+				}
+				if target.Host == "local" {
+					occupied[target.Key()]--
+				}
+				continue
+			}
 			if !errors.Is(dispatchErr, ErrSuperseded) {
 				if !notAttempted(dispatchErr) {
 					return dispatchErr
