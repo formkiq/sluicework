@@ -69,6 +69,8 @@ func reconcileGitHubQueueCommand(ctx context.Context, args []string, out io.Writ
 	}()
 	flags := flag.NewFlagSet("github-queue-reconcile", flag.ContinueOnError)
 	cfgFile := flags.String("config", os.Getenv("SLUICEWORK_CONFIG"), "private dispatcher configuration")
+	build := flags.String("inspect-build", "", "inspect repositoryID:runID:attempt:kind with the configured GitHub App")
+	rescan := flags.Bool("rescan", false, "schedule discovery of the inspected build under the normal lease")
 	handoff := flags.Bool("reserve-handoff", false, "reserve an authenticated pending handoff on a paused restored target")
 	key := flags.String("request-key", "", "exact publication storage key to inspect")
 	resolution := flags.String("resolution", "", "private version-bound resolution JSON")
@@ -79,7 +81,10 @@ func reconcileGitHubQueueCommand(ctx context.Context, args []string, out io.Writ
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if (*handoff && (!*apply || *key != "")) || flags.NArg() != 0 || (*apply && *resolution == "") || (!*apply && (*resolution != "" || *key == "")) || (*table != "" && *region == "") || (*table == "" && (*region != "" || *secret != "")) {
+	if (*rescan && *build == "") || (*build != "" && (*apply || *key != "" || *resolution != "" || *handoff)) {
+		return errors.New("use --inspect-build KEY with optional --rescan alone")
+	}
+	if (*handoff && (!*apply || *key != "")) || flags.NArg() != 0 || (*apply && *resolution == "") || (!*apply && (*resolution != "" || (*key == "" && *build == ""))) || (*table != "" && *region == "") || (*table == "" && (*region != "" || *secret != "")) {
 		return errors.New("inspect with --request-key, or apply with --resolution FILE --apply; DynamoDB requires --table and --region")
 	}
 	var cfg githubqueue.Config
@@ -207,6 +212,22 @@ func reconcileGitHubQueueCommand(ctx context.Context, args []string, out io.Writ
 	}
 	engine := &githubqueue.Engine{Store: store, ID: cfg.BackendID}
 	scope += fmt.Sprintf(":app:%d:installation:%d", cfg.AppID, cfg.InstallationID)
+	if *build != "" {
+		if err := cloudConfig(); err != nil {
+			return err
+		}
+		// A diagnostic never initializes the publication schema or fleet.
+		cfg.ConditionalPublication = false
+		reader, err := githubqueue.NewEngine(cfg, keyMaterial, store)
+		if err != nil {
+			return err
+		}
+		report, err := reader.InspectBuild(ctx, *build, *rescan)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(report)
+	}
 	if !*apply {
 		plan, err := engine.InspectPublication(ctx, scope, *key)
 		if err != nil {

@@ -96,6 +96,7 @@ test('enqueue uploads only identity and exits with a pending required check; no 
       GITHUB_SHA: S,
       RUNNER_TEMP: dir,
       GITHUB_OUTPUT: join(dir, 'outputs'),
+      GITHUB_STEP_SUMMARY: join(dir, 'summary'),
     }
     const request = await enqueue({
       api: async (m, p, b) => {
@@ -110,6 +111,8 @@ test('enqueue uploads only identity and exits with a pending required check; no 
       ref: 'main',
       id: ID,
     })
+    assert.equal(calls.find(([m,p]) => m === 'POST' && p === '/check-runs')[2].output.title, 'Awaiting dispatcher admission')
+    assert.ok(readFileSync(env.GITHUB_STEP_SUMMARY,'utf8').includes(`run ${request.parentId} attempt ${request.parentAttempt}`))
     assert.equal(request.checkId, 8)
     assert.equal(request.id, ID)
     assert.deepEqual(JSON.parse(readFileSync(join(dir, 'sluicework-request.json'))), request)

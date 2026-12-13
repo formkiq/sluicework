@@ -70,3 +70,49 @@ normal reviewed rollout. Old consumers keep the same expiry and remain
 compatible; updated consumers provide the detailed readiness errors. No routing,
 runner selection, permissions, automatic workflow rerun or deployment policy
 changes are required.
+
+## Diagnose a missing build
+
+A healthy heartbeat answers whether the dispatcher is ready. A pending
+coordinator check alone says nothing about admission or capacity. Use the
+[per-repository discovery mode](priority-routing.md#reliable-build-discovery)
+and inspect the exact repository ID, coordinator run ID, attempt and build kind.
+
+From the trusted operator host, with the dispatcher’s private configuration and
+the same store, run this read-only inspection using synthetic example IDs.
+
+```sh
+sluicework github-queue-reconcile --config /secure/example/queue.json \
+  --inspect-build 7:301:2:site
+```
+
+For Lambda also supply `--table TABLE --region REGION --app-key-secret-arn SECRET_ARN`
+using the existing approved identity. Protect the resulting report as operator
+data. The command compares the specific coordinator attempt, artifact,
+correlated check, durable record, selected worker and App receipt. It also
+lists related active requests. A stale submission title may persist until the
+completion workflow finishes. Prefer the durable state, followed by authenticated
+receipts. Missing evidence is inconclusive.
+
+* Check `dispatcher_discovery` events for stage, outcome, reason, elapsed time
+  and retry time. Distinguish heartbeat, parent, artifact, source, check, save
+  and receipt failures. A check 404 produces `check_not_visible` and no worker.
+  A delayed candidate is flagged after five minute-spaced observations. Check
+  the durable row first if the scan has not yet observed a successful insert.
+* Check `dispatcher_sweep` separately for lag, last complete sweep, oldest
+  unresolved age and outcome or budget counts. A stalled sweep can hide work
+  before its first observation. Alert on missing sweep events as well. Keep
+  identifiers in protected logs and use only bounded categories as metric labels.
+* Compare head, tested revision, event, attempt and artifact age. A branch run
+  does not close a PR check. The PR may test a synthetic merge on the same head.
+  A delayed attempt may still arrive. Never deduplicate by commit alone.
+* Investigate permanent rejection privately. Never edit an unrelated check.
+  If a receipt exists without a queue row, stop and reconcile the original
+  store and any possible workers before considering a new dispatch.
+
+After inspecting, append `--rescan` to the same command to request discovery
+of a missing current attempt. This queues only a hint under the dispatcher
+lease. Normal polling revalidates everything, including current target guards.
+No workflow POST, check mutation or forced result is available from this command.
+The mode still controls admission. A lease conflict or mandatory provider
+pause requires waiting. Neither a delay alert nor a rescan reruns a workflow.

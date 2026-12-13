@@ -50,6 +50,7 @@ type RecordReader interface {
 	Get(context.Context, string) (Request, error)
 }
 type Peer struct {
+	trace            *candidateHint
 	Conditional      *PublicationProvider
 	Config           Config
 	Clients          map[string]RepositoryAPI
@@ -162,7 +163,7 @@ func (p *Peer) api(ctx context.Context, repo, method, path string, body, out any
 	}
 	return client.QueueRequest(ctx, method, repoPath(repo, path), body, out)
 }
-func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
+func (p *Peer) Discover(ctx context.Context) (requests []Request, discoveryError error) {
 	if err := p.Config.Validate(); err != nil {
 		return nil, err
 	}
@@ -181,13 +182,36 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 		round = uint64(p.now().Unix() / 60)
 	}
 	p.discoveryRound, p.discoveryStarted = round+1, true
+	// Share the existing discovery deadline. Keep a separate reserve for
+	// legacy repositories and publication coordinators.
+	var tracked bool
+	for _, repo := range p.Config.Repositories {
+		tracked = tracked || repo.DiscoveryMode != ""
+	}
+	var result []Request
+	if tracked {
+		budget := 10 * time.Second
+		if end, ok := ctx.Deadline(); ok {
+			budget = min(budget, time.Until(end)/2)
+		}
+		lane, stop := context.WithTimeout(ctx, budget)
+		rows, err := p.discoverTracked(lane, round)
+		stop()
+		result = append(result, rows...)
+		if err != nil {
+			if !githubapp.RetryAt(err).IsZero() {
+				return result, err
+			}
+			defer func() { discoveryError = errors.Join(discoveryError, err) }()
+		}
+	}
 	recent := map[string][]workflowRun{}
 	directBudget := map[string]int{}
 	attempted := map[string]bool{}
 	processed := map[string]bool{}
 	policies := map[string]Policy{}
 	enabled := map[string]bool{}
-	result := []Request{}
+
 	// Fresh handoffs across all coordinator kinds precede historical scans.
 	// Reserve half the remaining budget for the original rotating backfill.
 	budget := 10 * time.Second
@@ -212,6 +236,18 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 		}
 		for i := range p.Config.Repositories {
 			repo := p.Config.Repositories[(int(round%uint64(len(p.Config.Repositories)))+i)%len(p.Config.Repositories)]
+			if repo.DiscoveryMode == "admit" {
+				var keep []Coordinator
+				for _, c := range repo.Coordinators {
+					if c.Publication != nil {
+						keep = append(keep, c)
+					}
+				}
+				if len(keep) == 0 {
+					continue
+				}
+				repo.Coordinators = keep
+			}
 			if pass < 2 {
 				if err := p.loadRecentRuns(scan, repo, recent); err != nil {
 					if scan.Err() != nil && ctx.Err() == nil {
@@ -349,6 +385,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	if run.Event == "push" && !repo.allowsBranch(run.Branch) {
 		return nil, nil
 	}
+	p.phase("store", "store_lookup")
 	key := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run.ID, run.Attempt, coordinator.Kind)
 	if p.seen[key] {
 		return nil, nil
@@ -359,6 +396,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
+	p.phase("artifact", "listing_failed")
 	var list struct {
 		Total     int        `json:"total_count"`
 		Artifacts []artifact `json:"artifacts"`
@@ -366,7 +404,8 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", run.ID), nil, &list); err != nil {
 		return nil, err
 	}
-	if list.Total > 100 || (recovery != nil && list.Total != len(list.Artifacts)) {
+	if list.Total > 100 || ((recovery != nil || p.trace != nil) && list.Total != len(list.Artifacts)) {
+		p.phase("artifact", "incomplete_manifest")
 		return nil, nil
 	}
 	var found *artifact
@@ -375,6 +414,10 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	for i := range list.Artifacts {
 		a := &list.Artifacts[i]
 		if a.Name != fmt.Sprintf("sluicework-request-%d", run.Attempt) {
+			if p.trace != nil {
+				p.trace.Outcome = "rejected"
+				p.trace.Reason = "unexpected_artifact"
+			}
 			// Publication coordinators also upload one bounded, source-bound context.
 			// Its contents remain authenticated by the selected isolated publisher.
 			if coordinator.Publication == nil || a.Name != fmt.Sprintf("sluicework-publication-context-%d", run.Attempt) ||
@@ -393,6 +436,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		found = a
 	}
 	if duplicate || contexts > 1 {
+		p.phase("artifact", "duplicate_artifact")
 		p.seen[key] = true
 		return nil, nil
 	}
@@ -400,7 +444,8 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		// The completed-run listing can become visible before its
 		// request artifact. Do not poison the negative cache while
 		// this terminal run is inside its visibility grace period.
-		if !p.retryMissingRequestArtifact(run) {
+		p.phase("artifact", "not_visible")
+		if p.trace == nil && !p.retryMissingRequestArtifact(run) {
 			p.seen[key] = true
 		}
 		return nil, nil
@@ -408,20 +453,37 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	if coordinator.Publication != nil && contexts != 1 {
 		return nil, nil
 	}
+	if p.trace != nil {
+		p.trace.ArtifactCreated = &found.Created
+		if found.Expired {
+			p.trace.Outcome, p.trace.Reason = "expired", "expired_artifact"
+			return nil, nil
+		}
+		if !validRequestDigest(found.Digest) || list.Total != len(list.Artifacts) {
+			p.trace.Outcome, p.trace.Reason = "rejected", "invalid_digest"
+			return nil, nil
+		}
+	}
+	p.phase("artifact", "invalid_binding")
 	if found.Expired || found.ID <= 0 || found.Run.ID != run.ID || found.Run.SHA != run.SHA || found.Size <= 0 || found.Size > 32768 || found.Created.IsZero() {
 		p.seen[key] = true
 		return nil, nil
 	}
+	p.phase("download", "download_failed")
 	data, err := p.Clients[repo.Name].QueueArtifact(ctx, found.ID, found.Digest)
 	if err != nil {
+		if p.trace != nil && errors.Is(err, githubapp.ErrArtifactDigest) {
+			p.trace.Outcome, p.trace.Reason = "rejected", "digest_mismatch"
+		}
 		// A spent lane budget must reach Discover before it marks this run
 		// processed, so the full-budget backfill can authenticate it again.
 		// Provider backoff must also stop subsequent requests as usual.
-		if ctx.Err() != nil || !githubapp.RetryAt(err).IsZero() {
+		if p.trace != nil || ctx.Err() != nil || !githubapp.RetryAt(err).IsZero() {
 			return nil, err
 		}
 		return nil, nil
 	} // retry downloads next tick without blocking other requests
+	p.phase("validation", "invalid_request")
 	var file RequestFile
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
@@ -442,13 +504,20 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	if run.Event != "workflow_dispatch" && file.Placement != p.placements[repo.Name] && !(file.Placement == "local-only" && p.placements[repo.Name] == "prefer-local") {
 		return nil, nil
 	}
+	p.phase("source", "source_lookup")
 	if err = p.authenticate(ctx, repo, run, &file); err != nil {
-		if errors.Is(err, errRejected) || errors.Is(err, githubapp.HTTPError(404)) {
+		if errors.Is(err, githubapp.HTTPError(404)) {
+			p.phase("source", "source_not_visible")
+			return nil, nil
+		}
+		if errors.Is(err, errRejected) {
+			p.phase("source", "untrusted_or_moved_source")
 			p.seen[key] = true
 			return nil, nil
 		}
 		return nil, err
 	}
+	p.phase("conditional", "conditional_held")
 	if file.Conditional != nil {
 		if p.Conditional == nil || run.Event != "workflow_dispatch" || file.PR != 0 {
 			return nil, nil
@@ -478,14 +547,16 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		return nil, pubErr
 	}
 
+	p.phase("check", "check_lookup")
 	if err = p.api(ctx, repo.Name, "GET", fmt.Sprintf("/check-runs/%d", file.CheckID), nil, &check); err != nil {
 		if errors.Is(err, githubapp.HTTPError(404)) {
-			p.seen[key] = true
+			p.phase("check", "check_not_visible")
 			return nil, nil
 		}
 		return nil, err
 	}
-	if check.Status == "completed" || (recovery != nil && check.Status != "in_progress") {
+	p.phase("check", "check_mismatch")
+	if check.Status == "completed" || ((recovery != nil || p.trace != nil) && check.Status != "in_progress") {
 		p.seen[key] = true
 		return nil, nil
 	}
@@ -665,7 +736,7 @@ func (p *Peer) authenticate(ctx context.Context, repo Repository, parent workflo
 			head = head || parent.SHA == file.CheckSHA
 			base = base || parent.SHA == file.BaseSHA
 		}
-		if !head || !base {
+		if !head || !base || len(commit.Parents) != 2 || file.BaseSHA == file.CheckSHA {
 			return fmt.Errorf("%w: source is not the requested PR merge", errRejected)
 		}
 	} else if file.PR != 0 || file.SourceSHA != parent.SHA || file.WorkflowSHA != parent.SHA || file.Ref != parent.Branch {
@@ -747,8 +818,9 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 	var list struct {
 		Total int `json:"total_count"`
 		Jobs  []struct {
-			RunnerID           int64  `json:"runner_id"`
-			RunnerName         string `json:"runner_name"`
+			Started            *time.Time `json:"started_at"`
+			RunnerID           int64      `json:"runner_id"`
+			RunnerName         string     `json:"runner_name"`
 			Status, Conclusion string
 			Steps              []struct {
 				Status     string
@@ -764,7 +836,11 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 		return Observation{}, errors.New("too many worker jobs")
 	}
 	assigned, confirmedFailure, incomplete := false, false, false
+	var start *time.Time
 	for _, job := range list.Jobs {
+		if job.Started != nil && (start == nil || job.Started.Before(*start)) {
+			start = job.Started
+		}
 		assigned = assigned || job.RunnerID > 0 || job.RunnerName != "" || job.Status == "in_progress" || (job.Status == "completed" && job.Conclusion != "cancelled" && job.Conclusion != "skipped")
 		for _, step := range job.Steps {
 			confirmedFailure = confirmedFailure || step.Conclusion == "failure"
@@ -772,7 +848,7 @@ func (p *Peer) Observe(ctx context.Context, r Request) (Observation, error) {
 			assigned = assigned || step.Started != nil || step.Status == "in_progress"
 		}
 	}
-	return Observation{Found: true, ID: run.ID, Status: run.Status, Conclusion: run.Conclusion, Assigned: assigned, JobCount: len(list.Jobs), FailureConfirmed: confirmedFailure, NoResult: incomplete && !confirmedFailure}, nil
+	return Observation{WorkerStart: start, Found: true, ID: run.ID, Status: run.Status, Conclusion: run.Conclusion, Assigned: assigned, JobCount: len(list.Jobs), FailureConfirmed: confirmedFailure, NoResult: incomplete && !confirmedFailure}, nil
 }
 func (p *Peer) Available(ctx context.Context, r Request, target Target) (int, error) {
 	if p.inventory == nil {
@@ -959,6 +1035,9 @@ func (p *Peer) findCheck(ctx context.Context, repo, sha, name, external string) 
 				count++
 			}
 		}
+		if len(list.Checks) != min(100, max(0, list.Total-(page-1)*100)) {
+			return match, false, errors.New("incomplete queue check listing")
+		}
 		if page*100 >= list.Total {
 			break
 		}
@@ -1000,6 +1079,11 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 	snapshot := r
 	snapshot.Resolutions = nil
 	snapshot.HandoffAudit = ""
+	if r.Admission != nil {
+		timing := *r.Admission
+		timing.Receipt = nil
+		snapshot.Admission = &timing
+	}
 	if r.Publication != nil {
 		notice := PublicationNotice{}
 		if r.Notice != nil {
@@ -1053,6 +1137,10 @@ func (p *Peer) Publish(ctx context.Context, r Request) error {
 		link = fmt.Sprintf("https://github.com/%s/actions/runs/%d", r.Repository, r.Attempt.RunID)
 	}
 	title, summary := "Repository priority queue", fmt.Sprintf("%s priority · %s · %s. Required build results are reported after artifact verification.", r.Policy.Priority, r.State, queueWindowSummary(r))
+	if r.Admission != nil {
+		title = "Dispatcher admitted build"
+		summary = fmt.Sprintf("Run %d attempt %d · %s", r.ParentID, r.ParentAttempt, summary)
+	}
 	if r.Publication != nil {
 		title, summary = publicationStatus(r, p.now())
 	}
