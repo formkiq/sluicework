@@ -47,6 +47,7 @@ type sweep struct {
 	Page               int
 	LastComplete       time.Time
 	LastProgress       time.Time
+	OverlapFor         int  `json:",omitempty"`
 	RetryCountMismatch bool `json:",omitempty"`
 }
 type discoveryState struct {
