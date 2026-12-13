@@ -128,6 +128,12 @@ func (e *Engine) InspectBuild(ctx context.Context, key string, rescan bool) (out
 			return out, ErrConflict
 		}
 		out.Durable = r.State
+		// Pending capacity is released on admission. The queue row retains
+		// the authenticated timing independently of the short dedup cache.
+		if out.Discovery == nil && r.Admission != nil {
+			out.Discovery = &candidateHint{Run: run, Attempt: attempt, Kind: kind, Path: r.Admission.Path,
+				First: r.Admission.FirstObserved, Last: r.Admission.Admitted, ArtifactCreated: &r.Created, Stage: "save"}
+		}
 		if out.Discovery != nil {
 			out.Discovery.Delayed = false
 			out.Discovery.Outcome = "already_present"

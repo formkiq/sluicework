@@ -53,6 +53,7 @@ type discoveryState struct {
 	Rotation          int
 	Cursors           map[string]sweep
 	Pending           map[string]*candidateHint
+	RecentAdmissions  map[string]int64 `json:",omitempty"`
 	Counts            map[string]int64
 }
 

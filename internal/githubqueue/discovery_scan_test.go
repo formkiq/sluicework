@@ -74,6 +74,9 @@ func (a *arrivals) callAPI(method, path string, body any) (any, error) {
 		return map[string]any{"total_count": len(runs), "workflow_runs": runs}, nil
 	case strings.HasPrefix(path, "/actions/runs/"):
 		fmt.Sscanf(path, "/actions/runs/%d", &id)
+		if a.fault[id] == "deferred_parent" {
+			return nil, githubapp.HTTPError(502)
+		}
 		if strings.Contains(path, "/artifacts?") {
 			var items []artifact
 			for _, item := range a.artifacts {
@@ -674,5 +677,93 @@ func TestDiscoveryBurstKeepsPriorityUntilFirstAttempt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDiscoverySuccessiveBurstsReleaseSavedSlots(t *testing.T) {
+	for _, kind := range []string{"sqlite", "dynamo"} {
+		t.Run(kind, func(t *testing.T) {
+			p, a, q := arrivalFixture(t, kind)
+			ctx := context.Background()
+			repo := p.Config.Repositories[0]
+			store := q.(discoveryStore)
+			key := discoveryKey(p.Config, repo)
+			s, err := store.loadDiscovery(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for id := 1000; id < 1450; id++ {
+				a.fault[id] = "deferred_parent"
+				if !s.hint(repo, int64(id), 1, "site", "recent", a.now.Add(-time.Hour)) {
+					t.Fatal(id)
+				}
+			}
+			if err := store.saveDiscovery(ctx, key, s); err != nil {
+				t.Fatal(err)
+			}
+			// Each listing repeats the previous bursts as well as the new arrivals.
+			// Nine bursts exceed the full first-page reserve. Restart on every scan.
+			for burst := 0; burst < 9; burst++ {
+				for i := 0; i < 8; i++ {
+					a.add(100+8*burst+i, 1, false)
+				}
+				if len(a.artifacts) > 40 {
+					a.artifacts = a.artifacts[8:]
+				}
+				rows := scanAgain(t, p, a)
+				if len(rows) != 8 {
+					t.Fatalf("burst %d: got %d requests", burst, len(rows))
+				}
+				for i := range rows {
+					if rows[i].ParentID < int64(100+8*burst) {
+						t.Fatal("duplicate admission")
+					}
+					if err := q.Save(ctx, &rows[i]); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s, err = store.loadDiscovery(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(s.Pending) != 458 {
+					t.Fatalf("burst %d: %d pending, want 450 retries and 8 new saves", burst, len(s.Pending))
+				}
+			}
+			if got := scanAgain(t, p, a); len(got) != 0 {
+				t.Fatal("replayed saved request")
+			}
+			rows, err := q.Active(ctx)
+			if err != nil || len(rows) != 72 {
+				t.Fatal(len(rows), err)
+			}
+		})
+	}
+}
+
+func TestAdmissionCacheBoundAndAttemptIsolation(t *testing.T) {
+	p, a, _ := arrivalFixture(t, "sqlite")
+	repo := p.Config.Repositories[0]
+	s, _ := decodeDiscovery(nil)
+	for id := 1; id <= 151; id++ {
+		s.rememberAdmission(fmt.Sprintf("7:%d:1:site", id), a.now.Add(time.Duration(id)*time.Second))
+	}
+	now := a.now.Add(3 * time.Minute)
+	if len(s.RecentAdmissions) != 150 || s.RecentAdmissions["7:1:1:site"] != 0 {
+		t.Fatal("cache did not evict oldest admission")
+	}
+	for _, kind := range []string{"", "site"} {
+		s.hint(repo, 151, 1, kind, "artifacts", now)
+	}
+	if len(s.Pending) != 0 {
+		t.Fatal("prior admission consumed capacity")
+	}
+	s.hint(repo, 151, 2, "site", "recent", now)
+	if s.Pending["7:151:2:site"] == nil {
+		t.Fatal("prior admission hid a retry")
+	}
+	s.hint(repo, 151, 1, "site", "recent", now.Add(15*time.Minute))
+	if s.Pending["7:151:1:site"] == nil {
+		t.Fatal("expired cache suppressed a durable lookup")
 	}
 }

@@ -699,6 +699,10 @@ up to 12 distinct attempts, alternating two new arrivals with one older retry
 when both queues are busy. First-page arrivals keep their place through later
 ticks and restarts until their first processing attempt. After that, even if
 they reappear on page one, retries share the historical budget.
+Before listing again, each scan checks up to 12 outstanding saves against the
+durable queue. Confirmed admissions free pending slots even if a receipt failed.
+A separate cache remembers up to 150 admitted attempt keys for 15 minutes.
+After eviction the durable queue still prevents duplicate admission.
 Saturation holds the affected cursor. If the request
 artifact disappears during discovery revalidation, the dispatcher defers the
 attempt and repeats authentication on the next eligible scan. Inspect stalled sweeps before expanding the canary.

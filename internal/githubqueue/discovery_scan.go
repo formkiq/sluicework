@@ -49,6 +49,9 @@ func (s *discoveryState) addHint(repo Repository, run int64, attempt int, kind, 
 	}
 	h := &candidateHint{Run: run, Attempt: attempt, Kind: kind, Path: path, First: now, Stage: "hint", Outcome: "deferred", Reason: "pending_read"}
 	key := h.key(repo.ID)
+	if path != "operator" && s.RecentAdmissions[key] > now.Unix() {
+		return true
+	}
 	// Rediscovery on page one can promote an untried backfill hint,
 	// including one loaded from an older checkpoint. Never reset a retry.
 	fresh := firstPage || path == "operator" || path == "current_attempt"
@@ -65,7 +68,11 @@ func (s *discoveryState) addHint(repo Repository, run int64, attempt int, kind, 
 	// the typed candidate without resetting its retry or first observation.
 	if kind == "" {
 		for _, c := range repo.Coordinators {
-			if prior := s.Pending[fmt.Sprintf("%d:%d:%d:%s", repo.ID, run, attempt, c.Kind)]; prior != nil {
+			typed := fmt.Sprintf("%d:%d:%d:%s", repo.ID, run, attempt, c.Kind)
+			if s.RecentAdmissions[typed] > now.Unix() {
+				return true
+			}
+			if prior := s.Pending[typed]; prior != nil {
 				promote(prior)
 				return true
 			}
@@ -186,6 +193,70 @@ func (p *Peer) discoverTracked(ctx context.Context, round uint64) ([]Request, er
 	return rows, errors.Join(problems...)
 }
 
+// A scan checkpoints its candidates before the engine saves them. Reconcile
+// those saves before listing again, even after a restart or lost receipt.
+// Missing rows and read errors leave the full retry hint intact.
+func (p *Peer) reclaimAdmissions(ctx context.Context, repo Repository, s *discoveryState, now time.Time) {
+	for key, until := range s.RecentAdmissions {
+		if until <= now.Unix() {
+			delete(s.RecentAdmissions, key)
+		}
+	}
+	var keys []string
+	for key, h := range s.Pending {
+		if h.Reason == "awaiting_save" && h.Outcome == "deferred" {
+			keys = append(keys, key)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := s.Pending[keys[i]], s.Pending[keys[j]]
+		if a.Last.Equal(b.Last) {
+			return keys[i] < keys[j]
+		}
+		return a.Last.After(b.Last)
+	})
+	budget := time.Second
+	if end, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(end)/4)
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	for _, key := range keys[:min(len(keys), attemptsPerScan)] {
+		if ctx.Err() != nil {
+			return
+		}
+		r, err := p.Store.Get(ctx, key)
+		if err != nil || r.Key() != key || r.Repository != repo.Name || r.Publication != nil {
+			continue
+		}
+		h := s.Pending[key]
+		h.Outcome, h.Reason = "admitted", "durable_save"
+		h.Delayed, h.Next = false, time.Time{}
+		s.Counts[h.Outcome]++
+		h.log(repo.ID, 0)
+		s.rememberAdmission(key, now)
+	}
+}
+
+// Bound positive deduplication independently of pending capacity. Eviction
+// only permits a new lookup; the durable request key still prevents replay.
+func (s *discoveryState) rememberAdmission(key string, now time.Time) {
+	delete(s.Pending, key)
+	if s.RecentAdmissions == nil {
+		s.RecentAdmissions = map[string]int64{}
+	}
+	s.RecentAdmissions[key] = now.Add(15 * time.Minute).Unix()
+	if len(s.RecentAdmissions) > 3*pageSize {
+		oldest := key
+		for k, until := range s.RecentAdmissions {
+			if until < s.RecentAdmissions[oldest] || until == s.RecentAdmissions[oldest] && k < oldest {
+				oldest = k
+			}
+		}
+		delete(s.RecentAdmissions, oldest)
+	}
+}
+
 func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discoveryStore) (rows []Request, result error) {
 	k := discoveryKey(p.Config, repo)
 	s, err := store.loadDiscovery(ctx, k)
@@ -247,6 +318,7 @@ func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discov
 			delete(s.Pending, key)
 		}
 	}
+	p.reclaimAdmissions(ctx, repo, &s, now)
 	start := s.Rotation % len(lanes)
 	s.Rotation = (start + 1) % len(lanes)
 	// Leave room for already checkpointed work even during a listing outage.
@@ -418,6 +490,9 @@ func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discov
 		}
 		s.Counts[h.Outcome]++
 		h.log(repo.ID, time.Since(began))
+		if h.Outcome == "admitted" || h.Outcome == "already_present" {
+			s.rememberAdmission(h.key(repo.ID), now)
+		}
 		if !githubapp.RetryAt(err).IsZero() {
 			return rows, err
 		}
