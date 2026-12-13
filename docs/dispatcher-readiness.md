@@ -105,7 +105,11 @@ receipts. Missing evidence is inconclusive.
   least one active listing has neither advanced nor completed for five minutes.
   `count_mismatch` counts inconsistent cursor page sizes. `count_reconciled`
   counts advances after a repeated discrepancy. Check `budget_listing` for
-  timeouts separately. Before enabling admission, repeat observation on a
+  timeouts separately. For a `listing_timeout` event, compare `page` (the read
+  that timed out) with `cursor_page` (the intended destination) in the same
+  listing source. A timeout on page one or the preceding page can prevent a
+  cursor read. Confirm that every enabled source progresses across ticks.
+  Before enabling admission, repeat observation on a
   non-publishing canary, confirm sweep progress and provider backoff, and
   verify ordinary admission and the selected worker receipts.
   A stalled sweep can hide work

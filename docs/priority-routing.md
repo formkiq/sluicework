@@ -711,7 +711,14 @@ Repository listings can temporarily disagree with `total_count`. The scanner
 keeps visible hints, retries the cursor page once with the usual overlap on
 the next eligible pass, then advances on a repeated discrepancy. It probes
 the next page even at the advertised end. A timeout leaves the cursor and
-retry state available for the next pass. A completed sweep records traversal
+retry state available for the next pass. When the overlap page has been
+processed in full, the checkpoint ties its hints to the current cursor.
+If that cursor read times out, the next pass refreshes page one and then
+reads the cursor directly. A failed overlap or a count mismatch still
+requires overlap on retry. Older checkpoints resume with a full overlap.
+The listing budget and per-run validation remain unchanged.
+
+A completed sweep records traversal
 of the visible listings and does not prove GitHub exposed every request.
 
 A hint grants no authority. The current parent attempt, repository, configured

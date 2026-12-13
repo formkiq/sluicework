@@ -98,6 +98,14 @@ func (s *discoveryState) addHint(repo Repository, run int64, attempt int, kind, 
 	return true
 }
 
+type listingReadError struct {
+	page int
+	err  error
+}
+
+func (e *listingReadError) Error() string { return "discovery listing read failed" }
+func (e *listingReadError) Unwrap() error { return e.err }
+
 // Every sweep refreshes the first page. At depth reread the preceding page
 // too, so insertions and deletions around a page boundary overlap. Cursors
 // and the work they discovered are saved together under the queue lease.
@@ -105,7 +113,7 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 	cur := s.Cursors[lane]
 	page := max(1, cur.Page)
 	pages := []int{1}
-	if page > 2 {
+	if page > 2 && cur.OverlapFor != page {
 		pages = append(pages, page-1)
 	}
 	if page > 1 {
@@ -124,7 +132,7 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 			Artifacts []artifact    `json:"artifacts"`
 		}
 		if err := p.api(ctx, repo.Name, "GET", path+fmt.Sprintf("per_page=%d&page=%d", pageSize, n), nil, &list); err != nil {
-			return err
+			return &listingReadError{page: n, err: err}
 		}
 		if (lane == "artifacts" && len(list.Runs) != 0) || (lane != "artifacts" && len(list.Artifacts) != 0) || list.Total == nil || *list.Total < 0 || len(list.Artifacts)+len(list.Runs) > pageSize {
 			return errors.New("incomplete discovery page")
@@ -156,8 +164,16 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 		// The first and overlapping pages supply hints only. A stale total
 		// there must not skip the cursor page or keep rewinding the sweep.
 		if n != page {
+			// Only checkpoint a fully processed overlap, together with its
+			// hints. Page one is always refreshed, including after restart.
+			if page > 2 && n == page-1 {
+				cur.OverlapFor = page
+				s.Cursors[lane] = cur
+			}
 			continue
 		}
+		// A count discrepancy requires a new overlap on the retry.
+		cur.OverlapFor = 0
 		visible := len(list.Artifacts) + len(list.Runs)
 		expected := min(pageSize, max(0, *list.Total-(page-1)*pageSize))
 		if visible != expected {
@@ -366,8 +382,17 @@ func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discov
 		lane := lanes[(i+start)%len(lanes)]
 		if err := p.scanPage(listing, repo, &s, lane, now); err != nil {
 			s.Counts["listing_error"]++
-			slog.Info("dispatcher_discovery", "stage", "listing", "repository_id", repo.ID, "path", lane, "outcome", "deferred", "reason", "incomplete_listing", "retry_at", githubapp.RetryAt(err))
-			if listing.Err() != nil {
+			reason := "incomplete_listing"
+			var read *listingReadError
+			var page int
+			if errors.As(err, &read) {
+				page = read.page
+				if errors.Is(err, context.DeadlineExceeded) || errors.Is(listing.Err(), context.DeadlineExceeded) {
+					reason = "listing_timeout"
+				}
+			}
+			slog.Info("dispatcher_discovery", "stage", "listing", "repository_id", repo.ID, "path", lane, "page", page, "cursor_page", max(1, s.Cursors[lane].Page), "outcome", "deferred", "reason", reason, "retry_at", githubapp.RetryAt(err))
+			if listing.Err() != nil || reason == "listing_timeout" {
 				s.Counts["budget_listing"]++
 			}
 			if !githubapp.RetryAt(err).IsZero() {
