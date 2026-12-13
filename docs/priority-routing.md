@@ -707,6 +707,13 @@ Saturation holds the affected cursor. If the request
 artifact disappears during discovery revalidation, the dispatcher defers the
 attempt and repeats authentication on the next eligible scan. Inspect stalled sweeps before expanding the canary.
 
+Repository listings can temporarily disagree with `total_count`. The scanner
+keeps visible hints, retries the cursor page once with the usual overlap on
+the next eligible pass, then advances on a repeated discrepancy. It probes
+the next page even at the advertised end. A timeout leaves the cursor and
+retry state available for the next pass. A completed sweep records traversal
+of the visible listings and does not prove GitHub exposed every request.
+
 A hint grants no authority. The current parent attempt, repository, configured
 workflow, policy, source, PR ancestry when applicable, check, request archive and
 digest must pass the same admission checks. The later of the configured start
