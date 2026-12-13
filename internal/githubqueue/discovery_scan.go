@@ -16,6 +16,7 @@ import (
 
 const hintLimit = 450
 const pageSize = 50
+const attemptsPerScan = 12
 
 func logTransition(r Request, stage, outcome string) {
 	if r.Admission == nil {
@@ -39,6 +40,10 @@ func buildRule(repo Repository, path string) (Coordinator, bool) {
 }
 
 func (s *discoveryState) hint(repo Repository, run int64, attempt int, kind, path string, now time.Time) bool {
+	return s.addHint(repo, run, attempt, kind, path, now, hintLimit)
+}
+
+func (s *discoveryState) addHint(repo Repository, run int64, attempt int, kind, path string, now time.Time, limit int) bool {
 	if run <= 0 || attempt <= 0 {
 		return true
 	}
@@ -62,7 +67,7 @@ func (s *discoveryState) hint(repo Repository, run int64, attempt int, kind, pat
 		s.Pending[key] = prior
 		return true
 	}
-	if len(s.Pending) >= hintLimit {
+	if len(s.Pending) >= limit {
 		return false
 	}
 	s.Pending[key] = h
@@ -101,12 +106,18 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 		if (lane == "artifacts" && len(list.Runs) != 0) || (lane != "artifacts" && len(list.Artifacts) != 0) || list.Total == nil || *list.Total < 0 || len(list.Artifacts)+len(list.Runs) != min(pageSize, max(0, *list.Total-(n-1)*pageSize)) {
 			return errors.New("incomplete discovery page")
 		}
+		// Reserve a full page for the newest listings, even when loading
+		// an older checkpoint already full of unresolved history.
+		limit := hintLimit
+		if n == 1 {
+			limit += pageSize
+		}
 		for _, r := range list.Runs {
 			c, ok := buildRule(repo, r.Path)
 			if !ok || r.Status != "completed" || r.Conclusion != "success" {
 				continue
 			}
-			if !s.hint(repo, r.ID, r.Attempt, c.Kind, lane, now) {
+			if !s.addHint(repo, r.ID, r.Attempt, c.Kind, lane, now, limit) {
 				return errors.New("discovery backlog full")
 			}
 		}
@@ -121,7 +132,7 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 			}
 			// Artifact names only locate a parent. The direct read chooses the
 			// coordinator, and its own complete manifest remains mandatory.
-			if !s.hint(repo, a.Run.ID, attempt, "", lane, now) {
+			if !s.addHint(repo, a.Run.ID, attempt, "", lane, now, limit) {
 				return errors.New("discovery backlog full")
 			}
 		}
@@ -297,6 +308,25 @@ func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discov
 		}
 		return a.Kind > b.Kind
 	})
+	// Give new arrivals two turns for each oldest due retry. Unused
+	// capacity flows to either side without increasing the API budget.
+	if len(due) > attemptsPerScan {
+		var fresh, backlog []*candidateHint
+		for _, h := range due {
+			if h.First.Equal(now) && h.Last.IsZero() {
+				fresh = append(fresh, h)
+			} else {
+				backlog = append(backlog, h)
+			}
+		}
+		for i := range due {
+			if len(backlog) == 0 || (len(fresh) > 0 && i%3 != 2) {
+				due[i], fresh = fresh[0], fresh[1:]
+			} else {
+				due[i], backlog = backlog[0], backlog[1:]
+			}
+		}
+	}
 	if len(due) == 0 {
 		return nil, nil
 	}
@@ -319,7 +349,7 @@ func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discov
 	}
 	processed := map[string]bool{}
 	for _, h := range due {
-		if ctx.Err() != nil || len(processed) >= 12 {
+		if ctx.Err() != nil || len(processed) >= attemptsPerScan {
 			break
 		}
 		key := h.key(repo.ID)
@@ -468,7 +498,9 @@ func (p *Peer) resolveHint(ctx context.Context, repo Repository, policy Policy, 
 			return nil, nil
 		}
 		if err := p.revalidateSource(ctx, *r, current); err != nil {
-			if errors.Is(err, ErrSuperseded) {
+			if errors.Is(err, errArtifactNotVisible) {
+				h.Reason = "artifact_not_visible"
+			} else if errors.Is(err, ErrSuperseded) {
 				h.Outcome, h.Reason = "rejected", "source_changed"
 			}
 			return nil, err

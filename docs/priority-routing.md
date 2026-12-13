@@ -693,9 +693,12 @@ The new scan shares the existing 20-second maximum discovery budget and takes
 at most half of it. It rotates repositories and listing sources. It considers
 repository artifacts, unfiltered runs and successful completions in configured
 workflow listings. Each source rereads page one, overlaps the preceding page
-and advances a 50-item cursor with its pending hints. A repository keeps up
-to 450 hints and processes up to 12 distinct run attempts per pass. Saturation
-holds the affected cursor. Inspect stalled sweeps before expanding the canary.
+and advances a 50-item cursor with its pending hints. Backfill can fill up
+to 450 hints. First-page listings can use another 50 slots. Each pass processes
+up to 12 distinct attempts, alternating two new arrivals with one older retry
+when both queues are busy. Saturation holds the affected cursor. If the request
+artifact disappears during discovery revalidation, the dispatcher defers the
+attempt and repeats authentication on the next eligible scan. Inspect stalled sweeps before expanding the canary.
 
 A hint grants no authority. The current parent attempt, repository, configured
 workflow, policy, source, PR ancestry when applicable, check, request archive and

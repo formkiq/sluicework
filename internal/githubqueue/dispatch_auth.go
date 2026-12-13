@@ -11,6 +11,8 @@ import (
 	"strings"
 )
 
+var errArtifactNotVisible = errors.New("request artifact not visible during revalidation")
+
 func (p *Peer) revalidateDispatch(ctx context.Context, r Request, parent workflowRun) error {
 	if r.Attempt == nil {
 		return ErrSuperseded
@@ -78,6 +80,11 @@ func (p *Peer) revalidateSource(ctx context.Context, r Request, parent workflowR
 			return ErrSuperseded
 		}
 		contexts++
+	}
+	// Discovery can observe different snapshots across its two reads.
+	// Leave existing dispatch and publication validation unchanged.
+	if r.Attempt == nil && r.Publication == nil && list.Total == 0 {
+		return errArtifactNotVisible
 	}
 	if selected == nil || selected.ID != r.ArtifactID || (r.ArtifactDigest != "" && r.ArtifactDigest != selected.Digest) || contexts > 1 || (r.Publication != nil && contexts != 1) {
 		return ErrSuperseded

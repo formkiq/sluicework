@@ -81,7 +81,7 @@ func (a *arrivals) callAPI(method, path string, body any) (any, error) {
 					items = append(items, item)
 				}
 			}
-			if a.fault[id] == "hidden" {
+			if a.fault[id] == "hidden" || (a.fault[id] == "hide_second" && a.checks[id] == 1) {
 				items = nil
 			}
 			return map[string]any{"total_count": len(items), "artifacts": items}, nil
@@ -535,6 +535,73 @@ func TestDiscoverySaveRestartAndIndependentCallbacks(t *testing.T) {
 			tick(t, e)
 			if len(gh.callbacks) != 2 || len(gh.dispatches) != 2 || len(gh.cancels) > 0 {
 				t.Fatal("duplicated work or cancelled unrelated head")
+			}
+		})
+	}
+}
+
+func TestDiscoveryFreshDuringBacklog(t *testing.T) {
+	for _, kind := range []string{"sqlite", "dynamo"} {
+		t.Run(kind, func(t *testing.T) {
+			p, a, q := arrivalFixture(t, kind)
+			repo := p.Config.Repositories[0]
+			ctx := context.Background()
+			store := q.(discoveryStore)
+			k := discoveryKey(p.Config, repo)
+			s, err := store.loadDiscovery(ctx, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 450; i++ {
+				if !s.hint(repo, int64(100+i), 1, "site", "recent", a.now.Add(-time.Hour)) {
+					t.Fatal(i)
+				}
+			}
+			if err := store.saveDiscovery(ctx, k, s); err != nil {
+				t.Fatal(err)
+			}
+			a.add(7, 1, false)
+			rows := scanAgain(t, p, a)
+			if len(rows) != 1 || rows[0].ParentID != 7 {
+				t.Fatalf("fresh requests admitted: %d", len(rows))
+			}
+			s, err = store.loadDiscovery(ctx, k)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tried := 0
+			for _, h := range s.Pending {
+				if !h.Last.IsZero() {
+					tried++
+				}
+			}
+			if tried < 2 || tried > 12 || len(s.Pending) != 451 {
+				t.Fatalf("tried %d, retained %d", tried, len(s.Pending))
+			}
+		})
+	}
+}
+func TestDiscoveryArtifactVanishesDuringRevalidation(t *testing.T) {
+	for _, kind := range []string{"sqlite", "dynamo"} {
+		t.Run(kind, func(t *testing.T) {
+			p, a, q := arrivalFixture(t, kind)
+			a.add(7, 1, false)
+			a.now = a.now.Add(2 * time.Minute)
+			a.fault[7] = "hide_second"
+			if rows := scanAgain(t, p, a); len(rows) != 0 {
+				t.Fatal("admitted without revalidation")
+			}
+			s, err := q.(discoveryStore).loadDiscovery(context.Background(), discoveryKey(p.Config, p.Config.Repositories[0]))
+			if err != nil {
+				t.Fatal(err)
+			}
+			h := s.Pending["7:7:1:site"]
+			if h == nil || h.Outcome != "deferred" || h.Reason != "artifact_not_visible" {
+				t.Fatalf("unexpected state: %+v", h)
+			}
+			delete(a.fault, 7)
+			if rows := scanAgain(t, p, a); len(rows) != 1 || rows[0].ParentID != 7 {
+				t.Fatal("did not recover next tick")
 			}
 		})
 	}
