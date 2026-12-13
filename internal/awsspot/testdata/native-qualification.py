@@ -116,7 +116,7 @@ class Qualification(unittest.TestCase):
             (200, {'rejectedLogEventsInfo':{'tooNewLogEventStartIndex':0}}, 'delivery_unavailable'),
             (502, {'message':'private-provider-message'}, 'delivery_unavailable')):
             class Response:
-                def __init__(self): self.status=status
+                def __init__(self): self.status=status; self.headers=q.http.client.HTTPMessage(); self.length=None
                 def read(self,n): return json.dumps(body).encode()
             class Connection:
                 def __init__(self,*args,**kwargs): pass
@@ -151,6 +151,61 @@ class Qualification(unittest.TestCase):
                 self.assertFalse(q.emit(grant,lambda *_: None,'ready'))
 
     @unittest.skipUnless(payload['qualificationVersion']==2,'v2 diagnostics only')
+    def test_probe_requires_complete_http_framing(self):
+        denied=b'{"__type":"AccessDeniedException"}'
+        expired=b'{"code":"ExpiredTokenException"}'
+        partial=b'{"rejectedLogEventsInfo":{"tooNewLogEventStartIndex":0}}'
+        chunked=b'Transfer-Encoding: chunked'
+        def chunks(body):
+            return b'%x\r\n'%len(body)+body+b'\r\n0\r\n\r\n'
+        def length(body):
+            return b'Content-Length: %d'%len(body)
+        cases=[
+            (403,b'Content-Length: 120',denied,'incomplete_response'),
+            (400,b'Content-Length: 120',denied,'incomplete_response'),
+            (200,b'Content-Length: 120',b'{}','incomplete_response'),
+            (403,length(denied),b'','incomplete_response'),
+            (403,length(expired),expired[:-1],'incomplete_response'),
+            (403,chunked,chunks(denied)[:-5],'incomplete_response'),
+            (400,chunked,chunks(denied)[:-2],'incomplete_response'),
+            (200,chunked,b'5\r\n{}','incomplete_response'),
+            (200,chunked,b'2\r\n{}\r\n0\r\nX-Test: private-marker\r\n','incomplete_response'),
+            (403,chunked+b'\r\nContent-Length: 120',chunks(denied),'incomplete_response'),
+            (403,length(denied)+b'\r\nContent-Length: 120',denied,'incomplete_response'),
+            (200,b'Content-Length: invalid',b'{}','incomplete_response'),
+            (403,chunked,chunks(denied),'access_denied'),
+            (200,chunked,chunks(b'{}'),'accepted'),
+            (200,b'Connection: close',b'{}','accepted'),
+            (400,b'Connection: close',denied,'access_denied'),
+            (403,length(denied),denied,'access_denied'),
+            (400,length(expired),expired,'expired_credentials'),
+            (200,length(partial),partial,'partial_rejection'),
+            (200,length(b'{}'),b'{}','accepted'),
+            (200,b'Content-Length: 8192',b'{}'+b' '*8190,'accepted'),
+            (200,b'Content-Length: 8193',b'{}'+b' '*8191,'malformed_response'),
+        ]
+        for status,headers,body,reason in cases:
+            with self.subTest(status=status,reason=reason,size=len(body)):
+                wire=(b'HTTP/1.1 %d Synthetic\r\n'%status+headers+
+                      b'\r\nX-Test: private-marker\r\n\r\n'+body)
+                response=q.http.client.HTTPResponse(SimpleNamespace(makefile=lambda *_:io.BytesIO(wire)),method='POST')
+                response.begin()
+                class Connection:
+                    def __init__(self,*args,**kwargs): pass
+                    def request(self,*args,**kwargs): pass
+                    def getresponse(self): return response
+                    def close(self): response.close()
+                with mock.patch.object(q.http.client,'HTTPSConnection',Connection):
+                    result=q.probe(q.CloudWatch(grant),dict(timestamp=1,message='synthetic'))
+                expected={'accepted':'delivery_accepted','access_denied':'delivery_denied',
+                          'expired_credentials':'delivery_expired'}.get(reason,'delivery_unavailable')
+                self.assertEqual(result[:3],(expected,status,reason))
+                if reason=='incomplete_response': self.assertEqual(result[3],'none')
+                record=q.record(grant,*result)
+                self.assertNotIn('private-marker',json.dumps(record))
+                self.assertEqual(set(record),{'version','allocationId','at','status','httpStatus','probeReason','serviceCode'})
+
+    @unittest.skipUnless(payload['qualificationVersion']==2,'v2 diagnostics only')
     def test_probe_classifies_responses_without_exporting_arbitrary_data(self):
         cases = [
             (400,b'{"__type":"AccessDeniedException","message":"do-not-export"}',None,('delivery_denied',400,'access_denied','AccessDeniedException')),
@@ -168,6 +223,8 @@ class Qualification(unittest.TestCase):
             (403,b'{"__type":"AccessDeniedException","code":"ExpiredTokenException"}',None,('delivery_unavailable',403,'malformed_response','none')),
             (403,b'{"__type":"bad namespace#AccessDeniedException"}',None,('delivery_unavailable',403,'malformed_response','none')),
             (403,b'x'*8193,None,('delivery_unavailable',403,'malformed_response','none')),
+            (403,b'{}',EOFError('do-not-export'),('delivery_unavailable',403,'incomplete_response','none')),
+            (400,b'{}',q.http.client.IncompleteRead(b'do-not-export'),('delivery_unavailable',400,'incomplete_response','none')),
             (403,b'{}',TimeoutError('do-not-export'),('delivery_unavailable',403,'timeout','none')),
             (400,b'{}',ConnectionResetError('do-not-export'),('delivery_unavailable',400,'transport_error','none')),
             (200,b'{"rejectedLogEventsInfo":{"tooNewLogEventStartIndex":0}}',None,('delivery_unavailable',200,'partial_rejection','none')),
@@ -177,7 +234,7 @@ class Qualification(unittest.TestCase):
         for status,body,failure,expected in cases:
             with self.subTest(status=status,expected=expected):
                 class Response:
-                    def __init__(self): self.status=status
+                    def __init__(self): self.status=status; self.headers=q.http.client.HTTPMessage(); self.length=None
                     def read(self,n):
                         if failure: raise failure
                         return body
@@ -197,7 +254,7 @@ class Qualification(unittest.TestCase):
         for failure,reason in ((TimeoutError('do-not-export'),'timeout'),(OSError('do-not-export'),'transport_error'),(RuntimeError('do-not-export'),'unexpected_error')):
             def broken(*_): raise failure
             self.assertEqual(q.probe(broken,{}),('delivery_unavailable',0,reason,'none'))
-        for value in (('delivery_denied',0,'access_denied','AccessDeniedException'),('delivery_denied',400,'timeout','AccessDeniedException'),('delivery_denied',400,'access_denied','unknown'),('delivery_accepted',200,'partial_rejection','none'),('delivery_unavailable',200,'accepted','none'),('ready',0,'not_probed','unknown')):
+        for value in (('delivery_unavailable',400,'incomplete_response','AccessDeniedException'),('delivery_denied',0,'access_denied','AccessDeniedException'),('delivery_denied',400,'timeout','AccessDeniedException'),('delivery_denied',400,'access_denied','unknown'),('delivery_accepted',200,'partial_rejection','none'),('delivery_unavailable',200,'accepted','none'),('ready',0,'not_probed','unknown')):
             with self.assertRaises(ValueError): q.record(grant,*value)
 
     def test_one_shot_fault_requires_ack_and_keeps_original_deadline(self):

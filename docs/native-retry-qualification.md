@@ -24,6 +24,10 @@ this new AMI `sluicework:qualification-version=native-qualification-v2`. Record
 the immutable AMI and both asset hashes privately. Do not retag an older image;
 the dispatcher requires the extra tag before launch and verifies the helper's
 root ownership, mode, regular-file identity and exact hash before starting it.
+Drain any older v2 qualification attempts before updating the isolated
+dispatcher. Build a fresh helper image from the matching source even if the
+previous test image also carried the v2 tag. The HTTP framing fix changes the
+helper hash. The earlier v1 recovery evidence remains valid for that revision.
 Normal native v6 images require no new asset or tag. Retain
 `workerLifecycleDelivery: true`, `scoped-session-v1`, and the exact private log
 destination. Select native `linux-x64` / `x64-standard` or `x64-memory` and the
@@ -184,11 +188,18 @@ timestamp, status and HTTP status fields:
 | --- | --- |
 | `access_denied`, `expired_credentials` | Confirmed allowlisted service error; expiry does not qualify denial |
 | `timeout`, `transport_error` | Call or body-read failure; any already received HTTP status is retained |
+| `incomplete_response` | Premature EOF, incomplete chunk framing or inconsistent length. Retain the numeric status if received and set the service code to `none` |
 | `malformed_response` | Invalid/oversized JSON, duplicate/conflicting codes or invalid acknowledgment |
 | `unexpected_http_status`, `service_error` | Non-success response, with only an allowlisted code or `unknown`/`none` |
 | `partial_rejection` | HTTP 200 rejected the probe event; not an acknowledgment |
 | `accepted` | HTTP 200 fully accepted the probe; not a denial |
 | `unexpected_error` | An unclassified local failure; never evidence of denial |
+
+The probe checks framing before interpreting JSON. Even a valid denial or
+acknowledgment in a truncated response yields `delivery_unavailable`.
+A chunked response needs its final empty trailer line. A close-delimited body
+may end at EOF when no length or transfer encoding was supplied. The probe
+keeps its 8,192-byte body limit and 0.5-second transport timeout.
 
 Non-probe records use `not_probed`. Error namespaces and arbitrary code text are
 discarded. Only reviewed literal service-code names leave the process. Standard

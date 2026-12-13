@@ -31,7 +31,7 @@ SERVICE_CODES = {'AccessDenied', 'AccessDeniedException', 'ExpiredToken', 'Expir
                  'SignatureDoesNotMatch', 'InvalidParameterException', 'ResourceNotFoundException',
                  'ThrottlingException', 'ServiceUnavailableException'}
 PROBE_REASONS = {'not_probed', 'accepted', 'access_denied', 'expired_credentials', 'timeout',
-                 'transport_error', 'malformed_response', 'unexpected_http_status',
+                 'transport_error', 'incomplete_response', 'malformed_response', 'unexpected_http_status',
                  'service_error', 'partial_rejection', 'unexpected_error'}
 UNAVAILABLE_REASONS = PROBE_REASONS-{'not_probed', 'accepted', 'access_denied', 'expired_credentials'}
 
@@ -126,6 +126,51 @@ def ack_shape(body):
     return isinstance(rejected, dict) and not set(rejected)-{'expiredLogEventEndIndex', 'tooOldLogEventEndIndex', 'tooNewLogEventStartIndex'} and all(type(v) is int and v == 0 for v in rejected.values())
 
 
+class StrictChunkStream:
+    """HTTPResponse accepts EOF in place of the final empty trailer line."""
+    def __init__(self, stream):
+        self.stream = stream
+        self.remaining = 8192  # Separate bound on chunk metadata.
+
+    def readline(self, limit):
+        line = self.stream.readline(min(limit, self.remaining+1))
+        self.remaining -= len(line)
+        if self.remaining < 0 or not line.endswith(b'\r\n'):
+            raise http.client.IncompleteRead(b'')
+        return line
+
+    def read(self, size):
+        if not 0 <= size <= 8193: raise http.client.IncompleteRead(b'')
+        return self.stream.read(size)
+
+    def flush(self):
+        self.stream.flush()
+
+    def close(self):
+        self.stream.close()
+
+
+def framed_read(response, read, limit):
+    """Validate framing before inspecting even a syntactically complete JSON prefix."""
+    lengths = response.headers.get_all('Content-Length', [])
+    encodings = response.headers.get_all('Transfer-Encoding', [])
+    if encodings:
+        if lengths or len(encodings) != 1 or not response.chunked:
+            raise http.client.IncompleteRead(b'')
+        # Delegate chunk decoding to http.client, but require the final CRLF.
+        response.fp = StrictChunkStream(response.fp)
+    elif lengths:
+        if len(lengths) != 1 or not re.fullmatch(r'[0-9]+', lengths[0]) or response.length is None:
+            raise http.client.IncompleteRead(b'')
+    # A bounded HTTPResponse.read can return a short body without raising.
+    # Close-delimited bodies legitimately have no declared length.
+    expected = response.length
+    raw = read(limit)
+    if len(raw) < limit and ((expected is not None and len(raw) != expected) or (encodings and not response.isclosed())):
+        raise http.client.IncompleteRead(b'')
+    return raw
+
+
 def probe(send, event):
     """Observe one real PutLogEvents response in this fixture process only.
 
@@ -143,7 +188,7 @@ def probe(send, event):
                 observed['status'] = response.status
             read = response.read
             def bounded_read(n):
-                raw = read(min(n, 8193))
+                raw = framed_read(response, read, min(n, 8193))
                 observed['shape'] = 'malformed'
                 if isinstance(raw, bytes) and len(raw) <= 8192 and observed['status']:
                     try:
@@ -168,6 +213,7 @@ def probe(send, event):
             if observed['shape'] == 'accepted' and accepted_indices(response, 1) == {0}: return result('accepted', 'delivery_accepted')
             return result('partial_rejection' if observed['shape'] == 'partial_rejection' else 'malformed_response')
         return result('service_error' if observed['code'] in SERVICE_CODES else 'unexpected_http_status')
+    except (http.client.IncompleteRead, EOFError): return result('incomplete_response')
     except TimeoutError: return result('timeout')
     except (OSError, ssl.SSLError, http.client.HTTPException): return result('transport_error')
     except Exception: return result('malformed_response' if observed['shape'] == 'malformed' else 'unexpected_error')
@@ -180,6 +226,7 @@ def record(grant, status, http_status=0, probe_reason='not_probed', code='none')
     if status == 'delivery_expired' and not (http_status in (400, 403) and probe_reason == 'expired_credentials' and code in ('ExpiredToken', 'ExpiredTokenException')): raise ValueError('Unconfirmed expiry')
     if status == 'delivery_accepted' and (http_status != 200 or probe_reason != 'accepted' or code != 'none'): raise ValueError('Unconfirmed acceptance')
     if status == 'delivery_unavailable' and probe_reason not in UNAVAILABLE_REASONS: raise ValueError('Invalid unavailable result')
+    if probe_reason == 'incomplete_response' and code != 'none': raise ValueError('Incomplete service response')
     if probe_reason == 'partial_rejection' and (http_status != 200 or code != 'none'): raise ValueError('Invalid partial rejection')
     if http_status == 0 and code != 'none': raise ValueError('Error code without a response')
     if not status.startswith('delivery_') and (http_status != 0 or probe_reason != 'not_probed' or code != 'none'): raise ValueError('Unexpected probe data')
