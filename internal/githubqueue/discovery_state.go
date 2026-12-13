@@ -44,8 +44,10 @@ func (h candidateHint) log(repo int64, elapsed time.Duration) {
 }
 
 type sweep struct {
-	Page         int
-	LastComplete time.Time
+	Page               int
+	LastComplete       time.Time
+	LastProgress       time.Time
+	RetryCountMismatch bool `json:",omitempty"`
 }
 type discoveryState struct {
 	Version           int64

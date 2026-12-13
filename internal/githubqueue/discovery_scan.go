@@ -126,7 +126,7 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 		if err := p.api(ctx, repo.Name, "GET", path+fmt.Sprintf("per_page=%d&page=%d", pageSize, n), nil, &list); err != nil {
 			return err
 		}
-		if (lane == "artifacts" && len(list.Runs) != 0) || (lane != "artifacts" && len(list.Artifacts) != 0) || list.Total == nil || *list.Total < 0 || len(list.Artifacts)+len(list.Runs) != min(pageSize, max(0, *list.Total-(n-1)*pageSize)) {
+		if (lane == "artifacts" && len(list.Runs) != 0) || (lane != "artifacts" && len(list.Artifacts) != 0) || list.Total == nil || *list.Total < 0 || len(list.Artifacts)+len(list.Runs) > pageSize {
 			return errors.New("incomplete discovery page")
 		}
 		for _, r := range list.Runs {
@@ -153,14 +153,30 @@ func (p *Peer) scanPage(ctx context.Context, repo Repository, s *discoveryState,
 				return errors.New("discovery backlog full")
 			}
 		}
-		if n*pageSize >= *list.Total {
-			cur.Page = 1
-			cur.LastComplete = now
-			s.Cursors[lane] = cur
+		// The first and overlapping pages supply hints only. A stale total
+		// there must not skip the cursor page or keep rewinding the sweep.
+		if n != page {
+			continue
+		}
+		visible := len(list.Artifacts) + len(list.Runs)
+		expected := min(pageSize, max(0, *list.Total-(page-1)*pageSize))
+		if visible != expected {
+			s.Counts["count_mismatch"]++
+			// Persist the visible hints and retry this page with overlap on
+			// the next pass. If still inconsistent, probe the following page
+			// on the normal schedule, even at the advertised end.
+			if !cur.RetryCountMismatch {
+				cur.Page, cur.RetryCountMismatch = page, true
+				s.Cursors[lane] = cur
+				return nil
+			}
+			s.Counts["count_reconciled"]++
+		} else if page*pageSize >= *list.Total {
+			s.Cursors[lane] = sweep{Page: 1, LastComplete: now, LastProgress: now}
 			return nil
 		}
 	}
-	cur.Page = page + 1
+	cur.Page, cur.LastProgress, cur.RetryCountMismatch = page+1, now, false
 	s.Cursors[lane] = cur
 	return nil
 }
@@ -257,6 +273,29 @@ func (s *discoveryState) rememberAdmission(key string, now time.Time) {
 	}
 }
 
+// Sweep duration and cursor inactivity are different signals. Use the
+// slowest enabled lane so a healthy first page cannot mask a stuck backfill.
+func (s discoveryState) sweepProgress(lanes []string, now time.Time) (time.Time, time.Time) {
+	complete, progress := now, now
+	for _, lane := range lanes {
+		c := s.Cursors[lane]
+		if c.LastComplete.Before(complete) {
+			complete = c.LastComplete
+		}
+		at := c.LastProgress
+		if at.IsZero() {
+			at = c.LastComplete
+		}
+		if at.IsZero() {
+			at = s.Started
+		}
+		if at.Before(progress) {
+			progress = at
+		}
+	}
+	return complete, progress
+}
+
 func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discoveryStore) (rows []Request, result error) {
 	k := discoveryKey(p.Config, repo)
 	s, err := store.loadDiscovery(ctx, k)
@@ -293,22 +332,17 @@ func (p *Peer) scanRepository(ctx context.Context, repo Repository, store discov
 	}
 	defer func() {
 		oldest := now
-		last := now
+		last, progress := s.sweepProgress(lanes, now)
 		for _, h := range s.Pending {
 			if h.Outcome == "deferred" && h.First.Before(oldest) {
 				oldest = h.First
-			}
-		}
-		for _, lane := range lanes {
-			if at := s.Cursors[lane].LastComplete; at.Before(last) {
-				last = at
 			}
 		}
 		since := last
 		if since.IsZero() {
 			since = s.Started
 		}
-		slog.Info("dispatcher_sweep", "repository_id", repo.ID, "mode", repo.DiscoveryMode, "last_complete", last, "lag_seconds", now.Sub(since).Seconds(), "stalled", now.Sub(since) >= 5*time.Minute, "oldest_unresolved_seconds", now.Sub(oldest).Seconds(), "counts", s.Counts)
+		slog.Info("dispatcher_sweep", "repository_id", repo.ID, "mode", repo.DiscoveryMode, "last_complete", last, "lag_seconds", now.Sub(since).Seconds(), "cursor_idle_seconds", now.Sub(progress).Seconds(), "stalled", now.Sub(progress) >= 5*time.Minute, "oldest_unresolved_seconds", now.Sub(oldest).Seconds(), "counts", s.Counts)
 		if err := store.saveDiscovery(checkpointCtx, k, s); err != nil {
 			result = errors.Join(result, err)
 		}

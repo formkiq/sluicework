@@ -100,7 +100,15 @@ receipts. Missing evidence is inconclusive.
   A delayed candidate is flagged after five minute-spaced observations. Check
   the durable row first if the scan has not yet observed a successful insert.
 * Check `dispatcher_sweep` separately for lag, last complete sweep, oldest
-  unresolved age and outcome or budget counts. A stalled sweep can hide work
+  unresolved age and outcome or budget counts. Compare `lag_seconds` with
+  `cursor_idle_seconds`. A long sweep can still advance. `stalled` means at
+  least one active listing has neither advanced nor completed for five minutes.
+  `count_mismatch` counts inconsistent cursor page sizes. `count_reconciled`
+  counts advances after a repeated discrepancy. Check `budget_listing` for
+  timeouts separately. Before enabling admission, repeat observation on a
+  non-publishing canary, confirm sweep progress and provider backoff, and
+  verify ordinary admission and the selected worker receipts.
+  A stalled sweep can hide work
   before its first observation. Alert on missing sweep events as well. Keep
   identifiers in protected logs and use only bounded categories as metric labels.
 * Compare head, tested revision, event, attempt and artifact age. A branch run
