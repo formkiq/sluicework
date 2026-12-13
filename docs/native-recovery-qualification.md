@@ -66,11 +66,52 @@ allocation. The native build passed with authenticated artifact execution,
 no replacement or hosted build fallback, and confirmed worker cleanup.
 The full bake wrapper remains outside this qualification.
 
+## Additional native qualification at `4a39a0f`
+
+On 2026-12-13 UTC the receiving organization reported three scoped passes at
+`4a39a0feaa57b87fc03e0327403ca447b7c9b6c9`. The earlier listener-loss and
+denied-delivery results retain their original revisions.
+
+### Short parent session preflight — passed
+
+With about 32 minutes remaining on the parent session, live regional STS
+issued a 17-minute grant for a 15-minute worker. Grant preparation reached
+the stream creation test double. For a 180-minute worker, STS rejected the
+182-minute request with `InsufficientSessionLifetime`. Preparation returned
+no grant and made zero stream creation attempts. The harness provisioned no
+worker. Expiry during execution remains untested.
+
+### Externally initiated uploader restart — passed
+
+A test service stopped the original uploader, confirmed exit and restarted
+the same uploader with unchanged private configuration. It signaled the
+replacement uploader when the outbox sealed. The same stream received
+duplicate startup records followed by listener exit, completion and poweroff.
+Consumers should tolerate replayed records. This establishes recovery under
+external supervision only. Automatic respawn was outside the trial.
+
+### Bounded kernel OOM detection — passed
+
+The kernel killed an isolated test process in a memory-limited cgroup. The
+host OOM counter increased once and the lifecycle stream reported
+`category=oom` and `kernelOom=true`. The listener completed successfully.
+A host OOM record alone cannot identify the victim or explain a build failure.
+
+Both worker trials used native AMD64 Spot with a 20-minute runtime and a
+two-minute delivery margin. Each succeeded on one worker without replacement
+or hosted build fallback. Hosted completion authenticated the selected
+receipt, verified the artifact digest and executed the artifact. Both workers
+terminated within their original deadlines. Worker root volumes, runner
+registrations and fleet slots cleared. The test service was confined to the
+disposable image. The full bake wrapper was outside scope.
+
 ## Remaining live gates
 
-**Keep the broader release gate closed.** Short or expired credentials,
-uploader restart and bounded live kernel OOM behavior still need separate
-qualification. The replay result does not establish uploader restart recovery.
+**Keep the broader release gate closed.** Exercise expiry during an active
+job and verify the retry veto when a listener or build actually fails due
+to OOM. The successful bounded OOM trial had no failed build to retry.
+Local tests passed for known and unknown OOM evidence, but those tests
+cannot establish the live failure outcome.
 
 Repeat only in explicitly approved disposable capacity using the
 [qualification guide](native-retry-qualification.md). Preserve failure,
