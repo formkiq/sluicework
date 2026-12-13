@@ -47,18 +47,19 @@ func (r Repository) allowsBranch(branch string) bool {
 }
 
 type Config struct {
-	AccountType     string               `json:"accountType,omitempty"`
-	Spot            *spot.Infrastructure `json:"spot,omitempty"`
-	BackendID       string               `json:"backendId"`
-	AppID           int64                `json:"appId"`
-	InstallationID  int64                `json:"installationId"`
-	StateFile       string               `json:"stateFile,omitempty"`
-	PrivateKeyFile  string               `json:"privateKeyFile,omitempty"`
-	Repositories    []Repository         `json:"repositories"`
-	Primary         Target               `json:"primary"`
-	Fallback        Target               `json:"fallback"`
-	FallbackMinutes int                  `json:"fallbackMinutes"`
-	Since           time.Time            `json:"since"`
+	ConditionalPublication bool                 `json:"conditionalPublication,omitempty"`
+	AccountType            string               `json:"accountType,omitempty"`
+	Spot                   *spot.Infrastructure `json:"spot,omitempty"`
+	BackendID              string               `json:"backendId"`
+	AppID                  int64                `json:"appId"`
+	InstallationID         int64                `json:"installationId"`
+	StateFile              string               `json:"stateFile,omitempty"`
+	PrivateKeyFile         string               `json:"privateKeyFile,omitempty"`
+	Repositories           []Repository         `json:"repositories"`
+	Primary                Target               `json:"primary"`
+	Fallback               Target               `json:"fallback"`
+	FallbackMinutes        int                  `json:"fallbackMinutes"`
+	Since                  time.Time            `json:"since"`
 }
 
 var digestPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)

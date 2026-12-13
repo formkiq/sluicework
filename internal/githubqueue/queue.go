@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"sluicework/internal/githubapp"
+	"sluicework/internal/publication"
 )
 
 var ErrNotFound = errors.New("queue request not found")
@@ -137,6 +138,8 @@ type SpotClaim struct {
 	Released         bool                   `json:"released,omitempty"`
 }
 type Request struct {
+	HandoffAudit          string                   `json:"handoffAudit,omitempty"`
+	Conditional           *ConditionalReference    `json:"conditional,omitempty"`
 	Deployment            bool                     `json:"deployment,omitempty"`
 	RunnerLossRetry       *RunnerLossRetry         `json:"runnerLossRetry,omitempty"`
 	PublicationReconciled bool                     `json:"publicationReconciled,omitempty"`
@@ -248,6 +251,7 @@ type Fleet interface {
 	Retire(context.Context, string) (bool, error)
 }
 type Engine struct {
+	Publications         *publication.Service
 	PrivateRunnerLossLog func(PrivateRunnerLossDecision)
 	providerNotBefore    time.Time // Accessed only while holding the queue lease.
 	Fleet                Fleet
@@ -465,6 +469,14 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 			continue
 		}
 		r.Error = ""
+		if peer, ok := e.GitHub.(*Peer); ok && peer.Conditional != nil {
+			if metadataErr := peer.Conditional.ObserveBuild(ctx, *r, o); metadataErr != nil {
+				requestErrors = append(requestErrors, metadataErr)
+				if !githubapp.RetryAt(metadataErr).IsZero() {
+					return fleetErr
+				}
+			}
+		}
 		if o.Found && (o.ID <= 0 || (r.Attempt.RunID != 0 && r.Attempt.RunID != o.ID)) {
 			return errors.New("worker identity changed")
 		}
@@ -722,6 +734,18 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		}
 	}
 	// Leave time to persist authenticated discoveries and dispatch accepted work.
+	if e.Publications != nil {
+		budget := min(12*time.Second, time.Until(deadlineOf(ctx))/3)
+		publicationCtx, stop := context.WithTimeout(ctx, budget)
+		publicationErr := e.Publications.Tick(publicationCtx)
+		stop()
+		if publicationErr != nil {
+			requestErrors = append(requestErrors, publicationErr)
+			if !githubapp.RetryAt(publicationErr).IsZero() {
+				return fleetErr
+			}
+		}
+	}
 	// Discovery gets at most half the remaining tick, capped at twenty seconds.
 	end, _ := ctx.Deadline()
 	budget := min(20*time.Second, time.Until(end)/2)
@@ -749,7 +773,11 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		if err = candidate.Policy.Validate(); err != nil {
 			return err
 		}
-		if err = e.Store.Save(ctx, &candidate); err != nil && !errors.Is(err, ErrExists) {
+		err = e.saveAuthorized(ctx, &candidate)
+		if errors.Is(err, errConditionalHeld) || errors.Is(err, ErrSuperseded) {
+			continue
+		}
+		if err != nil && !errors.Is(err, ErrExists) {
 			return err
 		}
 		if err == nil {
@@ -794,6 +822,22 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 					return err
 				}
 				continue
+			}
+		}
+		if r.Conditional != nil && r.Attempt == nil {
+			if e.Publications == nil {
+				continue
+			}
+			v, readErr := e.Publications.Store.Get(ctx, r.targetKey())
+			if readErr != nil {
+				requestErrors = append(requestErrors, readErr)
+				continue
+			}
+			if !executionAllowed(v) {
+				continue
+			}
+			if _, ok := e.GitHub.(preparedDispatcher); !ok {
+				return errors.New("conditional worker requires a durable dispatch barrier")
 			}
 		}
 		if r.Preflight != nil && now.Before(r.Preflight.NotBefore) {
@@ -940,13 +984,31 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 		var dispatchErr error
 		if adapter, ok := e.GitHub.(preparedDispatcher); ok {
 			runID, dispatchErr = adapter.DispatchPrepared(ctx, *r, func() error {
-				r.Attempt.Phase = phasePostPossible
-				return e.Store.Save(ctx, r)
+				next := *r
+				attempt := *r.Attempt
+				attempt.Phase = phasePostPossible
+				next.Attempt = &attempt
+				if err := e.saveAuthorized(ctx, &next); err != nil {
+					return err
+				}
+				*r = next
+				return nil
 			})
 		} else {
 			runID, dispatchErr = e.GitHub.Dispatch(ctx, *r)
 		}
 		if dispatchErr != nil {
+			if errors.Is(dispatchErr, errConditionalHeld) && notAttempted(dispatchErr) && provenPreflight(r.Attempt) {
+				r.Attempt = nil
+				r.State = "queued"
+				if err = e.Store.Save(ctx, r); err != nil {
+					return err
+				}
+				if target.Host == "local" {
+					occupied[target.Key()]--
+				}
+				continue
+			}
 			if !errors.Is(dispatchErr, ErrSuperseded) {
 				if !notAttempted(dispatchErr) {
 					return dispatchErr
@@ -997,6 +1059,8 @@ func (e *Engine) Tick(ctx context.Context) (tickErr error) {
 	}
 	return fleetErr
 }
+
+func deadlineOf(ctx context.Context) time.Time { end, _ := ctx.Deadline(); return end }
 func (e *Engine) cleanupBlockedPublication(ctx context.Context, r *Request, o Observation) error {
 	if r.Publication == nil || r.State != "blocked" || !o.Found || o.Status != "completed" || r.Spot == nil || r.Spot.Allocation == nil || r.Spot.Released || e.Fleet == nil {
 		return nil

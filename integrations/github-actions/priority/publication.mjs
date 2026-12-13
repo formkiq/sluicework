@@ -45,13 +45,14 @@ function upstreamReference(value) {
   requireThat(positive(value.parentId) && positive(value.parentAttempt) && name(value.kind) && value.kind !== 'direct', 'Invalid upstream build reference')
   return { parentId:value.parentId, parentAttempt:value.parentAttempt, kind:value.kind }
 }
-export async function enqueuePublication({ api, manifest, policy, env, upstream, operationKey, context = {}, id = randomUUID() }) {
+export async function enqueuePublication({ api, manifest, policy, env, upstream, operationKey, conditional, context = {}, id = randomUUID() }) {
   requireThat(['workflow_dispatch','push'].includes(env.GITHUB_EVENT_NAME), 'PRs cannot enqueue publication')
   const file = (env.GITHUB_WORKFLOW_REF || '').split('@')[0].split('/').at(-1)
   const rule = publicationRule(policy,file,env.GITHUB_REF_NAME)
   const ref = upstreamReference(upstream)
   const target = rule.publication.targets[ref?.kind || 'direct']
-  requireThat(name(target) && uuid(id) && (ref ? operationKey === undefined : name(operationKey)), 'Invalid publication target or operation identity')
+  if(conditional){requireThat(ref&&conditional.version===1&&conditional.target===target&&uuid(conditional.releaseId)&&uuid(conditional.intentId)&&positive(conditional.generation)&&/^sha256:[a-f0-9]{64}$/.test(conditional.manifestDigest)&&/^sha256:[a-f0-9]{64}$/.test(conditional.dueDigest),'Invalid conditional publication reference');operationKey=conditional.intentId}
+  requireThat(name(target) && uuid(id) && (ref ? operationKey === undefined || operationKey === conditional?.intentId : name(operationKey)), 'Invalid publication target or operation identity')
   await queueReady(api,{ ...manifest, defaultBranch:policy.defaultBranch })
   const heartbeat = (await checks(api,manifest.dispatcher.heartbeatSha,'Sluicework dispatcher')).filter(c =>
     c.app?.id === manifest.dispatcher.appId && c.external_id === `sluicework-dispatcher:${manifest.dispatcher.backendId}`)
@@ -61,12 +62,12 @@ export async function enqueuePublication({ api, manifest, policy, env, upstream,
   requireThat(selected && sha(env.GITHUB_SHA) && selected.sha === env.GITHUB_SHA, 'Publication must use the immutable coordinator source')
   const current = await api('GET', `/git/ref/heads/${env.GITHUB_REF_NAME.split('/').map(encodeURIComponent).join('/')}`)
   if (current.object?.sha !== env.GITHUB_SHA) { emit(env,{queued:false,current:false}); return null }
-  const request = { version:4,backendId:manifest.dispatcher.backendId,id,parentId:Number(env.GITHUB_RUN_ID),
+  const request = { version:conditional?5:4,...(conditional?{conditional}:{}),backendId:manifest.dispatcher.backendId,id,parentId:Number(env.GITHUB_RUN_ID),
     parentAttempt:Number(env.GITHUB_RUN_ATTEMPT),checkId:0,checkSha:env.GITHUB_SHA,sourceSha:env.GITHUB_SHA,
     workflowSha:env.GITHUB_SHA,ref:env.GITHUB_REF_NAME,kind:rule.kind,placement:selected.policy,prNumber:0,baseSha:'',
-    ...(ref ? {upstream:ref} : {operationKey}) }
+    ...(ref ? {upstream:ref,...(conditional?{operationKey}:{})} : {operationKey}) }
   requireThat(positive(request.parentId) && positive(request.parentAttempt), 'Invalid publication coordinator identity')
-  const payload = {version:1,requestId:id,sourceSha:request.sourceSha,target,...(ref ? {upstream:ref} : {operationKey}),values:context}
+  const payload = {version:1,requestId:id,sourceSha:request.sourceSha,target,...(ref ? {upstream:ref,...(conditional?{operationKey}:{})} : {operationKey}),values:context}
   requireThat(JSON.stringify(payload).length < 24000, 'Publication context is too large')
   const check = await api('POST','/check-runs',{name:rule.check,head_sha:request.checkSha,status:'in_progress',
     external_id:`sluicework-v3:${request.parentId}:${request.parentAttempt}:${id}`,
@@ -140,13 +141,14 @@ export async function publicationCurrent(api,selected) {
   const current=await api('GET',`/git/ref/heads/${r.ref.split('/').map(encodeURIComponent).join('/')}`)
   return current.object?.sha === r.sourceSha
 }
-export function writePublicationResult(root,selected,status,env) {
+export function writePublicationResult(root,selected,status,env,evidence) {
   requireThat(['published','superseded'].includes(status), 'Invalid publication outcome')
   const r=selected.request
   mkdirSync(root,{recursive:true})
   requireThat(readdirSync(root).length === 0, 'Publication result must start empty')
-  const value={version:1,repository:r.repository,sourceSha:r.sourceSha,runId:Number(env.GITHUB_RUN_ID),
-    target:r.publication.target,operationKey:r.publication.operationKey || '',status}
+  requireThat(!r.conditional||status==='superseded'||evidence?.version===2,'Conditional publication requires verified render and inventory evidence')
+  const value={version:evidence||r.conditional?2:1,repository:r.repository,sourceSha:r.sourceSha,runId:Number(env.GITHUB_RUN_ID),
+    target:r.publication.target,operationKey:r.publication.operationKey || '',status,...(evidence?{evidence}:{})}
   requireThat(value.runId === r.attempt.runId, 'Publication result run differs')
   writeFileSync(join(root,'publication.json'),JSON.stringify(value)+'\n',{mode:0o600})
   return value
@@ -157,9 +159,10 @@ export function verifyPublicationResult(root,result) {
   const path=join(root,'publication.json'),stat=lstatSync(path)
   requireThat(stat.isFile() && !stat.isSymbolicLink() && stat.size < 16384, 'Invalid publication receipt file')
   const value=JSON.parse(readFileSync(path,'utf8')),r=result.receipt,p=r.publication
-  requireThat(value.version === 1 && value.repository === r.repository && value.sourceSha === r.sourceSha &&
+  requireThat((value.version === 1 || value.version === 2) && (!r.conditional || value.version===2) && value.repository === r.repository && value.sourceSha === r.sourceSha &&
     value.runId === result.child.id && value.target === p.target && value.operationKey === (p.operationKey || '') &&
     ['published','superseded'].includes(value.status), 'Publication result differs from the selected attempt')
+  if(value.version===2&&value.status!=='superseded')requireThat(value.evidence?.version===2&&value.evidence.sourceSha===r.sourceSha&&value.evidence.workerRunId===result.child.id&&value.evidence.target===p.target,'Publication evidence differs from selected worker')
   return value
 }
 

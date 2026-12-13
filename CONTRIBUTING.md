@@ -10,7 +10,8 @@ are in `infrastructure/priority-queue/`. Operational guides are in `docs/`.
 
 ## Build and development
 
-Use Go 1.26.12 or a newer fully patched Go release and Node.js 22+ with npm.
+Use Go 1.26.12 or a newer fully patched Go release and Node.js 22.22.2+,
+24.15.0+, or 26+ with npm (the DOM test tools require these patched versions).
 Default release builds and CI use the reviewed version in `go.mod`; retain Go
 1.26 for macOS 12 binaries. Build console assets before compiling Go:
 
@@ -39,8 +40,12 @@ Run the Node suites with `node --test integrations/github-actions/*.test.mjs
 integrations/github-actions/priority/*.test.mjs internal/awsspot/containers/*.test.mjs` on one command line. Use
 `python3 -B -m unittest discover -s packaging/macos/tests -p 'test_*.py'`
 and the equivalent `packaging/linux/tests` command for installer helpers.
-The console build includes TypeScript checks. Native Linux isolation/systemd
-checks require disposable Linux hosts; Darwin execution requires a trusted Mac.
+The console build includes TypeScript checks.
+Run `npm test --prefix web` for synthetic React DOM regressions. These tests
+mock API calls and cannot establish viewport layout; repeat desktop/mobile
+browser checks for interface changes.
+Native Linux isolation/systemd checks require disposable Linux hosts; Darwin
+execution requires a trusted Mac.
 
 ## Commits and pull requests
 

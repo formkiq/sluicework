@@ -791,6 +791,8 @@ table .actions {
   font-size: 12px;
 }
 .tabs {
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 4px;
   border-bottom: 1px solid var(--border);
   margin: -4px 0 19px;
@@ -806,6 +808,20 @@ table .actions {
 .tabs button.selected {
   border-color: var(--teal);
   color: var(--teal);
+}
+.publication-editor [role="alert"],
+.publication-editor [role="status"] {
+  scroll-margin-block-start: 100px;
+  overflow-wrap: anywhere;
+}
+.publication-editor [tabindex="-1"]:focus-visible {
+  outline: 3px solid #499e97;
+  outline-offset: 3px;
+}
+.publication-reload {
+  display: block;
+  max-width: 100%;
+  margin-top: 8px;
 }
 .tabs span {
   background: #e8eee7;
@@ -1695,3 +1711,9 @@ textarea {
 .personal-task { margin: 14px 0; padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
 .personal-task h4 { margin: 0 0 8px; }
 .personal-task details pre { max-height: 320px; overflow: auto; }
+
+.publication-target { border-top: 1px solid var(--border); padding: 24px 0; }
+.publication-target h3 { margin: 0 0 12px; overflow-wrap: anywhere; }
+.publication-target .detail-grid { margin: 20px 0; }
+.publication-target .actions { flex-wrap: wrap; }
+.publication-target details { margin-top: 20px; }

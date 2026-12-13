@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "target": "site",
+      "ref": "main",
+      "timezone": "Etc/UTC",
+      "origin": "https://example.test",
+      "inventoryPath": "/publication-inventory.json",
+      "buildWorkflow": "main.yml",
+      "manifestWorkflow": "publication-index.yml",
+      "stableIdParam": "publicationId",
+      "sections": ["blog"],
+      "hugoVersion": "0.170.1",
+      "timezoneDataVersion": "utc"
+    }
+  ]
+}

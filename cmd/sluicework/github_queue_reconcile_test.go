@@ -58,7 +58,7 @@ func TestQueueReconciliationInspectionUsesExistingPrivateStoreWithoutAppKey(t *t
 	}
 }
 func TestQueueReconciliationRequiresExplicitApplyAndBoundPlan(t *testing.T) {
-	for _, args := range [][]string{{"--apply"}, {"--resolution", "proposal.json"}, {"--table", "queue", "--request-key", "key"}, {"--region", "us-east-1", "--request-key", "key"}} {
+	for _, args := range [][]string{{"--reserve-handoff", "--request-key", "target"}, {"--reserve-handoff", "--apply", "--resolution", "plan.json", "--request-key", "target"}, {"--apply"}, {"--resolution", "proposal.json"}, {"--table", "queue", "--request-key", "key"}, {"--region", "us-east-1", "--request-key", "key"}} {
 		if err := reconcileGitHubQueueCommand(context.Background(), args, &bytes.Buffer{}); err == nil {
 			t.Fatal("unsafe argument set accepted", args)
 		}
