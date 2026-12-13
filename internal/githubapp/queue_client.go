@@ -18,7 +18,7 @@ import (
 // QueueRequest uses a separate, repository-scoped token. The queue never leases
 // administration-write or runner-registration credentials to a build worker.
 func (c *Client) QueueRequest(ctx context.Context, method, path string, body, out any) error {
-	if !strings.HasPrefix(path, "/repos/"+c.config.Repository+"/") && !strings.HasPrefix(path, "/orgs/"+strings.Split(c.config.Repository, "/")[0]+"/") {
+	if path != "/repos/"+c.config.Repository && !strings.HasPrefix(path, "/repos/"+c.config.Repository+"/") && !strings.HasPrefix(path, "/orgs/"+strings.Split(c.config.Repository, "/")[0]+"/") {
 		return errors.New("queue request outside configured scope")
 	}
 	token, err := c.queueToken(ctx)
@@ -149,6 +149,18 @@ func (c *Client) QueueRunners(ctx context.Context) ([]Runner, error) {
 // QueueArtifact downloads only a bounded one-file metadata archive. Redirect
 // credentials are deliberately not forwarded to GitHub's signed storage URL.
 func (c *Client) QueueArtifact(ctx context.Context, id int64, digest string) ([]byte, error) {
+	return c.metadataArtifact(ctx, id, digest, "sluicework-request.json", 16384, 32768)
+}
+
+// PublicationArtifact is a separate bounded transport; queue request limits are
+// unchanged. Only a provider-authenticated artifact ID/digest may reach it.
+func (c *Client) PublicationArtifact(ctx context.Context, id int64, digest, file string, limit int) ([]byte, error) {
+	if (file != "publication-manifest.json" && file != "publication.json") || limit < 1 || limit > 2<<20 {
+		return nil, errors.New("invalid publication metadata transport")
+	}
+	return c.metadataArtifact(ctx, id, digest, file, limit, limit+131072)
+}
+func (c *Client) metadataArtifact(ctx context.Context, id int64, digest, filename string, limit, archiveLimit int) ([]byte, error) {
 	if id <= 0 || !strings.HasPrefix(digest, "sha256:") || len(digest) != 71 {
 		return nil, errors.New("invalid request artifact digest")
 	}
@@ -198,8 +210,8 @@ func (c *Client) QueueArtifact(ctx context.Context, id int64, digest string) ([]
 	if response.StatusCode != http.StatusOK {
 		return nil, requestFailure("GET", "/artifact-storage", response.StatusCode, "storage request rejected", HTTPError(response.StatusCode))
 	}
-	archive, err := io.ReadAll(io.LimitReader(response.Body, 32769))
-	if err != nil || len(archive) > 32768 {
+	archive, err := io.ReadAll(io.LimitReader(response.Body, int64(archiveLimit+1)))
+	if err != nil || len(archive) > archiveLimit {
 		return nil, errors.New("request artifact exceeds metadata limit")
 	}
 	hash := sha256.Sum256(archive)
@@ -211,7 +223,7 @@ func (c *Client) QueueArtifact(ctx context.Context, id int64, digest string) ([]
 		return nil, errors.New("request artifact must contain one file")
 	}
 	file := zr.File[0]
-	if file.Name != "sluicework-request.json" || file.UncompressedSize64 > 16384 || !file.Mode().IsRegular() {
+	if file.Name != filename || file.UncompressedSize64 > uint64(limit) || !file.Mode().IsRegular() {
 		return nil, errors.New("invalid request metadata file")
 	}
 	reader, err := file.Open()
@@ -219,8 +231,8 @@ func (c *Client) QueueArtifact(ctx context.Context, id int64, digest string) ([]
 		return nil, err
 	}
 	defer reader.Close()
-	data, err := io.ReadAll(io.LimitReader(reader, 16385))
-	if err != nil || len(data) > 16384 {
+	data, err := io.ReadAll(io.LimitReader(reader, int64(limit+1)))
+	if err != nil || len(data) > limit {
 		return nil, errors.New("request metadata exceeds limit")
 	}
 	return data, nil

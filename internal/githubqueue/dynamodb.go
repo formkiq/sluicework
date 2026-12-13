@@ -64,6 +64,10 @@ func (s *DynamoStore) Get(ctx context.Context, key string) (Request, error) {
 	return r, err
 }
 func (s *DynamoStore) Save(ctx context.Context, r *Request) error {
+	return s.saveConditional(ctx, r, 0)
+}
+
+func (s *DynamoStore) saveConditional(ctx context.Context, r *Request, revision int64) error {
 	next := *r
 	next.Version++
 	body, err := json.Marshal(next)
@@ -74,7 +78,7 @@ func (s *DynamoStore) Save(ctx context.Context, r *Request) error {
 		return errors.New("queue record exceeds supported size")
 	}
 	item := map[string]types.AttributeValue{"id": textAttribute("request:" + r.Key()), "version": numberAttribute(next.Version), "body": textAttribute(string(body)), "expiresAt": numberAttribute(time.Now().Add(7 * 24 * time.Hour).Unix())}
-	if (r.Publication != nil && r.Active()) || len(r.Resolutions) > 0 {
+	if ((r.Publication != nil || r.Conditional != nil) && r.Active()) || len(r.Resolutions) > 0 {
 		delete(item, "expiresAt")
 	}
 	if r.Active() {
@@ -91,7 +95,40 @@ func (s *DynamoStore) Save(ctx context.Context, r *Request) error {
 	if r.Version > 0 {
 		input.ExpressionAttributeNames = map[string]string{"#version": "version"}
 	}
-	_, err = s.Client.PutItem(ctx, input)
+	if revision > 0 {
+		client, ok := s.Client.(interface {
+			TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsInput, ...func(*dynamodb.Options)) (*dynamodb.TransactWriteItemsOutput, error)
+		})
+		if !ok {
+			return errors.New("conditional dispatch requires DynamoDB transactions")
+		}
+		_, err = client.TransactWriteItems(ctx, &dynamodb.TransactWriteItemsInput{TransactItems: []types.TransactWriteItem{
+			{ConditionCheck: &types.ConditionCheck{
+				TableName:                 &s.Table,
+				Key:                       map[string]types.AttributeValue{"id": textAttribute("publication:" + r.targetKey())},
+				ConditionExpression:       pointer("#version = :version"),
+				ExpressionAttributeNames:  map[string]string{"#version": "version"},
+				ExpressionAttributeValues: map[string]types.AttributeValue{":version": numberAttribute(revision)},
+			}},
+			{Put: &types.Put{TableName: &s.Table, Item: item, ConditionExpression: &condition, ExpressionAttributeNames: input.ExpressionAttributeNames, ExpressionAttributeValues: values}},
+		}})
+		var cancelled *types.TransactionCanceledException
+		if errors.As(err, &cancelled) && len(cancelled.CancellationReasons) == 2 {
+			for i, reason := range cancelled.CancellationReasons {
+				if reason.Code != nil && *reason.Code == "ConditionalCheckFailed" {
+					if i == 0 {
+						return errConditionalHeld
+					}
+					if r.Version == 0 {
+						return ErrExists
+					}
+					return ErrConflict
+				}
+			}
+		}
+	} else {
+		_, err = s.Client.PutItem(ctx, input)
+	}
 	if conditional(err) {
 		if r.Version == 0 {
 			return ErrExists

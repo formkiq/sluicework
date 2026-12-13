@@ -35,15 +35,16 @@ import (
 )
 
 const version = "0.1.0"
-const usage = "sluicework [--env-file FILE] {init|server|join|worker|workstation|workstation-install|workstation-enable|workstation-pause|workstation-status|github-queue|github-queue-reconcile|enroll-token|user|local-ai|open-webui|codex|personal-agent|coding-client|install-cli|backup|restore|version} --config FILE; sluicework {runtime-check|open-webui-check} --endpoint URL"
+const usage = "sluicework [--env-file FILE] {init|server|join|worker|workstation|workstation-install|workstation-enable|workstation-pause|workstation-status|github-queue|github-queue-reconcile|publication|enroll-token|user|local-ai|open-webui|codex|personal-agent|coding-client|install-cli|backup|restore|version} --config FILE; sluicework {runtime-check|open-webui-check} --endpoint URL"
 
 type serverConfig struct {
-	GitHub   *githubapp.Config `json:"github,omitempty"`
-	DataDir  string            `json:"dataDir"`
-	Listen   string            `json:"listen"`
-	TLSCert  string            `json:"tlsCert"`
-	TLSKey   string            `json:"tlsKey"`
-	LogLimit int               `json:"logLimit,omitempty"`
+	Publication *publicationConnection `json:"publication,omitempty"`
+	GitHub      *githubapp.Config      `json:"github,omitempty"`
+	DataDir     string                 `json:"dataDir"`
+	Listen      string                 `json:"listen"`
+	TLSCert     string                 `json:"tlsCert"`
+	TLSKey      string                 `json:"tlsKey"`
+	LogLimit    int                    `json:"logLimit,omitempty"`
 }
 
 func readConfig(path string, dest any) error {
@@ -97,6 +98,9 @@ func execute(ctx context.Context, args []string, in io.Reader, out io.Writer) er
 		return errors.New(usage)
 	}
 	command := args[0]
+	if command == "publication" {
+		return publicationCommand(ctx, args[1:], out)
+	}
 	if command == "chatgpt-login" {
 		return errors.New("use personal-agent login; subscription credentials stay in your private runtime")
 	}
@@ -218,7 +222,20 @@ func execute(ctx context.Context, args []string, in io.Reader, out io.Writer) er
 	}
 	defer db.Close()
 	if command == "backup" {
-		return backup.Create(db, *path, dest)
+		var publicationJSON []byte
+		if cfg.Publication != nil {
+			service, close, e := openPublicationAdmin(ctx, cfg.Publication)
+			if e != nil {
+				return e
+			}
+			defer close()
+			snapshot, e := publicationExport(ctx, service)
+			if e != nil {
+				return e
+			}
+			publicationJSON = snapshot
+		}
+		return backup.CreateWithPublication(db, *path, dest, publicationJSON)
 	}
 	st := &state.Store{DB: db, LogLimit: cfg.LogLimit}
 	if cfg.LogLimit < 0 || cfg.LogLimit > 64<<20 {
@@ -349,6 +366,13 @@ func serve(parent context.Context, cfg serverConfig, db *sql.DB, st *state.Store
 	defer configuration.Close()
 	st.LogLimitPolicy = configuration.LogLimit
 	app := api.Server{State: st, Auth: users, Provider: providers, Schedule: schedules, Configuration: configuration}
+	publications, closePublications, err := openPublicationAdmin(ctx, cfg.Publication)
+	if err != nil {
+		log.Printf("Publication connection needs attention in protected server configuration (%T)", err)
+		err = nil
+	}
+	defer closePublications()
+	app.Publications = publications
 	app.GitHub, err = configuration.OpenGitHub()
 	if err != nil {
 		log.Print("GitHub connection needs attention in Settings")

@@ -1,8 +1,10 @@
 // Repository integrations vendor this file beside publication.mjs and their
 // existing github-api.mjs. All workflow outputs are bounded single-line values.
-import {appendFileSync,readFileSync,writeFileSync} from 'node:fs'
+import {appendFileSync,readFileSync,writeFileSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {githubAPI} from './github-api.mjs'
+import {resolveCompletion} from './events.mjs'
+import {acceptedIndex,publicationEvidence} from './conditional.mjs'
 import {enqueuePublication,selectedPublication,authenticatePublicationContext,publicationCurrent,
   writePublicationResult,verifyPublicationResult,publicationUpstream,authenticatePublicationUpstream,publicationArtifact} from './publication.mjs'
 const env=process.env, mode=process.argv[2]
@@ -21,8 +23,10 @@ const load=()=>JSON.parse(readFileSync(state,'utf8'))
 try {
   if (mode==='enqueue') {
     const upstream=env.UPSTREAM_PARENT_ID ? {parentId:Number(env.UPSTREAM_PARENT_ID),parentAttempt:Number(env.UPSTREAM_PARENT_ATTEMPT),kind:env.UPSTREAM_KIND}:undefined
+    let conditional
+    if(upstream){const parent=await api('GET',`/actions/runs/${upstream.parentId}`);const result=await resolveCompletion(api,policy,env.GITHUB_REPOSITORY,{...parent,run_attempt:upstream.parentAttempt},{retry:true});if(!result?.workerSuccess||result.receipt.kind!==upstream.kind)throw Error('Upstream completion is not authenticated');conditional=result.receipt.conditional}
     await enqueuePublication({api,manifest,policy,env,upstream,operationKey:env.OPERATION_KEY || undefined,
-      context:JSON.parse(env.PUBLICATION_CONTEXT || '{}')})
+      conditional,context:JSON.parse(env.PUBLICATION_CONTEXT || '{}')})
   } else if (mode==='select' || mode==='inspect') {
     let selected
     // The dispatcher persists the returned run ID before publishing its receipt.
@@ -58,10 +62,17 @@ try {
     const current=await publicationCurrent(api,selected)
     output({current})
     writeFileSync(state,JSON.stringify({...selected,publicationCurrent:current}),{mode:0o600})
+  } else if(mode==='evidence') {
+    const selected=load(),index=await acceptedIndex(api,manifest,selected.request.sourceSha,selected.request.publication.target)
+    const upstream=JSON.parse(readFileSync(upstreamState,'utf8'))
+    const artifact=await publicationArtifact(api,upstream)
+    const evidence=publicationEvidence({selected,index,artifact,env,bundle:JSON.parse(readFileSync(env.PUBLICATION_BUNDLE_MANIFEST,'utf8')),inventoryBytes:readFileSync(env.PUBLICATION_INVENTORY)})
+    writeFileSync(join(env.RUNNER_TEMP,'sluicework-publication-evidence.json'),JSON.stringify(evidence),{mode:0o600})
   } else if(mode==='result') {
     const selected=load()
     if(typeof selected.publicationCurrent !== 'boolean') throw Error('Missing pre-publication freshness decision')
-    writePublicationResult('.publication-result',selected,selected.publicationCurrent?'published':'superseded',env)
+    const file=join(env.RUNNER_TEMP,'sluicework-publication-evidence.json')
+    writePublicationResult('.publication-result',selected,selected.publicationCurrent?'published':'superseded',env,existsSync(file)?JSON.parse(readFileSync(file,'utf8')):undefined)
   } else if(mode==='verify-result') {
     const result=JSON.parse(readFileSync(join(env.RUNNER_TEMP,'sluicework-completion.json'),'utf8'))
     const value=verifyPublicationResult('.verified-build',result)

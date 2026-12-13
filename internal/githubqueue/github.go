@@ -15,29 +15,31 @@ import (
 	"time"
 
 	"sluicework/internal/githubapp"
+	"sluicework/internal/publication"
 	"sluicework/internal/spot"
 )
 
 // RequestFile is uploaded by the actual parent run, not supplied to a public API.
 // Policy and repository identity come from the dispatcher's allowlist instead.
 type RequestFile struct {
-	baseRef       string          // populated only by authenticated PR API data, never decoded from JSON
-	Upstream      *BuildReference `json:"upstream,omitempty"`
-	OperationKey  string          `json:"operationKey,omitempty"`
-	Version       int             `json:"version"`
-	BackendID     string          `json:"backendId"`
-	ID            string          `json:"id"`
-	ParentID      int64           `json:"parentId"`
-	ParentAttempt int             `json:"parentAttempt"`
-	CheckID       int64           `json:"checkId"`
-	CheckSHA      string          `json:"checkSha"`
-	SourceSHA     string          `json:"sourceSha"`
-	WorkflowSHA   string          `json:"workflowSha"`
-	Ref           string          `json:"ref"`
-	Kind          string          `json:"kind"`
-	Placement     string          `json:"placement"`
-	PR            int             `json:"prNumber"`
-	BaseSHA       string          `json:"baseSha"`
+	Conditional   *ConditionalReference `json:"conditional,omitempty"`
+	baseRef       string                // populated only by authenticated PR API data, never decoded from JSON
+	Upstream      *BuildReference       `json:"upstream,omitempty"`
+	OperationKey  string                `json:"operationKey,omitempty"`
+	Version       int                   `json:"version"`
+	BackendID     string                `json:"backendId"`
+	ID            string                `json:"id"`
+	ParentID      int64                 `json:"parentId"`
+	ParentAttempt int                   `json:"parentAttempt"`
+	CheckID       int64                 `json:"checkId"`
+	CheckSHA      string                `json:"checkSha"`
+	SourceSHA     string                `json:"sourceSha"`
+	WorkflowSHA   string                `json:"workflowSha"`
+	Ref           string                `json:"ref"`
+	Kind          string                `json:"kind"`
+	Placement     string                `json:"placement"`
+	PR            int                   `json:"prNumber"`
+	BaseSHA       string                `json:"baseSha"`
 }
 type RepositoryAPI interface {
 	QueueRequest(context.Context, string, string, any, any) error
@@ -48,6 +50,7 @@ type RecordReader interface {
 	Get(context.Context, string) (Request, error)
 }
 type Peer struct {
+	Conditional      *PublicationProvider
 	Config           Config
 	Clients          map[string]RepositoryAPI
 	Store            RecordReader
@@ -92,22 +95,26 @@ type repoName struct {
 	Private  bool   `json:"private"`
 }
 type workflowRun struct {
-	Updated        time.Time             `json:"updated_at"`
-	Created        time.Time             `json:"created_at"`
-	ID             int64                 `json:"id"`
-	Attempt        int                   `json:"run_attempt"`
-	WorkflowID     int64                 `json:"workflow_id"`
-	Path           string                `json:"path"`
-	Event          string                `json:"event"`
-	SHA            string                `json:"head_sha"`
-	Branch         string                `json:"head_branch"`
-	Title          string                `json:"display_title"`
-	Status         string                `json:"status"`
-	Conclusion     string                `json:"conclusion"`
-	Repository     repoName              `json:"repository"`
-	HeadRepository repoName              `json:"head_repository"`
-	Actor          struct{ Type string } `json:"actor"`
-	PRs            []struct {
+	Updated        time.Time `json:"updated_at"`
+	Created        time.Time `json:"created_at"`
+	ID             int64     `json:"id"`
+	Attempt        int       `json:"run_attempt"`
+	WorkflowID     int64     `json:"workflow_id"`
+	Path           string    `json:"path"`
+	Event          string    `json:"event"`
+	SHA            string    `json:"head_sha"`
+	Branch         string    `json:"head_branch"`
+	Title          string    `json:"display_title"`
+	Status         string    `json:"status"`
+	Conclusion     string    `json:"conclusion"`
+	Repository     repoName  `json:"repository"`
+	HeadRepository repoName  `json:"head_repository"`
+	Actor          struct {
+		Type  string
+		Login string
+		ID    int64
+	} `json:"actor"`
+	PRs []struct {
 		Number int `json:"number"`
 	} `json:"pull_requests"`
 }
@@ -295,7 +302,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 					if processed[key] {
 						continue
 					}
-					candidate, err := p.discoverCandidate(scan, repo, coordinator, policy, execution, workflowID, run)
+					candidate, err := p.discoverCandidate(scan, repo, coordinator, policy, execution, workflowID, run, nil)
 					if err != nil {
 						if pass < 2 && scan.Err() != nil && ctx.Err() == nil {
 							break
@@ -332,7 +339,7 @@ func (p *Peer) Discover(ctx context.Context) ([]Request, error) {
 	return result, nil
 }
 
-func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinator Coordinator, policy Policy, execution *Execution, workflowID int64, run workflowRun) (*Request, error) {
+func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinator Coordinator, policy Policy, execution *Execution, workflowID int64, run workflowRun, recovery *HandoffPlan) (*Request, error) {
 	if run.WorkflowID != workflowID || run.Path != ".github/workflows/"+coordinator.File || run.Status != "completed" || run.Conclusion != "success" || run.Repository.FullName != repo.Name || run.Repository.ID != repo.ID || !run.Repository.Private || run.HeadRepository.FullName != repo.Name || !shaPattern.MatchString(run.SHA) {
 		return nil, nil
 	}
@@ -359,7 +366,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	if err := p.api(ctx, repo.Name, "GET", fmt.Sprintf("/actions/runs/%d/artifacts?per_page=100", run.ID), nil, &list); err != nil {
 		return nil, err
 	}
-	if list.Total > 100 {
+	if list.Total > 100 || (recovery != nil && list.Total != len(list.Artifacts)) {
 		return nil, nil
 	}
 	var found *artifact
@@ -422,7 +429,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		p.seen[key] = true
 		return nil, nil
 	}
-	if (file.Version != 3 && file.Version != 4) || file.BackendID != p.Config.BackendID {
+	if (file.Version != 3 && file.Version != 4 && file.Version != 5) || file.BackendID != p.Config.BackendID || (file.Conditional != nil) != (file.Version == 5) {
 		p.seen[key] = true
 		return nil, nil
 	}
@@ -441,6 +448,22 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 			return nil, nil
 		}
 		return nil, err
+	}
+	if file.Conditional != nil {
+		if p.Conditional == nil || run.Event != "workflow_dispatch" || file.PR != 0 {
+			return nil, nil
+		}
+		if err = p.Conditional.checkAdmission(ctx, file, run, recovery); err != nil {
+			if errors.Is(err, errConditionalHeld) {
+				// Leave this run eligible for discovery after explicit enablement.
+				return nil, nil
+			}
+			if errors.Is(err, publication.ErrInvalid) || errors.Is(err, publication.ErrNotFound) {
+				p.seen[key] = true
+				return nil, nil
+			}
+			return nil, err
+		}
 	}
 	var check checkRun
 	publication, pubErr := p.publication(ctx, repo, coordinator, run, file)
@@ -462,7 +485,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 		}
 		return nil, err
 	}
-	if check.Status == "completed" {
+	if check.Status == "completed" || (recovery != nil && check.Status != "in_progress") {
 		p.seen[key] = true
 		return nil, nil
 	}
@@ -472,6 +495,9 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	if publication != nil {
 		if existing, err := p.Store.Get(ctx, publicationSourceKey(repo.ID, publication, file.SourceSHA)); err == nil {
+			if recovery != nil {
+				return nil, ErrConflict
+			}
 			if existing.ID == file.ID && existing.ParentID == run.ID && existing.ParentAttempt == run.Attempt {
 				p.seen[key] = true
 				return nil, nil
@@ -491,7 +517,7 @@ func (p *Peer) discoverCandidate(ctx context.Context, repo Repository, coordinat
 	}
 	selectedPolicy := policy
 	selectedPolicy.Execution = execution
-	return &Request{Deployment: coordinator.Deploy, PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, ArtifactDigest: found.Digest, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
+	return &Request{Conditional: file.Conditional, Deployment: coordinator.Deploy, PRBaseRef: file.baseRef, Event: run.Event, PRNumber: file.PR, BaseSHA: file.BaseSHA, WorkerWorkflow: coordinator.WorkerWorkflow, Publication: publication, ID: file.ID, Repository: repo.Name, RepositoryID: repo.ID, ParentID: run.ID, ParentAttempt: run.Attempt, ParentWorkflow: coordinator.File, CheckID: file.CheckID, CheckSHA: file.CheckSHA, SourceSHA: file.SourceSHA, WorkflowSHA: file.WorkflowSHA, Ref: file.Ref, Kind: file.Kind, ArtifactID: found.ID, ArtifactDigest: found.Digest, Created: found.Created, Placement: file.Placement, State: "queued", Policy: selectedPolicy}, nil
 }
 
 func validPlacement(s string) bool {
@@ -842,6 +868,9 @@ func (p *Peer) DispatchPrepared(ctx context.Context, r Request, beforePost func(
 			failure = &NotAttemptedError{Err: failure}
 		}
 	}()
+	if err := p.checkConditional(ctx, r); err != nil {
+		return 0, err
+	}
 	if !p.publicationStillApproved(r) {
 		return 0, ErrSuperseded
 	}
@@ -861,6 +890,9 @@ func (p *Peer) DispatchPrepared(ctx context.Context, r Request, beforePost func(
 		return 0, ErrSuperseded
 	}
 	if err := p.revalidateDispatch(ctx, r, parent); err != nil {
+		return 0, err
+	}
+	if err := p.checkConditional(ctx, r); err != nil {
 		return 0, err
 	}
 	if beforePost == nil {
@@ -967,6 +999,7 @@ func queueWindowSummary(r Request) string {
 func (p *Peer) Publish(ctx context.Context, r Request) error {
 	snapshot := r
 	snapshot.Resolutions = nil
+	snapshot.HandoffAudit = ""
 	if r.Publication != nil {
 		notice := PublicationNotice{}
 		if r.Notice != nil {

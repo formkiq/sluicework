@@ -970,6 +970,170 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/ServerError'
+  /publication-targets:
+    get:
+      operationId: listPublicationTargets
+      summary: Read conditional publication status from the configured schedule owner
+      tags: [Schedules]
+      responses:
+        '200':
+          description: Configuration availability, owner and bounded target summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  configured: {type: boolean}
+                  owner: {type: string}
+                  targets:
+                    type: array
+                    items: {$ref: '#/components/schemas/PublicationSummary'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+    put:
+      operationId: configurePublicationTarget
+      summary: Administrator configuration with an expected revision; new targets start paused
+      tags: [Schedules]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [target, revision]
+              properties:
+                target: {$ref: '#/components/schemas/PublicationTarget'}
+                revision: {type: integer, minimum: 0}
+      responses:
+        '200':
+          description: Saved target summary
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicationSummary'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: Revision changed or verified enrollment/reconciliation is required
+  /publication-targets/{id}/pause:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    post:
+      operationId: pausePublicationTarget
+      summary: Pause new admissions without releasing an uncertain publisher
+      tags: [Schedules]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublicationControl'}
+      responses:
+        '200':
+          description: Reconciled target summary; unknown publishers remain reserved
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicationSummary'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: Revision conflict or outcome still requires reconciliation
+        '503':
+          description: Publication schedule owner is not configured
+  /publication-targets/{id}/reconcile:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    post:
+      operationId: reconcilePublicationTarget
+      summary: Read selected-run and live-inventory evidence to reconcile known outcomes
+      tags: [Schedules]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublicationControl'}
+      responses:
+        '200':
+          description: Reconciled target summary; unknown publishers remain reserved
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicationSummary'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: Revision conflict or outcome still requires reconciliation
+        '503':
+          description: Publication schedule owner is not configured
+  /publication-targets/{id}/refresh:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    post:
+      operationId: refreshPublicationTarget
+      summary: Administrator request for one authenticated metadata-only refresh
+      tags: [Schedules]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublicationControl'}
+      responses:
+        '200':
+          description: Reconciled target summary; unknown publishers remain reserved
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicationSummary'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: Revision conflict or outcome still requires reconciliation
+        '503':
+          description: Publication schedule owner is not configured
+  /publication-targets/{id}/retry:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    post:
+      operationId: retryPublicationTarget
+      summary: Administrator retry of a positively known failure, retaining the release identity
+      tags: [Schedules]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublicationSourceControl'}
+      responses:
+        '200':
+          description: Reconciled target summary; unknown publishers remain reserved
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicationSummary'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: Revision conflict or outcome still requires reconciliation
+        '503':
+          description: Publication schedule owner is not configured
+  /publication-targets/{id}/rollback:
+    parameters:
+    - $ref: '#/components/parameters/Id'
+    post:
+      operationId: rollbackPublicationTarget
+      summary: Administrator pause and reindex after a deliberate protected-branch rollback
+      tags: [Schedules]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PublicationSourceControl'}
+      responses:
+        '200':
+          description: Reconciled target summary; unknown publishers remain reserved
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PublicationSummary'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: Revision conflict or outcome still requires reconciliation
+        '503':
+          description: Publication schedule owner is not configured
   /schedules:
     get:
       operationId: listSchedules
@@ -3205,6 +3369,64 @@ components:
       - scheduledAt
       - localSlot
       - status
+    PublicationControl:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      properties:
+        revision: {type: integer, minimum: 1}
+    PublicationSourceControl:
+      type: object
+      additionalProperties: false
+      required: [revision, sourceSha]
+      properties:
+        revision: {type: integer, minimum: 1}
+        sourceSha: {type: string, pattern: '^[a-f0-9]{40}$'}
+    PublicationTarget:
+      type: object
+      additionalProperties: false
+      required: [repository, repositoryId, target, ref, owner, timezone, hugoVersion, timezoneDataVersion, origin, inventoryPath, buildWorkflow, manifestWorkflow, automationActorId, enabled, dryRun]
+      properties:
+        repository: {type: string}
+        repositoryId: {type: integer, minimum: 1}
+        target: {type: string}
+        ref: {type: string}
+        owner: {type: string}
+        timezone: {type: string}
+        hugoVersion: {type: string}
+        timezoneDataVersion: {type: string}
+        origin: {type: string, format: uri}
+        inventoryPath: {type: string}
+        buildWorkflow: {type: string}
+        manifestWorkflow: {type: string}
+        automationActorId: {type: integer, minimum: 1}
+        enabled: {type: boolean}
+        dryRun: {type: boolean}
+    PublicationSummary:
+      type: object
+      required: [target, revision, generation, status, outstanding, restoreRequired]
+      properties:
+        target: {$ref: '#/components/schemas/PublicationTarget'}
+        revision: {type: integer}
+        generation: {type: integer}
+        status: {type: string}
+        issue: {type: string}
+        sourceSha: {type: string}
+        acceptedAt: {type: string, format: date-time}
+        nextDueAt: {type: string, format: date-time}
+        nextWakeAt: {type: string, format: date-time}
+        outstanding: {type: integer}
+        dueCount: {type: integer}
+        noopCount: {type: integer}
+        restoreRequired: {type: boolean}
+        refreshRequested: {type: boolean}
+        active:
+          type: object
+          description: Bound release, selected attempts, retries and fixed confirmation deadline
+        recent:
+          type: array
+          maxItems: 20
+          items: {type: object}
     Schedule:
       type: object
       properties:

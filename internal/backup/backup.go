@@ -18,9 +18,10 @@ import (
 )
 
 type manifest struct {
-	Version int    `json:"version"`
-	State   string `json:"stateSHA256"`
-	Config  string `json:"configSHA256"`
+	Version     int    `json:"version"`
+	State       string `json:"stateSHA256"`
+	Config      string `json:"configSHA256"`
+	Publication string `json:"publicationSHA256,omitempty"`
 }
 
 func checksum(path string) (string, error) {
@@ -53,6 +54,9 @@ func integrity(db *sql.DB) error {
 
 // Create fails if dest already exists. VACUUM INTO includes committed WAL frames.
 func Create(db *sql.DB, configPath, dest string) (err error) {
+	return CreateWithPublication(db, configPath, dest, nil)
+}
+func CreateWithPublication(db *sql.DB, configPath, dest string, publicationJSON []byte) (err error) {
 	if dest == "" {
 		return errors.New("provide --out for the new backup directory")
 	}
@@ -100,6 +104,18 @@ func Create(db *sql.DB, configPath, dest string) (err error) {
 	if m.Config, err = checksum(cfg); err != nil {
 		return err
 	}
+	if publicationJSON != nil {
+		if len(publicationJSON) > 64<<20 {
+			return errors.New("publication backup exceeds supported size")
+		}
+		file := filepath.Join(dest, "publication-state.json")
+		if err = os.WriteFile(file, publicationJSON, 0600); err != nil {
+			return err
+		}
+		if m.Publication, err = checksum(file); err != nil {
+			return err
+		}
+	}
 	meta, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -127,6 +143,12 @@ func Restore(src, dataDir string) error {
 	}
 	if cfg != m.Config {
 		return errors.New("backup configuration checksum mismatch")
+	}
+	if m.Publication != "" {
+		digest, e := checksum(filepath.Join(src, "publication-state.json"))
+		if e != nil || digest != m.Publication {
+			return errors.New("publication backup checksum mismatch")
+		}
 	}
 	if err = os.MkdirAll(dataDir, 0700); err != nil {
 		return err
@@ -184,6 +206,17 @@ func Restore(src, dataDir string) error {
 	if err = state.AuditTx(tx, "local administrator", "cluster.restore", ""); err != nil {
 		return err
 	}
+	// An embedded publication store is paused too. External-owner state is
+	// staged separately below and never restored into a live table automatically.
+	var publicationTable int
+	if err = tx.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='publication_targets'").Scan(&publicationTable); err != nil {
+		return err
+	}
+	if publicationTable > 0 {
+		if _, err = tx.Exec(`UPDATE publication_targets SET revision=revision+1,body=json_set(body,'$.revision',revision+1,'$.target.enabled',json('false'),'$.restoreRequired',json('true'),'$.refreshRequested',json('false'),'$.status','reconciliation_required','$.nextWakeAt',NULL),summary=json_set(summary,'$.revision',revision+1,'$.target.enabled',json('false'),'$.restoreRequired',json('true'),'$.refreshRequested',json('false'),'$.status','reconciliation_required','$.nextWakeAt',NULL)`); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -193,7 +226,22 @@ func Restore(src, dataDir string) error {
 	if err = db.Close(); err != nil {
 		return err
 	}
-	return os.Link(tmp, filepath.Join(dataDir, "state.db"))
+	if m.Publication != "" {
+		staged := filepath.Join(staging, "publication-state.restore.json")
+		if err = copyDatabase(filepath.Join(src, "publication-state.json"), staged, m.Publication); err != nil {
+			return err
+		}
+		if err = os.Link(staged, filepath.Join(dataDir, "publication-state.restore.json")); err != nil {
+			return err
+		}
+	}
+	if err = os.Link(tmp, filepath.Join(dataDir, "state.db")); err != nil {
+		if m.Publication != "" {
+			_ = os.Remove(filepath.Join(dataDir, "publication-state.restore.json"))
+		}
+		return err
+	}
+	return nil
 }
 func copyDatabase(src, dest, digest string) error {
 	f, err := os.Open(src)

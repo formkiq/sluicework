@@ -21,6 +21,7 @@ import (
 	"sluicework/internal/githubqueue"
 	"sluicework/internal/personal"
 	"sluicework/internal/provider"
+	"sluicework/internal/publication"
 	"sluicework/internal/repostatus"
 	"sluicework/internal/schedule"
 	"sluicework/internal/state"
@@ -31,6 +32,7 @@ const cookieName = "sluicework_session"
 const maxBody = 10 << 20
 
 type Server struct {
+	Publications  *publication.Service
 	Configuration *clusterconfig.Manager
 	githubMu      sync.RWMutex
 	GitHub        *githubapp.Broker
@@ -106,6 +108,14 @@ func report(w http.ResponseWriter, err error) {
 		code, msg = 404, err.Error()
 	case errors.Is(err, state.ErrInvalid), errors.Is(err, provider.ErrInvalid):
 		code, msg = 400, err.Error()
+	case errors.Is(err, publication.ErrInvalid):
+		code, msg = 400, "Invalid publication target or metadata"
+	case errors.Is(err, publication.ErrConflict):
+		code, msg = 409, "Publication target changed; refresh before saving"
+	case errors.Is(err, publication.ErrNotFound):
+		code, msg = 404, "Publication target not found"
+	case errors.Is(err, publication.ErrNeedsReconcile):
+		code, msg = 409, "Reconcile live coverage and outstanding runs before enabling or retrying this publication target"
 	default:
 		log.Printf("request failed (%T)", err)
 	}
@@ -288,6 +298,7 @@ func (s *Server) consoleRoutes(route func(string, access, endpoint)) {
 	s.chatGPTRoutes(route)
 	s.personalRoutes(route)
 	s.configurationRoutes(route)
+	s.publicationRoutes(route)
 	s.harnessManagementRoutes(route)
 	s.githubManagementRoutes(route)
 	route("GET /overview", member, s.overview)

@@ -106,9 +106,16 @@ export function Field({
     </div>
   )
 }
-export function ErrorMessage({ children }: { children: ReactNode }) {
+export function ErrorMessage({ children, focus = false }: { children: ReactNode; focus?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (focus) {
+      ref.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      ref.current?.focus({ preventScroll: true })
+    }
+  }, [children, focus])
   return (
-    <div className="error-message" role="alert">
+    <div className="error-message" role="alert" ref={ref} tabIndex={focus ? -1 : undefined}>
       <AlertCircle size={16} />
       <span>{children}</span>
     </div>
@@ -119,18 +126,29 @@ export function Dialog({
   children,
   close,
   wide,
+  returnFocus,
 }: {
   title: string
   children: ReactNode
   close: () => void
   wide?: boolean
+  returnFocus?: HTMLElement | null
 }) {
   const ref = useRef<HTMLDialogElement>(null)
   const titleId = useId()
   useEffect(() => {
     const dialog = ref.current
+    const opener = returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     dialog?.showModal()
-    return () => dialog?.close()
+    return () => {
+      dialog?.close()
+      // Wait for React to remove the dialog. Do not steal focus from another
+      // modal opened by the completion action or StrictMode's next setup.
+      queueMicrotask(() => {
+        if (opener?.isConnected && !document.querySelector('dialog[open]'))
+          opener.focus({ preventScroll: true })
+      })
+    }
   }, [])
   return (
     <dialog
