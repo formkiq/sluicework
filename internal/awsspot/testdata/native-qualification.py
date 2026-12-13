@@ -150,6 +150,22 @@ class Qualification(unittest.TestCase):
                 self.assertTrue(q.emit(grant,lambda *_: {},'ready'))
                 self.assertFalse(q.emit(grant,lambda *_: None,'ready'))
 
+    @unittest.skipUnless(payload['qualificationVersion']==2, 'v2 diagnostics only')
+    def test_real_https_constructor_reaches_request_and_classifies_denial(self):
+        connection = q.http.client.HTTPSConnection
+        for status in (400, 403):
+            body = b'{"__type":"AccessDeniedException"}'
+            wire = b'HTTP/1.1 %d Synthetic\r\nContent-Length: %d\r\n\r\n' % (status, len(body)) + body
+            response = q.http.client.HTTPResponse(SimpleNamespace(makefile=lambda *_: io.BytesIO(wire)), method='POST')
+            response.begin()
+            with mock.patch.object(connection, 'request') as request, mock.patch.object(connection, 'getresponse', return_value=response) as receive:
+                result = q.probe(q.CloudWatch(grant), dict(timestamp=1, message='synthetic'))
+                request.assert_called_once()
+                receive.assert_called_once()
+                self.assertIs(q.http.client.HTTPSConnection, connection)
+                self.assertIs(connection.getresponse, receive)
+                self.assertEqual(result, ('delivery_denied', status, 'access_denied', 'AccessDeniedException'))
+
     @unittest.skipUnless(payload['qualificationVersion']==2,'v2 diagnostics only')
     def test_probe_requires_complete_http_framing(self):
         denied=b'{"__type":"AccessDeniedException"}'

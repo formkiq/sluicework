@@ -202,30 +202,34 @@ def probe(send, event):
     observed = {'status': 0, 'code': 'none', 'shape': 'missing'}
     def result(reason, status='delivery_unavailable'):
         return status, observed['status'], reason, observed['code']
-    original = http.client.HTTPSConnection
-    class Connection(original):
-        def getresponse(self):
-            response = super().getresponse()
-            if type(response.status) is int and 100 <= response.status <= 599:
-                observed['status'] = response.status
-            read = response.read
-            def bounded_read(n):
-                raw = framed_read(response, read, min(n, 8193))
-                observed['shape'] = 'malformed'
-                if isinstance(raw, bytes) and len(raw) <= 8192 and observed['status']:
-                    try:
-                        body = json.loads(raw, object_pairs_hook=unique_fields)
-                        if isinstance(body, dict):
-                            observed['code'] = service_code(body)
-                            observed['shape'] = 'json'
-                            if observed['status'] == 200 and ack_shape(body):
-                                observed['shape'] = 'accepted' if accepted_indices(body, 1) == {0} else 'partial_rejection'
-                    except (ValueError, TypeError, UnicodeError): pass
-                return raw
-            response.read = bounded_read
-            return response
+    # CPython's HTTPSConnection.__init__ looks up HTTPSConnection by
+    # module name in super(). Keep the class intact. This dedicated helper
+    # sends one synchronous probe and restores the method before replay.
+    connection = http.client.HTTPSConnection
+    inherited = 'getresponse' not in vars(connection)
+    original = connection.getresponse
+    def observe(self):
+        response = original(self)
+        if type(response.status) is int and 100 <= response.status <= 599:
+            observed['status'] = response.status
+        read = response.read
+        def bounded_read(n):
+            raw = framed_read(response, read, min(n, 8193))
+            observed['shape'] = 'malformed'
+            if isinstance(raw, bytes) and len(raw) <= 8192 and observed['status']:
+                try:
+                    body = json.loads(raw, object_pairs_hook=unique_fields)
+                    if isinstance(body, dict):
+                        observed['code'] = service_code(body)
+                        observed['shape'] = 'json'
+                        if observed['status'] == 200 and ack_shape(body):
+                            observed['shape'] = 'accepted' if accepted_indices(body, 1) == {0} else 'partial_rejection'
+                except (ValueError, TypeError, UnicodeError): pass
+            return raw
+        response.read = bounded_read
+        return response
     try:
-        http.client.HTTPSConnection = Connection
+        connection.getresponse = observe
         response = send([event], 0.5)
         if observed['shape'] in ('missing', 'malformed'): return result('malformed_response')
         if observed['status'] in (400, 403):
@@ -239,7 +243,9 @@ def probe(send, event):
     except TimeoutError: return result('timeout')
     except (OSError, ssl.SSLError, http.client.HTTPException): return result('transport_error')
     except Exception: return result('malformed_response' if observed['shape'] == 'malformed' else 'unexpected_error')
-    finally: http.client.HTTPSConnection = original
+    finally:
+        if inherited: del connection.getresponse
+        else: connection.getresponse = original
 
 
 def record(grant, status, http_status=0, probe_reason='not_probed', code='none'):
