@@ -1,7 +1,7 @@
 # Full-lifetime private lifecycle delivery
 
 Status: partial receiving-organization native and Docker qualification reported;
-**long-running retry release gate closed** pending live recovery and the remaining
+**long-running retry release gate closed** pending the remaining live
 failure matrix.
 This follow-up starts from PR #21 at `ea35001701ee58177899d115db4b76c9c0bcd5db`.
 Do not enable it for production runner-loss retries until the disposable-worker
@@ -154,7 +154,7 @@ signal/exit-143 evidence; the existing vetoes correctly produced no replacement.
 That result does not qualify natural reclaim or trusted runner-loss recovery.
 Redeploying the identical dispatcher during startup establishes startup
 continuity only. A simulated writer-role deny was followed by successful records;
-the cause is unresolved, so actual denied delivery is not qualified.
+that trial did not establish an actual denial.
 
 At `5593a5ffb8ad610d832422c03b1315ef082d4b7f`, native listener-loss recovery
 was [reported qualified](native-recovery-qualification.md): exactly one fresh
@@ -164,11 +164,15 @@ cleanup. A separate short-timeout cancellation correctly vetoed retry. The
 denial probe remained inconclusive; its zero-status observation cannot establish
 the original response. The full bake wrapper was not tested.
 
-Uploader restart, actual denied delivery, short credentials and kernel OOM remain
+At `8703d94e023ba25a9f9d45142a30e15bad4c7140`, the receiving organization
+[qualified v2 denied delivery and bounded status replay](native-recovery-qualification.md#denied-delivery-and-bounded-status-replay-at-8703d94)
+on native AMD64 Spot. This supersedes the inconclusive probe at `1ecb7f8`.
+
+Uploader restart, short or expired credentials and bounded live kernel OOM remain
 unqualified, as do restart phases and provider-reclaim scenarios not exercised.
 Earlier native long-duration and Docker results apply to their earlier revisions
-only. The v2 qualification helper requires a fresh image and its own live check;
-accepted v1 allocations keep their exact helper and bootstrap. Mock and
+only. New helper builds require a fresh image and a separate live check.
+Accepted v1 allocations keep their exact helper and bootstrap. Mock and
 controlled-clock tests do not establish these live outcomes. The default-off
 [native listener-loss fixture](native-retry-qualification.md)
 provides a reproducible, tightly bound qualification method without broadening

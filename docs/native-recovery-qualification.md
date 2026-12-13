@@ -1,4 +1,6 @@
-# Reported native listener-loss recovery
+# Reported native Spot qualification
+
+## Listener-loss recovery at `5593a5f`
 
 The receiving organization reported successful AMD64 Spot listener-loss recovery
 at public source revision `5593a5ffb8ad610d832422c03b1315ef082d4b7f`. Accept
@@ -6,7 +8,7 @@ this evidence for that revision and scenario. **Keep the broader long-running
 retry release gate closed.** This report is operator supplied, not an independent
 upstream live trial or qualification of a later image.
 
-## Scope and results
+### Scope and results
 
 The isolated, single-slot fleet used 120-minute allocations and a bounded
 five-minute replacement placement window. No deployment route was enabled.
@@ -38,7 +40,7 @@ digests remain in the operator's private qualification ledger.
   registrations and active fleet allocations cleared. Trial repository files
   were restored and scheduling disabled.
 
-## Evidence that remains incomplete
+### Limits of the listener-loss trial
 
 The separate delivery probe retained `delivery_unavailable` with HTTP status
 zero. The preserved observation arrived after a temporary stream deny ended.
@@ -50,9 +52,41 @@ preserves received statuses and requires an actual allowlisted denial response.
 This trial qualifies a dispatcher restart **during retirement**, not uploader
 restart or every restart phase. It did not simulate natural EC2 reclaim. The
 earlier native long-duration and Docker evidence belongs to previous revisions.
-Confirmed denied delivery, short-credential behavior, uploader restart and
-bounded live kernel OOM evidence remain pending. New v2 qualification images
-also require their own authorized live check; never retag an old image.
+
+## Denied delivery and bounded status replay at `8703d94`
+
+**Qualified for this scenario.** On 2026-12-13 UTC the receiving organization
+reported a live native AMD64 Spot pass at
+`8703d94e023ba25a9f9d45142a30e15bad4c7140`. This supersedes the inconclusive
+v2 delivery probe at `1ecb7f8` for denied delivery and replay only.
+
+- The same allocation stream received the v2 armed baseline and the preserved
+  observation. A temporary explicit deny covered the scoped issuer and only
+  that stream when the helper called CloudWatch Logs `PutLogEvents`.
+- The helper observed HTTP 400 with `AccessDeniedException`,
+  `probeReason: access_denied` and `status: delivery_denied`. This response
+  establishes the denial. After the deny expired, the stream ingested the
+  status record 8.216 seconds after observation, within the 30-second bound.
+  The record preserved the original timestamp and fields.
+- The single worker completed within the original 120-minute allocation.
+  The two-minute delivery buffer stayed fixed. Hosted completion authenticated
+  the selected artifact, verified its archive digest and executed it. No
+  replacement or hosted build fallback ran.
+- The worker terminated, its root volume and runner registration disappeared,
+  and the slot was released. The operator verified policy removal, restored
+  the isolated configuration and disabled the dispatcher. Deletion of the
+  detached **builder** disk was still in progress at the final check.
+
+The fresh encrypted image used the native v6 and qualification v2 CLI exports
+and upstream installer with a custom builder bootstrap. The full bake wrapper
+remains untested. Keep the input hashes and resource evidence in the private
+ledger.
+
+## Remaining live gates
+
+**Keep the broader release gate closed.** Short or expired credentials,
+uploader restart and bounded live kernel OOM behavior still need separate
+qualification. The replay result does not establish uploader restart recovery.
 
 Repeat only in explicitly approved disposable capacity using the
 [qualification guide](native-retry-qualification.md). Preserve failure,

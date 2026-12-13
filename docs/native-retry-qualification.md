@@ -2,7 +2,9 @@
 
 Status: **default off; broader release gate closed**. Native v1 listener recovery
 was [reported qualified at the reviewed revision](native-recovery-qualification.md).
-The new v2 probe/helper image still needs live qualification. This fixture needs separate
+The receiving organization also [qualified v2 denied delivery and bounded
+status replay at `8703d94`](native-recovery-qualification.md#denied-delivery-and-bounded-status-replay-at-8703d94).
+Each new trial needs separate
 approval for an isolated, disposable, private test repository/fleet and bounded
 cost/time limits. It deploys nothing and changes no production route, IAM policy
 or retry rule. FIS remains nonqualifying: a generic client shutdown, experiment
